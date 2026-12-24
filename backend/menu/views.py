@@ -19216,6 +19216,15 @@ class SlotAvailabilityView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        # Store tier truth (24 Dec): reservation slots are restaurant-only;
+        # a P2/P3 store must not serve a table-slot grid by direct API.
+        from tenancy.capabilities import tenant_capability_enabled
+        if not tenant_capability_enabled(tenant, "reservations"):
+            return Response(
+                {"detail": "Reservations are not available for this business.",
+                 "code": "reservations_unavailable"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         date_raw = request.query_params.get("date", "").strip()
         if not date_raw:
@@ -19302,6 +19311,17 @@ class WaitlistJoinView(APIView):
         from django.utils.dateparse import parse_datetime
         from django.utils.timezone import make_aware, is_naive
 
+        # Store tier truth (24 Dec): the waitlist is a reservation
+        # surface; stores never take table bookings at any tier.
+        from tenancy.capabilities import tenant_capability_enabled
+        if not tenant_capability_enabled(
+                getattr(request, "tenant", None), "reservations"):
+            return Response(
+                {"detail": "Reservations are not available for this business.",
+                 "code": "reservations_unavailable"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         # Gap 15 Dec: bound every field to its column — the public form
         # previously 500'd on Postgres varchar/smallint overflow for a
         # long name/phone/email or party_size > 32767, and accepted
@@ -19378,6 +19398,17 @@ class OwnerWaitlistView(APIView):
 
     def get(self, request):
         from datetime import date as date_cls
+
+        # Store tier truth (24 Dec): owner waitlist mirrors the owner
+        # reservation list gate -- shops have no reservation inbox.
+        from tenancy.capabilities import tenant_capability_enabled
+        if not tenant_capability_enabled(
+                getattr(request, "tenant", None), "reservations"):
+            return Response(
+                {"detail": "Reservations are not available for this business.",
+                 "code": "reservations_unavailable"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         date_raw = request.query_params.get("date", "").strip()
         qs = WaitlistEntry.objects.all()

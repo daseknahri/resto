@@ -1302,6 +1302,7 @@
             <span aria-hidden="true">🖨</span> {{ t("ownerOrders.printTicket") }}
           </button>
           <button
+            v-if="tenant.capabilities.kitchen !== false"
             class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             @click="printKitchenTicket(o)"
           >

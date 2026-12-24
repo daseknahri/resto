@@ -472,7 +472,7 @@ router.beforeEach(async (to) => {
       await tenant.fetchMeta();
     }
     if (tenant.capabilities?.[requiresCapability] === false
-        && !(to.name === "reserve" && tenant.isMenuOnlyMode)) {
+        && !(to.name === "reserve" && tenant.canWhatsappReserve)) {
       // Customer-facing capability routes (reserve) land on the menu;
       // owner routes land on the owner home (menu-only owners are then
       // forwarded to the menu builder by the menu-only guard below).

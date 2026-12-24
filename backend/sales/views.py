@@ -2851,6 +2851,21 @@ class AdminReservationAlertsView(APIView):
         )
 
 
+def _reservations_unavailable_response(tenant):
+    """403 response when the tenant has no reservations capability
+    (store types at any tier), else None. Store tier truth 24 Dec:
+    bulk/timeline/reminder owner views were ungated while list/
+    detail/patch/export already refused shops."""
+    from tenancy.capabilities import tenant_capability_enabled
+    if tenant_capability_enabled(tenant, "reservations"):
+        return None
+    return Response(
+        {"detail": "Reservations are not available for this business.",
+         "code": "reservations_unavailable"},
+        status=status.HTTP_403_FORBIDDEN,
+    )
+
+
 class OwnerReservationListView(APIView):
     permission_classes = [IsAuthenticated, IsTenantEditor]
 
@@ -3142,6 +3157,9 @@ class OwnerReservationBulkStatusView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        _blocked = _reservations_unavailable_response(tenant)
+        if _blocked is not None:
+            return _blocked
 
         serializer = OwnerReservationBulkUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -3224,6 +3242,9 @@ class OwnerReservationBulkReminderView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        _blocked = _reservations_unavailable_response(tenant)
+        if _blocked is not None:
+            return _blocked
 
         serializer = OwnerReservationBulkReminderSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -3310,6 +3331,9 @@ class OwnerReservationTimelineView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        _blocked = _reservations_unavailable_response(tenant)
+        if _blocked is not None:
+            return _blocked
         limit = _parse_positive_int(
             request.query_params.get("limit"),
             default=50,
@@ -3337,6 +3361,9 @@ class OwnerReservationTimelineView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        _blocked = _reservations_unavailable_response(tenant)
+        if _blocked is not None:
+            return _blocked
         serializer = ReservationTimelineCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         note = serializer.validated_data["note"].strip()
@@ -3367,6 +3394,9 @@ class OwnerReservationReminderView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        _blocked = _reservations_unavailable_response(tenant)
+        if _blocked is not None:
+            return _blocked
 
         with schema_context(get_public_schema_name()):
             lead = get_object_or_404(
@@ -3482,6 +3512,9 @@ class OwnerReservationBulkReminderResultView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        _blocked = _reservations_unavailable_response(tenant)
+        if _blocked is not None:
+            return _blocked
 
         serializer = OwnerReservationBulkReminderResultSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

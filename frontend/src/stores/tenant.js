@@ -90,6 +90,16 @@ export const useTenantStore = defineStore("tenant", {
       return this.resolvedMeta?.profile?.business_type || "restaurant";
     },
     /**
+     * P1 WhatsApp reservations exist for restaurant/cafe only --
+     * never for stores (retail/grocery/pharmacy/other/bakery), whose
+     * capabilities.reservations is false at every tier (store tier
+     * truth 24 Dec). P2+ restaurants use the in-system dashboard.
+     */
+    canWhatsappReserve() {
+      return this.isMenuOnlyMode
+        && ["restaurant", "cafe"].includes(this.businessType);
+    },
+    /**
      * Restaurant-only capability flags derived (server-side) from business_type.
      * Falls back to the full restaurant set when absent so older cached metas or
      * a missing profile never hide features from an existing restaurant.
