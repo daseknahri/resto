@@ -253,7 +253,7 @@
               <button class="ui-press h-9 w-9 rounded-full text-base font-bold text-slate-200" :aria-label="t('dishPage.increaseQuantity')" @click="incrementQty">+</button>
             </span>
             <div class="min-w-0">
-              <p class="text-xl font-extrabold tabular-nums text-[var(--color-secondary)]">{{ formatPrice(totalWithOptions) }}</p>
+              <p class="text-xl font-extrabold tabular-nums text-[var(--color-secondary)]">{{ isQuoteDish ? t('menu.priceOnRequest') : formatPrice(totalWithOptions) }}</p>
               <p v-if="isWeightDish || qty > 1" class="text-[11px] text-slate-500 tabular-nums">{{ qtyDisplay }} × {{ formatPrice(unitPriceWithOptions) }}</p>
             </div>
             <button
@@ -429,7 +429,7 @@ import { canAddToCartNow } from '../lib/businessHours';
 import {
   firstAvailableOption, formatWeightQty, galleryImages, isPriceOnRequest,
   isQuoteMode, isWeightMode, nextWeightQty, optionDisplayPrice,
-  packLineFields, snapPackQty, snapWeightQty, variantAvailable,
+  packLineFields, quoteLineFields, snapPackQty, snapWeightQty, variantAvailable,
   variantUnitPrice, weightMinOf, weightStepOf,
 } from '../lib/shopCatalog';
 import { trackEvent } from '../lib/analytics';
@@ -604,7 +604,7 @@ const selectedGalleryImage = computed(() =>
   galleryList.value[Math.min(selectedGalleryIndex.value, galleryList.value.length - 1)] || '');
 const isDishScheduleUnavailable = computed(() => dish.value?.is_schedule_available === false);
 const isComboUnavailable  = computed(() => dish.value?.combo_unavailable === true);
-const orderingDisabled    = computed(() => hasRequiredMissing.value || !isRestaurantOpen.value || dineInClosed.value || isBrowseOnlyPlan.value || isDishSoldOut.value || isDishScheduleUnavailable.value || isComboUnavailable.value || isQuoteDish.value);
+const orderingDisabled    = computed(() => hasRequiredMissing.value || !isRestaurantOpen.value || dineInClosed.value || isBrowseOnlyPlan.value || isDishSoldOut.value || isDishScheduleUnavailable.value || isComboUnavailable.value);
 const isOptionSelected    = (optionId) => selectedOptionIds.value.includes(optionId);
 
 // ── Qty ───────────────────────────────────────────────────────────────────────
@@ -632,7 +632,6 @@ const addToCart = () => {
   if (dineInClosed.value)             { toast.show(t('cartPage.restaurantCurrentlyClosed'), 'error'); return; }
   if (isDishSoldOut.value)            { toast.show(t('menu.soldOutToast'), 'error'); return; }
   if (isDishScheduleUnavailable.value){ toast.show(t('menu.notAvailableNow'), 'error'); return; }
-  if (isQuoteDish.value)              { toast.show(t('menu.quoteRequest'), 'info'); return; }
   if (isBrowseOnlyPlan.value)         { toast.show(t('dishPage.orderingDisabledForPlan'), 'info'); return; }
   if (!dish.value) return;
   if (hasRequiredMissing.value)       { toast.show(t('dishPage.selectRequiredOptionsFirst'), 'error'); return; }
@@ -653,6 +652,8 @@ const addToCart = () => {
       pack_min_qty: packLineFields(dish.value).pack_min_qty,
       pack_step_qty: packLineFields(dish.value).pack_step_qty,
     } : {}),
+    // Heavy35 C: quote/on-request request line (price 0, pack kept).
+    ...(quoteLineFields(dish.value) || {}),
     note:             selectedOptionNote.value,
     option_ids:       allSelectedOptionIdsSorted.value,
     option_labels:    selectedOptionObjects.value.map((opt) => opt.name),

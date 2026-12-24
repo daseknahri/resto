@@ -8,6 +8,47 @@ const clampQty = (value) => {
   return Math.floor(parsed);
 };
 
+// Heavy35 C Magic R1: pack lines (B2B cartons) keep their pack
+// min/step through normalize/persist and step in packs, capped at
+// the largest on-step qty <= 999 like shopCatalog.stepLineQty --
+// the old normalize dropped the knobs, so the Cart stepper moved
+// pack lines by 1 (below floor/off-step) and merge clamped at 99.
+const wholePackKnob = (raw) => {
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : null;
+};
+const normalizePack = (item) => {
+  if (item?.selling_mode === "weight") {
+    return { pack_min_qty: null, pack_step_qty: null };
+  }
+  const step = wholePackKnob(item?.pack_step_qty);
+  const min = wholePackKnob(item?.pack_min_qty);
+  if (!step && !min) return { pack_min_qty: null, pack_step_qty: null };
+  return { pack_min_qty: min || step || 1, pack_step_qty: step || 1 };
+};
+const packCap = (line) => {
+  const step = wholePackKnob(line?.pack_step_qty) || 1;
+  return Math.max(wholePackKnob(line?.pack_min_qty) || step,
+    Math.floor(999 / step) * step);
+};
+const clampLineQty = (line, value) => {
+  const pack = normalizePack(line);
+  if (!pack.pack_step_qty) return clampQty(value);
+  const step = pack.pack_step_qty;
+  const min = pack.pack_min_qty;
+  const parsed = Number(value);
+  const raw = Number.isFinite(parsed) && parsed > 0 ? parsed : min;
+  const snapped = Math.round(raw / step) * step;
+  return Math.min(packCap(line), Math.max(min, snapped));
+};
+// Quote-request lines (price-on-request / quote / service) are
+// never cart-priced: price forced to 0 at normalize so no stored
+// price can leak into totals or the summary.
+const isQuoteItem = (item) =>
+  String(item?.price_visibility || "").trim().toLowerCase() === "on_request"
+  || ["quote", "service"].includes(
+    String(item?.selling_mode || "").trim().toLowerCase());
+
 const normalizeOptionIds = (value) =>
   Array.isArray(value)
     ? [...new Set(value.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0))].sort((a, b) => a - b)
@@ -44,10 +85,14 @@ const normalizeCartItem = (item) => ({
   key: normalizedLineKey(item),
   slug: String(item?.slug || "").trim(),
   name: String(item?.name || "").trim() || "Item",
-  price: Number(item?.price || 0),
+  price: isQuoteItem(item) ? 0 : Number(item?.price || 0),
+  price_visibility: String(item?.price_visibility || "").trim().toLowerCase() === "on_request"
+    ? "on_request" : "public",
   currency: String(item?.currency || "MAD").trim().toUpperCase() || "MAD",
-  qty: normalizeWeight(item).selling_mode === "weight" ? 1 : clampQty(item?.qty ?? 1),
+  qty: normalizeWeight(item).selling_mode === "weight"
+    ? 1 : clampLineQty(item, item?.qty ?? 1),
   ...normalizeWeight(item),
+  ...normalizePack(item),
   note: typeof item?.note === "string" ? item.note.trim() : "",
   option_ids: normalizeOptionIds(item?.option_ids),
   option_labels: Array.isArray(item?.option_labels) ? item.option_labels.map((x) => String(x)).filter(Boolean) : [],
@@ -291,7 +336,8 @@ export const useCartStore = defineStore("cart", {
   getters: {
     total(state) {
       return state.items.reduce(
-        (sum, item) => sum + item.price * (item.qty_decimal ?? item.qty), 0);
+        (sum, item) => sum + (isQuoteItem(item)
+          ? 0 : item.price * (item.qty_decimal ?? item.qty)), 0);
     },
     count(state) {
       return state.items.reduce((sum, item) => sum + item.qty, 0);
@@ -458,12 +504,16 @@ export const useCartStore = defineStore("cart", {
           existing.unit_step = normalized.unit_step;
           existing.min_qty = normalized.min_qty;
         } else {
-          existing.qty = clampQty(existing.qty + normalized.qty);
+          existing.qty = clampLineQty(normalized,
+            existing.qty + normalized.qty);
         }
         if (normalized.note) existing.note = normalized.note;
         if (normalized.option_ids.length) existing.option_ids = normalized.option_ids;
         if (normalized.option_labels.length) existing.option_labels = normalized.option_labels;
         existing.price = normalized.price;
+        existing.price_visibility = normalized.price_visibility;
+        existing.pack_min_qty = normalized.pack_min_qty;
+        existing.pack_step_qty = normalized.pack_step_qty;
         existing.currency = normalized.currency;
       } else {
         this.items.push(normalized);
@@ -473,7 +523,7 @@ export const useCartStore = defineStore("cart", {
     setQty(lineKey, qty) {
       const existing = this.items.find((i) => i.key === lineKey);
       if (!existing) return;
-      existing.qty = clampQty(qty);
+      existing.qty = clampLineQty(existing, qty);
       this.persist();
     },
     increment(lineKey) {
@@ -484,7 +534,8 @@ export const useCartStore = defineStore("cart", {
         existing.qty_decimal = Math.round(
           Math.min(existing.qty_decimal + step, 999) * 1000) / 1000;
       } else {
-        existing.qty = clampQty(existing.qty + 1);
+        const step = wholePackKnob(existing.pack_step_qty) || 1;
+        existing.qty = clampLineQty(existing, existing.qty + step);
       }
       this.persist();
     },
@@ -505,11 +556,13 @@ export const useCartStore = defineStore("cart", {
         this.persist();
         return;
       }
-      if (existing.qty <= 1) {
+      const packMin = wholePackKnob(existing.pack_min_qty) || 1;
+      if (existing.qty <= packMin) {
         this.remove(lineKey);
         return;
       }
-      existing.qty = clampQty(existing.qty - 1);
+      const step = wholePackKnob(existing.pack_step_qty) || 1;
+      existing.qty = clampLineQty(existing, existing.qty - step);
       this.persist();
     },
     remove(lineKey) {
@@ -546,7 +599,7 @@ export const useCartStore = defineStore("cart", {
           target.unit_step = normalized.unit_step;
           target.min_qty = normalized.min_qty;
         } else {
-          target.qty = clampQty(target.qty + normalized.qty);
+          target.qty = clampLineQty(normalized, target.qty + normalized.qty);
         }
         target.note = normalized.note;
         target.option_ids = normalized.option_ids;

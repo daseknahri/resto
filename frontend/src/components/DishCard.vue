@@ -353,7 +353,7 @@ import { useI18n } from '../composables/useI18n'
 import { withImageFallback } from '../lib/images'
 import { useCartStore } from '../stores/cart'
 import { useToastStore } from '../stores/toast'
-import { formatWeightQty, galleryImages, isPriceOnRequest, isQuoteMode, isWeightMode, packLineFields, weightLineFields } from '../lib/shopCatalog'
+import { formatWeightQty, galleryImages, isPriceOnRequest, isQuoteMode, isWeightMode, packLineFields, quoteLineFields, weightLineFields } from '../lib/shopCatalog'
 
 const props = defineProps({
   dish:         { type: Object,  required: true },
@@ -396,10 +396,13 @@ const isWeight = computed(() => isWeightMode(props.dish))
 const galleryCount = computed(() => galleryImages(props.dish).length)
 
 /** True when the customer can actually add this item.
- * Quote/service products are request-only: no add-to-cart, the detail
- * page / WhatsApp request carries them (backend checkout refuses too). */
+ * Heavy35 C Magic R1: quote/on-request products add as request
+ * lines (price 0, quoteLineFields) that ride the cart to the
+ * WhatsApp handoff -- before, every surface toasted and added
+ * nothing, so an on-request catalogue was a dead end. Direct
+ * checkout still refuses them (Cart hides those CTAs). */
 const canOrder = computed(
-  () => !props.isBrowseOnly && props.isOpen && !isSoldOut.value && !isScheduleUnavailable.value && !isQuote.value
+  () => !props.isBrowseOnly && props.isOpen && !isSoldOut.value && !isScheduleUnavailable.value
 )
 
 /** True when navigating to detail page is mandatory (has required option groups/options) */
@@ -450,6 +453,8 @@ const handleAdd = () => {
     ...(weightLineFields(props.dish) || {}),
     // Heavy29 C R1: pack dishes seed at pack minimum with pack step.
     ...(packLineFields(props.dish) || {}),
+    // Heavy35 C: quote/on-request seed as a request line (price 0).
+    ...(quoteLineFields(props.dish) || {}),
     note:             '',
     option_ids:       [],
     option_labels:    [],

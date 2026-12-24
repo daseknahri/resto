@@ -238,7 +238,7 @@ import AppIcon from "../components/AppIcon.vue";
 import DishImage from "../components/DishImage.vue";
 import { useI18n } from "../composables/useI18n";
 import { withImageFallback } from "../lib/images";
-import { isPriceOnRequest, isQuoteMode, packLineFields, variantUnitPrice, weightLineFields } from "../lib/shopCatalog";
+import { isPriceOnRequest, isQuoteMode, packLineFields, quoteLineFields, variantUnitPrice, weightLineFields } from "../lib/shopCatalog";
 import { canAddToCartNow } from "../lib/businessHours";
 import { trackEvent } from "../lib/analytics";
 import { useCartStore } from "../stores/cart";
@@ -307,7 +307,6 @@ const handleCategoryImageError = (event) => withImageFallback(event);
 const isQuoteDish = (dish) => isQuoteMode(dish) || isPriceOnRequest(dish);
 
 const addDishQuick = (dish) => {
-  if (isQuoteDish(dish)) { toast.show(t("menu.quoteRequest"), "info"); return; }
   if (dish.is_available === false) return; // sold-out guard
   if (dish.is_schedule_available === false) {
     toast.show(t("menu.notAvailableNow"), "error");
@@ -360,6 +359,8 @@ const addDishQuick = (dish) => {
     // Heavy31 C: weight seeds kg, pack seeds pack minimum/step.
     ...(weightLineFields(dish) || {}),
     ...(packLineFields(dish) || {}),
+    // Heavy35 C: quote/on-request request line (price 0, pack kept).
+    ...(quoteLineFields(dish) || {}),
     note,
     option_ids:       optionIds,
     option_labels:    requiredOptions.map((opt) => opt.name),

@@ -287,6 +287,35 @@ export function isPriceOnRequest(dish) {
 }
 
 /**
+ * Heavy35 C Magic R1: a cart line that is a quote request, not a
+ * priced line (price-on-request or quote/service selling mode).
+ * Such lines ride the cart to the WhatsApp handoff (which already
+ * renders quote lines with no price/total); they never contribute
+ * to cart totals and direct checkout must not take them.
+ */
+export function isQuoteLine(line) {
+  return isPriceOnRequest(line) || isQuoteMode(line);
+}
+
+/**
+ * Seed fields for a quote-request cart line, or null for a priced
+ * dish. Price is forced to 0 (the stored price is hidden by design
+ * and must never anchor the customer); pack rules ride along so
+ * the stepper keeps B2B pack quantities sellable.
+ */
+export function quoteLineFields(dish) {
+  if (!isQuoteLine(dish)) return null;
+  const pack = packLineFields(dish);
+  return {
+    price: 0,
+    price_visibility: isPriceOnRequest(dish) ? "on_request" : "public",
+    selling_mode: sellingModeOf(dish),
+    pack_min_qty: pack ? pack.pack_min_qty : null,
+    pack_step_qty: pack ? pack.pack_step_qty : null,
+  };
+}
+
+/**
  * Heavy29 C R1: absolute variant price replaces the base; other
  * options add their delta (mirrors backend price_line_options).
  */
