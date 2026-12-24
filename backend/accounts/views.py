@@ -3682,8 +3682,25 @@ class CustomerWalletTransferView(APIView):
         except Customer.MultipleObjectsReturned:
             return Response({"detail": "Ambiguous recipient."}, status=status.HTTP_400_BAD_REQUEST)
 
+        for _field in ("note", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
         note = str(request.data.get("note") or "").strip()[:200]
         raw_idem = str(request.data.get("idempotency_key") or "").strip() or None
+        # Heavy30 B: canonicalise the amount BEFORE the no-key
+        # server fingerprint -- hashing the raw amount minted a
+        # new key for a "10.00" retry of a 10 transfer (double pay).
+        from accounts.wallet_service import parse_cent_exact_amount
+        try:
+            _transfer_amount = parse_cent_exact_amount(
+                request.data.get("amount"))
+        except ValueError:
+            return Response(
+                {"detail": "Invalid amount."},
+                status=status.HTTP_400_BAD_REQUEST)
         # Server-namespace the client key to isolate P2P transfers from server key
         # patterns (voucher:, earning:, admincredit:, etc.).
         # Truncate to 120 after constructing the full namespaced key so that
@@ -3699,7 +3716,7 @@ class CustomerWalletTransferView(APIView):
             from accounts.wallet_service import server_idempotency_fingerprint as _fp
             idem = _fp(
                 f"p2p:{customer_id}",
-                customer_id, recipient.id, request.data.get("amount"),
+                customer_id, recipient.id, _transfer_amount,
             )
         # H-1 (S3): best-effort duplicate label; transfer_between_customers
         # writes the sender out-tx first, keyed on the raw key.
@@ -3710,7 +3727,7 @@ class CustomerWalletTransferView(APIView):
             out_tx, _in_tx = transfer_between_customers(
                 customer_id,
                 recipient.id,
-                request.data.get("amount"),
+                _transfer_amount,
                 note=note,
                 idempotency_key=idem,
             )
@@ -4063,7 +4080,13 @@ class AdminFundTenantView(APIView):
                     status=status.HTTP_400_BAD_REQUEST)
 
         note = str(request.data.get("note") or "Platform funding").strip()[:200]
-        reference = str(request.data.get("reference") or "").strip()[:120]
+        # Heavy30 B: truncating the reference before fingerprinting
+        # aliased references differing only past the cut.
+        reference = str(request.data.get("reference") or "").strip()
+        if len(reference) > 120:
+            return Response(
+                {"detail": "reference must be 120 characters or fewer."},
+                status=status.HTTP_400_BAD_REQUEST)
         # H-2: reference is mandatory — aligns with the settlement spec, which
         # makes receipt_reference mandatory on the cash top-up path.
         if not reference:
@@ -4246,7 +4269,11 @@ class AdminCashTopupView(APIView):
         currency = str(request.data.get("currency") or "MAD").strip().upper()
         if currency != "MAD":
             return Response({"detail": "Only MAD is supported for settlement."}, status=status.HTTP_400_BAD_REQUEST)
-        receipt_reference = str(request.data.get("receipt_reference") or "").strip()[:120]
+        receipt_reference = str(request.data.get("receipt_reference") or "").strip()
+        if len(receipt_reference) > 120:
+            return Response(
+                {"detail": "receipt_reference must be 120 characters or fewer."},
+                status=status.HTTP_400_BAD_REQUEST)
         if not receipt_reference:
             return Response({"detail": "receipt_reference is required."}, status=status.HTTP_400_BAD_REQUEST)
         received_at_raw = str(request.data.get("received_at") or "").strip()
@@ -4406,7 +4433,11 @@ class AdminSettleCommissionView(APIView):
                 return Response(
                     {"detail": f"{_field} must be text."},
                     status=status.HTTP_400_BAD_REQUEST)
-        reference = str(request.data.get("reference") or "").strip()[:100]
+        reference = str(request.data.get("reference") or "").strip()
+        if len(reference) > 100:
+            return Response(
+                {"detail": "reference must be 100 characters or fewer."},
+                status=status.HTTP_400_BAD_REQUEST)
         if not reference:
             return Response({"detail": "reference is required."}, status=status.HTTP_400_BAD_REQUEST)
         note = str(request.data.get("note") or "").strip()[:200]
@@ -15459,9 +15490,33 @@ class AdminDriverEarningsView(APIView):
         from .driver_service import record_driver_payout
         from .wallet_service import WalletError
 
-        method = str(request.data.get("method") or "cash").strip()
+        for _field in ("method", "note", "reference", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        # Heavy30 B: normalise method like the service (unknown ->
+        # cash) and canonicalise the amount before the no-key
+        # fingerprint, or a respelled retry double-pays; an
+        # overlong reference truncated into an alias.
+        method = str(request.data.get("method") or "cash").strip().lower()
+        if method not in ("cash", "transfer"):
+            method = "cash"
         note = str(request.data.get("note") or "").strip()[:200]
-        reference = str(request.data.get("reference") or "").strip()[:120]
+        reference = str(request.data.get("reference") or "").strip()
+        if len(reference) > 120:
+            return Response(
+                {"detail": "reference must be 120 characters or fewer."},
+                status=status.HTTP_400_BAD_REQUEST)
+        from accounts.wallet_service import parse_cent_exact_amount
+        try:
+            _payout_amount = parse_cent_exact_amount(
+                request.data.get("amount"))
+        except ValueError:
+            return Response(
+                {"detail": "Invalid amount."},
+                status=status.HTTP_400_BAD_REQUEST)
         from accounts.wallet_service import bounded_idempotency_key as _bik
         idem = _bik(str(request.data.get("idempotency_key") or "").strip()) or None
         if not idem:
@@ -15472,7 +15527,7 @@ class AdminDriverEarningsView(APIView):
             idem = _fp(
                 f"driverpayout:{driver_id}",
                 getattr(request.user, "id", None), driver_id,
-                request.data.get("amount"), method, reference,
+                _payout_amount, method, reference,
             )
         # H-1 (S3): best-effort duplicate label; record_driver_payout dedups
         # on the DriverPayout key.
@@ -15480,7 +15535,7 @@ class AdminDriverEarningsView(APIView):
         duplicate = _DriverPayout.objects.filter(idempotency_key=idem).exists()
         try:
             payout = record_driver_payout(
-                driver_id, request.data.get("amount"),
+                driver_id, _payout_amount,
                 method=method, note=note, reference=reference,
                 actor_user_id=getattr(request.user, "id", None), idempotency_key=idem,
             )
@@ -15800,6 +15855,33 @@ class DriverCashHandInView(APIView):
         from .cash_service import CashHandInError, _serialize_handin, initiate_handin
         from .wallet_service import WalletError, server_idempotency_fingerprint
 
+        for _field in ("note", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be text.",
+                     "code": "bad_text"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        # Heavy30 B: canonicalise amount/tenant before the no-key
+        # fingerprint -- a respelled retry ("10.00", tenant "1")
+        # minted a new key and reserved the cash twice.
+        from accounts.wallet_service import parse_cent_exact_amount
+        try:
+            _handin_amount = parse_cent_exact_amount(
+                request.data.get("amount"))
+        except ValueError:
+            return Response(
+                {"detail": "Hand-in amount is invalid.",
+                 "code": "bad_amount"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_tenant = request.data.get("tenant_id")
+        _fp_tenant = (
+            int(str(_raw_tenant).strip())
+            if isinstance(_raw_tenant, int)
+            and not isinstance(_raw_tenant, bool)
+            or isinstance(_raw_tenant, str)
+            and str(_raw_tenant).strip().isdigit()
+            else _raw_tenant)
         from accounts.wallet_service import bounded_idempotency_key as _bik
         idem = _bik(str(request.data.get("idempotency_key") or "").strip()) or None
         if not idem:
@@ -15808,13 +15890,13 @@ class DriverCashHandInView(APIView):
             # second identical hand-in must send a distinct key.
             idem = server_idempotency_fingerprint(
                 f"driver-cash-handin:{request.user.id}",
-                request.user.id, request.data.get("tenant_id"),
-                request.data.get("amount"),
+                request.user.id, _fp_tenant,
+                _handin_amount,
             )
         try:
             handin, duplicate = initiate_handin(
                 request.user.id,
-                request.data.get("amount"),
+                _handin_amount,
                 tenant_id=request.data.get("tenant_id"),
                 idempotency_key=idem,
                 note=str(request.data.get("note") or "")[:200],
@@ -18756,13 +18838,21 @@ class AdminSharedWalletSettlementView(APIView):
                 raise ValueError("invalid tenant_id")
             if not isinstance(request.data.get("idempotency_key"), str):
                 raise ValueError("idempotency_key is required")
+            for _field in ("method", "reference"):
+                _raw_text = request.data.get(_field)
+                if _raw_text is not None and not isinstance(_raw_text, str):
+                    raise ValueError(f"{_field} must be text.")
+            _reference = str(request.data.get("reference") or "")
+            if len(_reference) > 160:
+                raise ValueError(
+                    "reference must be 160 characters or fewer.")
             payout, balance = sw.record_owner_payout(
                 tenant_id=int(_tid),
                 amount=request.data.get("amount"),
                 actor_user_id=getattr(request.user, "id", None),
                 idempotency_key=request.data.get("idempotency_key"),
                 method=str(request.data.get("method") or "cash"),
-                reference=str(request.data.get("reference") or "")[:160])
+                reference=_reference)
         except WalletRealMoneyDisabled as exc:
             return Response({"detail": str(exc),
                              "code": "wallet_real_money_disabled"}, status=403)

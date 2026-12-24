@@ -121,10 +121,14 @@ def _post(group_key, kind, legs, *, customer_id=None, tenant_id=None,
         group_key, kind, legs, customer_id=customer_id, tenant_id=tenant_id)
     if existing is not None:
         return existing
+    # Heavy30 B: bound stored text to its columns (reference 160 /
+    # note 200); an overlong direct-service reference overflowed.
     return [SharedWalletEntry.objects.create(
         group_key=group_key, kind=kind, account=account,
         signed_amount=amount, customer_id=customer_id, tenant_id=tenant_id,
-        actor_user_id=actor_user_id, reference=reference or "", note=note or "",
+        actor_user_id=actor_user_id,
+        reference=str(reference or "")[:160],
+        note=str(note or "")[:200],
     ) for account, amount in legs if amount != 0]
 
 
@@ -344,6 +348,12 @@ def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
         raise WalletError("payout amount must be positive")
     if not str(idempotency_key or "").strip():
         raise WalletError("payout requires an idempotency_key")
+    # Heavy30 B: method is a 16-char choices column; an unknown /
+    # overlong method overflowed or reconciled as a phantom rail.
+    method = str(method or "cash").strip().lower()
+    if method not in ("cash", "bank_transfer"):
+        raise WalletError("payout method must be cash or bank_transfer")
+    reference = str(reference or "")
     idempotency_key = bounded_idempotency_key(idempotency_key, 160)
     # Serialise concurrent payouts for one tenant on its row lock, so the
     # balance check below cannot be raced into an overdraft.
@@ -357,9 +367,9 @@ def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
         # the same key reconciles wrong.
         if (existing.tenant_id != int(tenant_id)
                 or existing.amount != amount
-                or str(existing.method or "cash") != str(method or "cash")
+                or str(existing.method or "cash") != method
                 or (reference and str(existing.reference or "").strip()
-                    != str(reference).strip())):
+                    != reference.strip()[:160])):
             err = WalletError(
                 "idempotency key mismatch: already used for a different "
                 "owner payout payload")
@@ -371,7 +381,7 @@ def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
         raise WalletError("payout exceeds settlement balance owed to owner")
     payout = OwnerSettlementPayout.objects.create(
         tenant_id=tenant_id, amount=amount, method=method,
-        reference=reference or "", idempotency_key=idempotency_key,
+        reference=reference[:160], idempotency_key=idempotency_key,
         actor_user_id=actor_user_id)
     _post(bounded_idempotency_key(f"payout:{idempotency_key}", 160),
           SharedWalletEntry.Kind.OWNER_PAYOUT, [

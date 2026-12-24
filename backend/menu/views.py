@@ -24739,9 +24739,25 @@ class OwnerSharedWalletView(APIView):
                              "code": sw.disabled_code()}, status=403)
         try:
             customer_id = int(_raw_cid)
-            amount = request.data.get("amount")
         except (TypeError, ValueError):
             return Response({"detail": "customer_id and amount are required."}, status=400)
+        for _field in ("reference", "note", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be text."}, status=400)
+        _reference = str(request.data.get("reference") or "")
+        if len(_reference) > 160:
+            return Response(
+                {"detail": "reference must be 160 characters or fewer."},
+                status=400)
+        # Heavy30 B: canonicalise the amount before the no-key
+        # server fingerprint -- a respelled retry double-credited.
+        from accounts.wallet_service import parse_cent_exact_amount
+        try:
+            amount = parse_cent_exact_amount(request.data.get("amount"))
+        except ValueError:
+            return Response({"detail": "Invalid amount."}, status=400)
         raw = str(request.data.get("idempotency_key") or "").strip()
         from accounts.wallet_service import bounded_idempotency_key as _bik
 
@@ -24754,7 +24770,7 @@ class OwnerSharedWalletView(APIView):
                 tenant_id=tenant.id, customer_id=customer_id, amount=amount,
                 actor_user_id=getattr(request.user, "id", None),
                 idempotency_key=key,
-                reference=str(request.data.get("reference") or "")[:160],
+                reference=_reference,
                 note=str(request.data.get("note") or "Counter top-up")[:200])
         except WalletRealMoneyDisabled as exc:
             return Response({"detail": str(exc),
