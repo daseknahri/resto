@@ -424,8 +424,15 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
                     and value.strip().lstrip("-").isascii()
                     and value.strip().lstrip("-").isdigit())):
             raise ValueError(f"{where}.{field} must be an integer.")
+        # Next41 A carried: position/max_select bounds were not
+        # swept -- a negative silently clamped at create and a
+        # >int4 value only overflowed AFTER the menu wipe.
+        # PositiveIntegerField range, refused before any delete.
+        if not 0 <= int(value) <= 2147483647:
+            raise ValueError(f"{where}.{field} is out of range.")
 
-    def _money(row, field, where, *, allow_negative=False):
+    def _money(row, field, where, *, allow_negative=False,
+               max_abs="999999.99"):
         if field not in row:
             return
         value = row[field]
@@ -438,6 +445,15 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
             raise ValueError(f"{where}.{field} must be a number.")
         if not amount.is_finite() or (amount < 0 and not allow_negative):
             raise ValueError(f"{where}.{field} must be a number.")
+        # Next41 A carried: sub-cent/huge money was not swept -- a
+        # sub-cent price rounded silently in numeric(8,2) and a
+        # huge price only overflowed at create, after the wipe.
+        # Bound first (quantize on a huge exponent can itself
+        # raise), then exact 2dp.
+        if abs(amount) > Decimal(max_abs):
+            raise ValueError(f"{where}.{field} is out of range.")
+        if amount != amount.quantize(Decimal("0.01")):
+            raise ValueError(f"{where}.{field} must have at most 2 decimals.")
 
     for index, raw_category in enumerate(categories_payload or []):
         where = f"categories[{index}]"
@@ -467,6 +483,14 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
             for field in ("name", "slug", "description", "image_url",
                           "currency"):
                 _text(raw_dish, field, dwhere)
+            # Next41 A fresh: a garbage currency ("MAD!"/"M") was
+            # stored truncated to 8 chars; export carries a
+            # 3-letter code (blank keeps the USD default).
+            _currency = (raw_dish.get("currency") or "").strip()
+            if _currency and not (
+                    len(_currency) == 3 and _currency.isascii()
+                    and _currency.isalpha()):
+                raise ValueError(f"{dwhere}.currency must be a 3-letter code.")
             _bool(raw_dish, "is_published", dwhere)
             _int(raw_dish, "position", dwhere)
             _money(raw_dish, "price", dwhere)
@@ -489,7 +513,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
                 _bool(raw_option, "is_required", owhere)
                 _int(raw_option, "max_select", owhere)
                 _money(raw_option, "price_delta", owhere,
-                       allow_negative=True)
+                       allow_negative=True, max_abs="99999.99")
                 _coerce_i18n_dict(raw_option.get("name_i18n"),
                                   field_name=f"{owhere}.name_i18n",
                                   max_length=150)
