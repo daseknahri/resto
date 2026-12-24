@@ -14242,6 +14242,17 @@ class OwnerOrderStatusUpdateView(APIView):
         from accounts.wallet_service import bounded_idempotency_key as _bik
         _idem_key = _bik(str(request.data.get("idempotency_key") or "").strip(), 64) or None
         _idem_cache_key = None
+        # Heavy29 B: the marker bound only the status -- same key +
+        # status with a changed owner_note/ETA/cancel reason
+        # replayed and silently dropped the update. Bind the whole
+        # payload; a changed payload falls through and applies.
+        _status_fp = hashlib.sha256("|".join([
+            new_status,
+            "" if owner_note is None else str(owner_note).strip()[:500],
+            "" if estimated_ready_minutes is None
+            else str(estimated_ready_minutes),
+            _cancel_reason, _cancel_note,
+        ]).encode()).hexdigest()
         if _idem_key and new_status:
             from django.db import connection as _stu_conn
             _schema = getattr(getattr(_stu_conn, "tenant", None), "schema_name", None) or _stu_conn.schema_name
@@ -14252,7 +14263,7 @@ class OwnerOrderStatusUpdateView(APIView):
             # cancel and its refund. The marker carries the
             # transition; only an exact retry replays, a different
             # status falls through and applies.
-            if cache.get(_idem_cache_key) == new_status:
+            if cache.get(_idem_cache_key) == _status_fp:
                 _idem_order = Order.objects.filter(id=order_id).first()
                 if _idem_order is None:
                     return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -14794,7 +14805,7 @@ class OwnerOrderStatusUpdateView(APIView):
 
         # Mark the idempotency key as committed so retries skip the DB lock.
         if _idem_cache_key:
-            cache.set(_idem_cache_key, new_status, 300)
+            cache.set(_idem_cache_key, _status_fp, 300)
 
         return Response(resp)
 
@@ -15505,6 +15516,18 @@ class OwnerOrderMarkPaidView(APIView):
                                 Decimal(str(_row.amount)) != _amt:
                             _mp_mismatch = True
                     elif _row is not None:
+                        _mp_mismatch = True
+                # Heavy29 B: the bare attestation tender is payload
+                # too. A cash attest replayed as card attestation
+                # under the same key reported success and dropped
+                # the card tender (drawer kept counting TPE cash).
+                _attest_row = _mp_rows.get(_mp_leg_key("attest"))
+                if _attest_row is not None:
+                    _want_attest = (
+                        OrderPayment.Method.CARD
+                        if _attest_method == "card"
+                        else OrderPayment.Method.CASH)
+                    if _attest_row.method != _want_attest:
                         _mp_mismatch = True
                 if _mp_mismatch:
                     return Response(
@@ -23635,9 +23658,47 @@ class DrawerOpenView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        note = str(request.data.get("note") or "").strip()[:300]
+        _note_raw = request.data.get("note")
+        if _note_raw is not None and not isinstance(_note_raw, str):
+            return Response(
+                {"detail": "note must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        note = str(_note_raw or "").strip()[:300]
+        _key_raw = request.data.get("idempotency_key")
+        if _key_raw is not None and not isinstance(_key_raw, str):
+            return Response(
+                {"detail": "idempotency_key must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        from accounts.wallet_service import bounded_idempotency_key as _bik_open
+        _open_key = _bik_open(str(_key_raw or "").strip(), 128) or None
+        # Fingerprint, not the note column: close overwrites note.
+        _open_fp = hashlib.sha256(
+            f"{opening_float}|{note}".encode()).hexdigest() if _open_key else ""
         user = request.user
         user_name = getattr(user, "get_full_name", lambda: "")() or getattr(user, "username", "") or ""
+
+        def _open_replay():
+            if not _open_key:
+                return None
+            existing = DrawerSession.objects.filter(
+                open_idempotency_key=_open_key).first()
+            if existing is None:
+                return None
+            if (existing.open_idempotency_fingerprint
+                    and existing.open_idempotency_fingerprint != _open_fp):
+                return Response(
+                    {"detail": "Idempotency key was used for a "
+                               "different drawer open.",
+                     "code": "idempotency_mismatch"},
+                    status=status.HTTP_409_CONFLICT)
+            return Response(_drawer_session_dict(existing),
+                            status=status.HTTP_201_CREATED)
+
+        _replay = _open_replay()
+        if _replay is not None:
+            return _replay
 
         # At most one OPEN session at a time. The check-then-create is a race — two managers (or a
         # double-tap) opening at once could both pass .exists() and create two OPEN sessions, which
@@ -23657,6 +23718,9 @@ class DrawerOpenView(APIView):
             except Exception:
                 pass
 
+            _replay = _open_replay()
+            if _replay is not None:
+                return _replay
             if DrawerSession.objects.filter(status=DrawerSession.Status.OPEN).exists():
                 return Response(
                     {"detail": "A drawer session is already open.", "code": "already_open"},
@@ -23670,6 +23734,8 @@ class DrawerOpenView(APIView):
                 opened_at=timezone.now(),
                 status=DrawerSession.Status.OPEN,
                 note=note,
+                open_idempotency_key=_open_key,
+                open_idempotency_fingerprint=_open_fp,
             )
         return Response(_drawer_session_dict(session), status=status.HTTP_201_CREATED)
 
@@ -23893,11 +23959,53 @@ class DrawerCloseView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        note = (request.data.get("note") or "").strip()[:300]
+        _note_raw = request.data.get("note")
+        if _note_raw is not None and not isinstance(_note_raw, str):
+            return Response(
+                {"detail": "note must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        note = str(_note_raw or "").strip()[:300]
+        _key_raw = request.data.get("idempotency_key")
+        if _key_raw is not None and not isinstance(_key_raw, str):
+            return Response(
+                {"detail": "idempotency_key must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        from accounts.wallet_service import bounded_idempotency_key as _bik_close
+        _close_key = _bik_close(str(_key_raw or "").strip(), 128) or None
+        _close_fp = hashlib.sha256(
+            f"{counted_total}|{note}".encode()).hexdigest() if _close_key else ""
         user = request.user
         user_name = getattr(user, "get_full_name", lambda: "")() or getattr(user, "username", "") or ""
 
+        def _close_replay():
+            # Heavy29 B: exact retry replays the closed session even
+            # after a new session opened -- it must never close the
+            # new session with the old counted total.
+            if not _close_key:
+                return None
+            existing = DrawerSession.objects.filter(
+                close_idempotency_key=_close_key).first()
+            if existing is None:
+                return None
+            if (existing.close_idempotency_fingerprint
+                    and existing.close_idempotency_fingerprint != _close_fp):
+                return Response(
+                    {"detail": "Idempotency key was used for a "
+                               "different drawer close.",
+                     "code": "idempotency_mismatch"},
+                    status=status.HTTP_409_CONFLICT)
+            return Response(_drawer_session_dict(existing))
+
+        _replay = _close_replay()
+        if _replay is not None:
+            return _replay
+
         with transaction.atomic():
+            _replay = _close_replay()
+            if _replay is not None:
+                return _replay
             session = DrawerSession.objects.select_for_update().filter(status=DrawerSession.Status.OPEN).order_by("-opened_at").first()
             if session is None:
                 return Response(
@@ -23979,9 +24087,14 @@ class DrawerCloseView(APIView):
             session.over_short = over_short
             if note:
                 session.note = note
+            if _close_key:
+                session.close_idempotency_key = _close_key
+                session.close_idempotency_fingerprint = _close_fp
             session.save(update_fields=[
                 "status", "closed_at", "closed_by_user_id", "closed_by_name",
-                "counted_total", "expected_total", "over_short", "note", "updated_at",
+                "counted_total", "expected_total", "over_short", "note",
+                "close_idempotency_key", "close_idempotency_fingerprint",
+                "updated_at",
             ])
 
         # R7-05: the drawer-close line — cash held by drivers, so the owner

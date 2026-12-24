@@ -128,6 +128,28 @@ def _post(group_key, kind, legs, *, customer_id=None, tenant_id=None,
     ) for account, amount in legs if amount != 0]
 
 
+def _reversal_reference(original_group_key):
+    """Reference naming the original top-up group, exact-bound.
+
+    Heavy29 B: f"reverses:{key}"[:160] truncated long group keys
+    (bounded at 158), so two top-ups differing only in the tail
+    shared one reference -- the cumulative reversal bound counted
+    one top-up's reversal against the other, and the replay
+    original-binding check could not tell them apart. Long keys
+    hash whole instead; short keys keep the readable form (legacy
+    rows replay). Legacy truncated long-key references will not
+    count toward the bound (wallet OFF, no live rows).
+    """
+    full = f"reverses:{original_group_key}"
+    if len(full) <= 160:
+        return full
+    import hashlib
+
+    digest = hashlib.sha256(
+        str(original_group_key).encode("utf-8")).hexdigest()
+    return f"reverses:h:{digest[:40]}"
+
+
 def _audit(action, tenant_id, actor_user_id, metadata):
     """Append-only audit row (best-effort actor; journal is the money truth)."""
     try:
@@ -258,7 +280,8 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
         # replaying the key against a different original is a changed
         # payload, not a retry.
         if original_group_key and any(
-                str(e.reference or "") != f"reverses:{original_group_key}"[:160]
+                str(e.reference or "")
+                != _reversal_reference(original_group_key)
                 for e in _replay):
             err = WalletError(
                 "idempotency key mismatch: already used for a different "
@@ -293,7 +316,7 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
     already = SharedWalletEntry.objects.filter(
         kind=SharedWalletEntry.Kind.REVERSAL,
         account=SharedWalletEntry.Account.CUSTOMER,
-        reference=f"reverses:{original_group_key}"[:160],
+        reference=_reversal_reference(original_group_key),
     ).aggregate(s=Sum("signed_amount"))["s"] or Decimal("0")
     if -already + amount > original.signed_amount:
         raise WalletError("reversal exceeds the original top-up")
@@ -305,7 +328,7 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
         (SharedWalletEntry.Account.OWNER, amount),
     ], customer_id=customer_id, tenant_id=tenant_id,
         actor_user_id=actor_user_id,
-        reference=f"reverses:{original_group_key}"[:160], note=note)
+        reference=_reversal_reference(original_group_key), note=note)
     _audit("customer_wallet_credited", tenant_id, actor_user_id,
            {"kind": "shared_counter_topup_reversal", "customer_id": customer_id,
             "amount": str(amount), "original_group_key": original_group_key})

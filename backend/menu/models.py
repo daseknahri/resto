@@ -1847,6 +1847,20 @@ class DrawerSession(models.Model):
         help_text="Variance: counted − expected. Positive = overage, negative = shortage.",
     )
     note = models.CharField(max_length=300, blank=True)
+    # Heavy29 B: durable open/close idempotency. Open/close had no
+    # key at all -- an exact close retry after a new session opened
+    # closed the NEW session with the old counted total, and an
+    # open retry 409'd indistinguishably from another manager's
+    # session. Unique per tenant schema; replay is payload-bound
+    # (float/note for open, counted/note fingerprint for close).
+    open_idempotency_key = models.CharField(
+        max_length=128, null=True, blank=True, unique=True)
+    open_idempotency_fingerprint = models.CharField(
+        max_length=64, blank=True, default="")
+    close_idempotency_key = models.CharField(
+        max_length=128, null=True, blank=True, unique=True)
+    close_idempotency_fingerprint = models.CharField(
+        max_length=64, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
