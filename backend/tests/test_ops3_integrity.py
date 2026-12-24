@@ -1231,8 +1231,10 @@ class RestockCancelledOrderExcludesVoidedTests(SimpleTestCase):
         _restock_cancelled_order(order)
 
         # The restock query only ever considered non-voided items.
-        # Heavy24 A: dish restock + variant restock each filter voided.
-        self.assertEqual(items_qs.filter.call_count, 2)
+        # Heavy24 A + heavy30 C: dish + variant + ingredient restock
+        # each filter voided (ingredients return even for deferred
+        # lines, so they need their own non-voided pass).
+        self.assertEqual(items_qs.filter.call_count, 3)
         items_qs.filter.assert_called_with(is_voided=False)
         # Exactly one Dish.objects.filter(...).update(...) call, for "fries" only.
         mock_dish_qs.filter.assert_called_once_with(pk=2)
@@ -1256,8 +1258,10 @@ class RestockCancelledOrderExcludesVoidedTests(SimpleTestCase):
 
         _restock_cancelled_order(order)
 
-        # Heavy24 A: dish restock + variant restock each filter voided.
-        self.assertEqual(items_qs.filter.call_count, 2)
+        # Heavy24 A + heavy30 C: dish + variant + ingredient restock
+        # each filter voided (ingredients return even for deferred
+        # lines, so they need their own non-voided pass).
+        self.assertEqual(items_qs.filter.call_count, 3)
         items_qs.filter.assert_called_with(is_voided=False)
         mock_dish_qs.select_for_update.assert_not_called()
         mock_dish_qs.filter.assert_not_called()
