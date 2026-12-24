@@ -229,6 +229,15 @@ def _strict_reason(reason, message) -> str:
     boundary refuses too (next33 B wallet precedent)."""
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError(message)
+    # Next49 A fresh: an overlong reason silently truncated at
+    # [:500] in the audit metadata (and in the payment_note
+    # composite) -- the ledger lost the tail of the operator's
+    # recorded reason with no refusal, the silent-loss shape
+    # next42/next48 refused in settings-import. Refuse instead;
+    # the stripped text is the stored audit form, so an exact
+    # 500 (even whitespace-padded) still passes.
+    if len(reason.strip()) > 500:
+        raise ValueError("Reason must be 500 characters or fewer.")
     return reason.strip()
 
 
@@ -1752,6 +1761,12 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
         # fields must be text at the service boundary too.
         if note is not None and not isinstance(note, str):
             raise ValueError("note must be text.")
+        # Next49 A fresh: an overlong payment note silently
+        # truncated at [:500] in payment_note + audit (see
+        # _strict_reason). Refuse before any status change;
+        # exact 500 still passes.
+        if note is not None and len(note) > 500:
+            raise ValueError("note must be 500 characters or fewer.")
         if method is not None and not isinstance(method, str):
             raise ValueError("Payment method must be cash or bank_transfer.")
         method = str(method or "cash").strip().lower()
