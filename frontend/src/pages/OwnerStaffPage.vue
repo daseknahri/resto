@@ -30,6 +30,8 @@
           class="ui-input"
           :disabled="creating"
           aria-required="true"
+          :aria-invalid="formErrorField === 'name' ? 'true' : undefined"
+          :aria-describedby="formErrorField === 'name' ? 'owner-staff-form-error' : undefined"
           @keyup.enter="createStaff"
         />
         <input
@@ -42,10 +44,12 @@
           class="ui-input"
           :disabled="creating"
           aria-required="true"
+          :aria-invalid="formErrorField === 'email' ? 'true' : undefined"
+          :aria-describedby="formErrorField === 'email' ? 'owner-staff-form-error' : undefined"
           @keyup.enter="createStaff"
         />
       </div>
-      <div v-if="formError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+      <div v-if="formError" id="owner-staff-form-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
         <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>
         <p class="flex-1 text-sm text-red-300">{{ formError }}</p>
       </div>
@@ -434,6 +438,7 @@ const { confirm } = useConfirmModal();
 
 const form = ref({ name: "", email: "" });
 const formError = ref("");
+const formErrorField = ref(""); // heavy32-A: field the error belongs to
 const creating = ref(false);
 const newCredentials = ref(null);
 const copied = ref(false);
@@ -587,14 +592,17 @@ const clearPin = async (member) => {
 // ── Create staff ───────────────────────────────────────────────────────────────
 const createStaff = async () => {
   formError.value = "";
+  formErrorField.value = "";
   const name = form.value.name.trim();
   const email = form.value.email.trim().toLowerCase();
 
   if (!name || name.length < 2) {
+    formErrorField.value = "name";
     formError.value = t("ownerStaff.errorName");
     return;
   }
   if (!email || !email.includes("@")) {
+    formErrorField.value = "email";
     formError.value = t("ownerStaff.errorEmail");
     return;
   }
@@ -616,10 +624,13 @@ const createStaff = async () => {
   } catch (err) {
     const code = err?.response?.data?.code;
     if (code === "email_taken") {
+      formErrorField.value = "email";
       formError.value = t("ownerStaff.errorEmailTaken");
     } else if (code === "email_required" || code === "email_invalid") {
+      formErrorField.value = "email";
       formError.value = t("ownerStaff.errorEmail");
     } else if (code === "name_required") {
+      formErrorField.value = "name";
       formError.value = t("ownerStaff.errorName");
     } else if (code === "staff_limit_reached") {
       formError.value = t("ownerStaff.errorStaffLimit", { limit: err?.response?.data?.limit ?? "" });

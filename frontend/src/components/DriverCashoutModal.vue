@@ -4,13 +4,14 @@
     <div
       v-if="open"
       class="fixed inset-0 z-[2000] flex items-end justify-center bg-black/60 p-3 backdrop-blur-sm sm:items-center"
-      @click.self="emit('close')"
+      @click.self="requestClose"
     >
       <div
         ref="dialogRef"
         role="dialog"
         aria-modal="true"
         :aria-label="t('driver.cashOut')"
+        :aria-busy="busy"
         class="max-h-[92dvh] w-full max-w-sm space-y-4 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
       >
         <div>
@@ -25,13 +26,15 @@
           step="0.01"
           class="ui-input text-lg font-bold tabular-nums"
           :aria-label="t('driver.cashOut')"
+          :aria-invalid="error ? 'true' : undefined"
+          :aria-describedby="error ? 'driver-cashout-error' : undefined"
           @keydown.enter="emit('submit')"
         />
-        <div v-if="error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+        <div v-if="error" id="driver-cashout-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
           <p class="text-sm text-red-300">{{ error }}</p>
         </div>
         <div class="flex items-center justify-end gap-2 pt-1">
-          <button class="ui-btn-outline ui-press px-3 py-2 text-xs" @click="emit('close')">
+          <button class="ui-btn-outline ui-press px-3 py-2 text-xs disabled:opacity-50" :disabled="busy" @click="requestClose">
             {{ t('common.cancel') }}
           </button>
           <button
@@ -86,7 +89,12 @@ const error = defineModel('error', { type: String, default: '' });
 
 const emit = defineEmits(['close', 'submit']);
 
+// Heavy32-A: no close path (backdrop/cancel/Escape) while the cash-out
+// POST is in flight — its error/code would land unseen (parent success
+// closes directly, bypassing this guard).
+const requestClose = () => { if (props.busy) return; emit('close'); };
+
 // D-8: Tab focus-trap + open/return focus handling (shared helper), keyed on `open`.
 const dialogRef = ref(null);
-useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
+useFocusTrap(dialogRef, () => props.open, { onEscape: requestClose });
 </script>

@@ -1,8 +1,8 @@
 <template>
   <!-- Create / Edit drawer -->
   <Teleport to="body">
-    <div v-if="open" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm px-3 pb-3 sm:pb-0" @click.self="emit('close')">
-      <div ref="dialogRef" role="dialog" aria-modal="true" aria-labelledby="owner-promotions-form-dialog-title" :aria-describedby="error ? 'owner-promo-form-error' : undefined" class="ui-panel-soft w-full max-w-md max-h-[92dvh] overflow-y-auto">
+    <div v-if="open" class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm px-3 pb-3 sm:pb-0" @click.self="requestClose">
+      <div ref="dialogRef" role="dialog" aria-modal="true" aria-labelledby="owner-promotions-form-dialog-title" :aria-describedby="error ? 'owner-promo-form-error' : undefined" :aria-busy="submitting" class="ui-panel-soft w-full max-w-md max-h-[92dvh] overflow-y-auto">
 
         <!-- Dialog header -->
         <div class="sticky top-0 z-10 flex items-center justify-between border-b border-slate-700/50 bg-[var(--color-elevated)] px-5 py-4">
@@ -12,7 +12,8 @@
           <button
             class="ui-press rounded-lg border border-slate-700/50 bg-slate-800/50 p-1.5 text-slate-400 hover:border-slate-600 hover:text-white transition-colors ui-touch-target"
             :aria-label="t('common.close')"
-            @click="emit('close')"
+            :disabled="submitting"
+            @click="requestClose"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" class="h-4 w-4" aria-hidden="true">
               <path d="M6 6l12 12M18 6 6 18" />
@@ -257,6 +258,11 @@ const props = defineProps({
 
 const emit = defineEmits(['close', 'submit']);
 
+// Heavy32-A: no close path (backdrop/X/Escape) while the save POST is in
+// flight — the error would land in a closed drawer and a reopened drawer
+// would inherit submitting/error (parent success closes directly).
+const requestClose = () => { if (props.submitting) return; emit('close'); };
+
 // Live, human-readable preview of what a customer sees as the owner fills the
 // form (pure derivation of the shared form object).
 const promoPreview = computed(() => {
@@ -279,7 +285,7 @@ const toggleDay = (key) => {
 // Heavy28-A: shared stack-aware trap; Escape closes only this layer
 // (was backdrop @keydown.esc + wrap-at-ends Tab, no focus return).
 const dialogRef = ref(null);
-useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
+useFocusTrap(dialogRef, () => props.open, { onEscape: requestClose });
 
 // Heavy31-A: move focus to the first invalid field — the banner sits
 // under the submit button, far from the field in this scroll drawer.

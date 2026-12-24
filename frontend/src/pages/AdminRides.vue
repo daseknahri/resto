@@ -67,6 +67,8 @@
             <input
               id="fare-base"
               v-model="fares.ride_base_fare"
+              :aria-invalid="faresErrorField === 'ride_base_fare' ? 'true' : undefined"
+              :aria-describedby="faresErrorField === 'ride_base_fare' ? 'admin-rides-fares-error' : undefined"
               type="number"
               step="0.5"
               min="0"
@@ -79,6 +81,8 @@
             <input
               id="fare-per-km"
               v-model="fares.ride_per_km"
+              :aria-invalid="faresErrorField === 'ride_per_km' ? 'true' : undefined"
+              :aria-describedby="faresErrorField === 'ride_per_km' ? 'admin-rides-fares-error' : undefined"
               type="number"
               step="0.5"
               min="0"
@@ -91,6 +95,8 @@
             <input
               id="fare-per-min"
               v-model="fares.ride_per_minute"
+              :aria-invalid="faresErrorField === 'ride_per_minute' ? 'true' : undefined"
+              :aria-describedby="faresErrorField === 'ride_per_minute' ? 'admin-rides-fares-error' : undefined"
               type="number"
               step="0.5"
               min="0"
@@ -103,6 +109,8 @@
             <input
               id="fare-min"
               v-model="fares.ride_minimum_fare"
+              :aria-invalid="faresErrorField === 'ride_minimum_fare' ? 'true' : undefined"
+              :aria-describedby="faresErrorField === 'ride_minimum_fare' ? 'admin-rides-fares-error' : undefined"
               type="number"
               step="0.5"
               min="0"
@@ -115,6 +123,8 @@
             <input
               id="fare-commission"
               v-model="fares.ride_commission_pct"
+              :aria-invalid="faresErrorField === 'ride_commission_pct' ? 'true' : undefined"
+              :aria-describedby="faresErrorField === 'ride_commission_pct' ? 'admin-rides-fares-error' : undefined"
               type="number"
               step="0.5"
               min="0"
@@ -123,7 +133,7 @@
             />
           </div>
         </div>
-        <div v-if="faresSaveError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+        <div v-if="faresSaveError" id="admin-rides-fares-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
           <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
           <p class="flex-1 text-sm text-red-300">{{ faresSaveError }}</p>
         </div>
@@ -534,6 +544,7 @@ const fares = ref({
 const _faresSnapshot = ref({});
 const faresSaving = ref(false);
 const faresSaveError = ref('');
+const faresErrorField = ref(''); // heavy32-A: fare field the error belongs to
 const faresLoadError = ref(false);
 
 const fetchFares = async () => {
@@ -553,6 +564,7 @@ const fetchFares = async () => {
 
 const saveFares = async () => {
   faresSaveError.value = '';
+  faresErrorField.value = '';
   // Build partial payload — only send fields that changed
   const changed = {};
   for (const k of FARE_FIELDS) {
@@ -574,6 +586,7 @@ const saveFares = async () => {
   for (const [k, v] of Object.entries(changed)) {
     const num = Number(v);
     if (!Number.isFinite(num) || num < 0 || (k === 'ride_commission_pct' && num > 100)) {
+      faresErrorField.value = k;
       faresSaveError.value = t('adminRides.faresRangeInvalid');
       return;
     }

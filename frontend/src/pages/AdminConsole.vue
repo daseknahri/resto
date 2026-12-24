@@ -1124,6 +1124,7 @@
     :loading="deliveryModal.loading"
     :saving="deliveryModal.saving"
     :error="deliveryFormError"
+    :error-field="deliveryFormErrorField"
     @close="closeDeliveryModal"
     @submit="saveDeliveryPricing"
   />
@@ -2528,6 +2529,7 @@ const closeLiveOrdersModal = () => {
 // ── Delivery pricing modal ─────────────────────────────────────────────────
 const deliveryModal = ref({ open: false, tenant: null, loading: false, saving: false });
 const deliveryFormError = ref("");
+const deliveryFormErrorField = ref(""); // heavy32-A: field the error belongs to
 const deliveryFormSnapshot = ref(""); // JSON of the loaded pricing (A2-45 dirty-check)
 const isDeliveryFormDirty = computed(
   () => deliveryFormSnapshot.value !== "" && JSON.stringify(deliveryForm.value) !== deliveryFormSnapshot.value
@@ -2554,6 +2556,7 @@ const deliveryForm = ref({
 const openDeliveryModal = async (tenant) => {
   deliveryModal.value = { open: true, tenant, loading: true, saving: false };
   deliveryFormError.value = "";
+  deliveryFormErrorField.value = "";
   deliveryForm.value = {
     delivery_fee: 0,
     delivery_base_fee: 0,
@@ -2622,25 +2625,25 @@ const validateDeliveryForm = (f) => {
   for (const [field, labelKey] of nonNegativeFields) {
     const value = f[field];
     if (value === "" || value === null || value === undefined || Number.isNaN(Number(value)) || Number(value) < 0) {
-      return t("adminConsole.delivery.invalidValue", { field: t(labelKey) });
+      return { field, message: t("adminConsole.delivery.invalidValue", { field: t(labelKey) }) };
     }
   }
   const commission = Number(f.delivery_commission_pct);
   if (Number.isNaN(commission) || commission < 0 || commission > 100) {
-    return t("adminConsole.delivery.invalidValue", { field: t("adminConsole.delivery.commissionPct") });
+    return { field: "delivery_commission_pct", message: t("adminConsole.delivery.invalidValue", { field: t("adminConsole.delivery.commissionPct") }) };
   }
   // D-11: marketplace take-rate, same 0-100 percent range as delivery commission.
   const marketplaceRate = Number(f.marketplace_commission_pct);
   if (Number.isNaN(marketplaceRate) || marketplaceRate < 0 || marketplaceRate > 100) {
-    return t("adminConsole.delivery.invalidValue", { field: t("adminConsole.delivery.marketplaceRate") });
+    return { field: "marketplace_commission_pct", message: t("adminConsole.delivery.invalidValue", { field: t("adminConsole.delivery.marketplaceRate") }) };
   }
   if (f.delivery_radius_km_raw !== "" && f.delivery_radius_km_raw !== null) {
     const radius = Number(f.delivery_radius_km_raw);
     if (Number.isNaN(radius) || radius < 0) {
-      return t("adminConsole.delivery.invalidValue", { field: t("adminConsole.delivery.radiusKm") });
+      return { field: "delivery_radius_km_raw", message: t("adminConsole.delivery.invalidValue", { field: t("adminConsole.delivery.radiusKm") }) };
     }
   }
-  return "";
+  return null;
 };
 
 const saveDeliveryPricing = async () => {
@@ -2648,10 +2651,13 @@ const saveDeliveryPricing = async () => {
   const f = deliveryForm.value;
   const validationError = validateDeliveryForm(f);
   if (validationError) {
-    deliveryFormError.value = validationError;
+    // Heavy32-A: associate the banner with the invalid field.
+    deliveryFormErrorField.value = validationError.field;
+    deliveryFormError.value = validationError.message;
     return;
   }
   deliveryFormError.value = "";
+  deliveryFormErrorField.value = "";
   deliveryModal.value.saving = true;
   const payload = {
     delivery_fee: f.delivery_fee,

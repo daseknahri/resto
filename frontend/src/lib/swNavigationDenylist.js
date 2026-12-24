@@ -13,7 +13,10 @@ export const NAVIGATION_DENYLIST = [
   // /.well-known/ (assetlinks / app-site-association) is server-owned;
   // extension match is case-insensitive and covers download types.
   /^\/(?:api|api-auth|media|static|admin|assets)(?:\/|$)/,
-  /^\/\.well-known\//,
+  // Heavy32-A: bare /.well-known too, and office/archive/media file
+  // types (exports, backups, phone photos/video) — a navigation to one
+  // must reach the server/file, not the SPA shell.
+  /^\/\.well-known(?:\/|$)/,
   /^\/sw\.js$/,
-  /\.(?:pdf|json|xml|txt|csv|zip|gz|mp3|mp4|wav|mov|webmanifest|png|jpe?g|gif|svg|ico|webp|avif|css|js|map|woff2?)$/i,
+  /\.(?:pdf|json|xml|txt|csv|zip|gz|tar|tgz|rar|7z|xlsx?|docx?|pptx?|odt|ods|epub|mp3|mp4|m4a|ogg|wav|mov|webm|avi|mkv|webmanifest|png|jpe?g|gif|svg|ico|webp|avif|heic|heif|tiff?|bmp|css|js|map|woff2?)$/i,
 ];

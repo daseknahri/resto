@@ -41,6 +41,8 @@
               max="52"
               step="1"
               class="ui-input w-24"
+              :aria-invalid="errorField === 'weeks' ? 'true' : undefined"
+              :aria-describedby="errorField === 'weeks' ? 'owner-winback-error' : undefined"
               @change="emit('save')"
             />
             <span class="text-xs text-slate-500">{{ t('winback.weeksUnit') }}</span>
@@ -64,7 +66,7 @@
         </div>
 
         <!-- Save error -->
-        <div v-if="error" class="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2 text-xs text-red-300" role="alert">
+        <div v-if="error" id="owner-winback-error" class="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2 text-xs text-red-300" role="alert">
           {{ error }}
         </div>
 
@@ -90,17 +92,25 @@
 // save API call (saveWinback) + the saving/error flags; every field's @change
 // and the save button forward a single `save` emit (matching the original
 // save-on-change behaviour). No focus trap (this is an inline card, not a modal).
+import { nextTick, watch } from 'vue';
 import { useI18n } from '../composables/useI18n';
 
 const { t } = useI18n();
 
 const form = defineModel('form', { type: Object, required: true });
 
-defineProps({
+const props = defineProps({
   /** True while the parent's save request is in flight. */
   saving: { type: Boolean, default: false },
   /** Save error message from the parent, or empty. */
   error: { type: String, default: '' },
+  /** Heavy32-A: field the validation error belongs to ('' = banner-only). */
+  errorField: { type: String, default: '' },
+});
+
+// Heavy32-A: focus the invalid field (banner sits below the fields).
+watch(() => props.errorField, (field) => {
+  if (field === 'weeks') nextTick(() => document.getElementById('winback-weeks')?.focus());
 });
 
 const emit = defineEmits(['save']);

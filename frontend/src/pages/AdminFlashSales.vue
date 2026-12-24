@@ -31,23 +31,23 @@
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label class="block text-xs text-slate-400">
           {{ t('adminFlashSales.name') }}
-          <input v-model="form.name" type="text" maxlength="100" class="ui-input mt-1 w-full text-sm" :placeholder="t('adminFlashSales.namePlaceholder')" />
+          <input id="flash-sale-name" v-model="form.name" type="text" maxlength="100" class="ui-input mt-1 w-full text-sm" :placeholder="t('adminFlashSales.namePlaceholder')" :aria-invalid="createErrorField === 'name' ? 'true' : undefined" :aria-describedby="createErrorField === 'name' ? 'admin-flash-sales-error' : undefined" />
         </label>
         <label class="block text-xs text-slate-400">
           {{ t('adminFlashSales.discount') }}
-          <input v-model="form.discount_value" type="number" min="1" max="100" step="1" class="ui-input mt-1 w-full text-sm" :placeholder="t('adminFlashSales.discountPlaceholder')" />
+          <input id="flash-sale-discount" v-model="form.discount_value" type="number" min="1" max="100" step="1" class="ui-input mt-1 w-full text-sm" :placeholder="t('adminFlashSales.discountPlaceholder')" :aria-invalid="createErrorField === 'discount' ? 'true' : undefined" :aria-describedby="createErrorField === 'discount' ? 'admin-flash-sales-error' : undefined" />
         </label>
         <label class="block text-xs text-slate-400">
           {{ t('adminFlashSales.activeFrom') }}
-          <input v-model="form.active_from" type="datetime-local" class="ui-input mt-1 w-full text-sm" />
+          <input id="flash-sale-from" v-model="form.active_from" type="datetime-local" class="ui-input mt-1 w-full text-sm" :aria-invalid="createErrorField === 'from' ? 'true' : undefined" :aria-describedby="createErrorField === 'from' ? 'admin-flash-sales-error' : undefined" />
         </label>
         <label class="block text-xs text-slate-400">
           {{ t('adminFlashSales.activeUntil') }}
-          <input v-model="form.active_until" type="datetime-local" class="ui-input mt-1 w-full text-sm" />
+          <input id="flash-sale-until" v-model="form.active_until" type="datetime-local" class="ui-input mt-1 w-full text-sm" :aria-invalid="createErrorField === 'until' ? 'true' : undefined" :aria-describedby="createErrorField === 'until' ? 'admin-flash-sales-error' : undefined" />
         </label>
         <label class="block text-xs text-slate-400">
           {{ t('adminFlashSales.maxRedemptions') }}
-          <input v-model="form.max_redemptions" type="number" min="1" step="1" class="ui-input mt-1 w-full text-sm" :placeholder="t('adminFlashSales.unlimited')" />
+          <input id="flash-sale-max-redemptions" v-model="form.max_redemptions" type="number" min="1" step="1" class="ui-input mt-1 w-full text-sm" :placeholder="t('adminFlashSales.unlimited')" :aria-invalid="createErrorField === 'maxRedemptions' ? 'true' : undefined" :aria-describedby="createErrorField === 'maxRedemptions' ? 'admin-flash-sales-error' : undefined" />
         </label>
         <label class="block text-xs text-slate-400 sm:col-span-2">
           {{ t('adminFlashSales.description') }}
@@ -58,7 +58,7 @@
           {{ t('adminFlashSales.activeOnCreate') }}
         </label>
       </div>
-      <div v-if="createError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+      <div v-if="createError" id="admin-flash-sales-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
         <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
         <p class="flex-1 text-sm text-red-300">{{ createError }}</p>
       </div>
@@ -195,6 +195,7 @@ const fetchError = ref(false);
 const sales = ref([]);
 const creating = ref(false);
 const createError = ref('');
+const createErrorField = ref(''); // heavy32-A: field the error belongs to
 const busyId = ref(null);
 
 const form = reactive({
@@ -244,6 +245,7 @@ const toLocalInput = (iso) => {
 const startEdit = (fs) => {
   editingId.value = fs.id;
   createError.value = '';
+  createErrorField.value = '';
   form.name = fs.name || '';
   form.discount_value = fs.discount_value ?? '';
   form.active_from = toLocalInput(fs.active_from);
@@ -256,42 +258,48 @@ const startEdit = (fs) => {
 const cancelEdit = () => {
   editingId.value = null;
   createError.value = '';
+  createErrorField.value = '';
   resetForm();
 };
 
 // Shared by create + edit: the same field rules, so an edit cannot save what a
 // create would reject (incl. max_redemptions — a negative/fractional value used to
 // reach the DB constraint and 500, and 0 silently became "unlimited").
+// Heavy32-A: returns { field, message } so the banner is associated
+// with the first invalid field ('' field = banner-only).
 const validateForm = () => {
-  if (!form.name.trim() || !form.discount_value || !form.active_from || !form.active_until) {
-    return t('adminFlashSales.requiredFields');
-  }
+  if (!form.name.trim()) return { field: 'name', message: t('adminFlashSales.requiredFields') };
+  if (!form.discount_value) return { field: 'discount', message: t('adminFlashSales.requiredFields') };
+  if (!form.active_from) return { field: 'from', message: t('adminFlashSales.requiredFields') };
+  if (!form.active_until) return { field: 'until', message: t('adminFlashSales.requiredFields') };
   const discountValue = Number(form.discount_value);
   if (!(discountValue > 0) || discountValue > 100) {
-    return t('adminFlashSales.discountRange');
+    return { field: 'discount', message: t('adminFlashSales.discountRange') };
   }
   const fromDate = new Date(form.active_from);
   const untilDate = new Date(form.active_until);
   if (untilDate <= fromDate) {
-    return t('adminFlashSales.activeUntilBeforeFrom');
+    return { field: 'until', message: t('adminFlashSales.activeUntilBeforeFrom') };
   }
   if (untilDate <= new Date()) {
-    return t('adminFlashSales.activeUntilInPast');
+    return { field: 'until', message: t('adminFlashSales.activeUntilInPast') };
   }
   if (form.max_redemptions !== '' && form.max_redemptions !== null && form.max_redemptions !== undefined) {
     const raw = String(form.max_redemptions).trim();
     if (raw !== '' && (!/^\d+$/.test(raw) || Number(raw) < 1)) {
-      return t('adminFlashSales.maxRedemptionsInvalid');
+      return { field: 'maxRedemptions', message: t('adminFlashSales.maxRedemptionsInvalid') };
     }
   }
-  return '';
+  return null;
 };
 
 const submitForm = async () => {
   createError.value = '';
+  createErrorField.value = '';
   const error = validateForm();
   if (error) {
-    createError.value = error;
+    createErrorField.value = error.field;
+    createError.value = error.message;
     return;
   }
   const discountValue = Number(form.discount_value);

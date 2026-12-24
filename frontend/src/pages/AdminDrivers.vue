@@ -493,7 +493,7 @@
                   <p class="text-sm font-semibold text-slate-200">{{ t('adminDrivers.recordPayout') }}</p>
                   <p class="text-[11px] text-slate-500">{{ t('adminDrivers.payoutCapNote', { ledger: fmtMoney(detail.ledger_owed), cashout: fmtMoney(detail.cashout_total), wallet: fmtMoney(detail.wallet_balance) }) }}</p>
                   <div class="flex gap-2">
-                    <input v-model="payAmount" type="number" step="0.01" min="0.01" :max="payoutCap" class="ui-input flex-1 text-sm" :placeholder="t('adminDrivers.amount')" :aria-label="t('adminDrivers.amount')" />
+                    <input v-model="payAmount" type="number" step="0.01" min="0.01" :max="payoutCap" class="ui-input flex-1 text-sm" :placeholder="t('adminDrivers.amount')" :aria-label="t('adminDrivers.amount')" :aria-invalid="payErrorField === 'amount' ? 'true' : undefined" :aria-describedby="payErrorField === 'amount' ? 'admin-drivers-pay-error' : undefined" />
                     <select v-model="payMethod" class="ui-input text-sm" :aria-label="t('adminDrivers.payMethod')">
                       <option value="cash">{{ t('adminDrivers.methodCash') }}</option>
                       <option value="transfer">{{ t('adminDrivers.methodTransfer') }}</option>
@@ -509,7 +509,7 @@
                     </svg>
                     {{ paying ? t('common.loading') : t('adminDrivers.payOut') }}
                   </button>
-                  <p v-if="payError" class="text-xs text-red-300" role="alert">{{ payError }}</p>
+                  <p v-if="payError" id="admin-drivers-pay-error" class="text-xs text-red-300" role="alert">{{ payError }}</p>
                 </div>
 
                 <!-- Recent deliveries -->
@@ -631,6 +631,7 @@ const payNote = ref('');
 const payReference = ref('');
 const paying = ref(false);
 const payError = ref('');
+const payErrorField = ref(''); // heavy32-A: field the error belongs to
 // Idempotency key for the payout POST. Generated once per payout intent and held
 // ACROSS retries (cleared only on success / when a different driver panel opens), so
 // a click after an ambiguous failure (response lost mid-flight) replays the same key
@@ -688,9 +689,10 @@ const openDriver = async (d) => {
 const submitPayout = async () => {
   if (paying.value) return; // double-tap guard
   payError.value = '';
+  payErrorField.value = '';
   const amount = parseFloat(payAmount.value);
-  if (!amount || amount <= 0) { payError.value = t('adminDrivers.payoutInvalid'); return; }
-  if (amount > payoutCap.value) { payError.value = t('adminDrivers.payoutInvalid'); return; }
+  if (!amount || amount <= 0) { payErrorField.value = 'amount'; payError.value = t('adminDrivers.payoutInvalid'); return; }
+  if (amount > payoutCap.value) { payErrorField.value = 'amount'; payError.value = t('adminDrivers.payoutInvalid'); return; }
   const okPay = await confirm({
     title: t('adminDrivers.payoutConfirmTitle'),
     body: t('adminDrivers.payoutConfirmBody', { amount: fmtMoney(amount), name: selected.value?.name || t('adminDrivers.thisDriver') }),
