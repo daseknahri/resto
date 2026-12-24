@@ -14440,11 +14440,17 @@ def _strict_bulk_ids(raw):
             return None
         if isinstance(item, int):
             value = item
-        elif isinstance(item, str) and item.strip().isdigit():
+        elif isinstance(item, str) and item.strip().isascii() \
+                and item.strip().isdigit() \
+                and len(item.strip()) <= 19:
+            # Next53 B fresh: any digit string int()ed blindly --
+            # a >4300-digit id raised ValueError (int-conversion
+            # cap) as a 500 instead of the invalid-ids 400, and
+            # Unicode digits parsed onto an id never typed.
             value = int(item.strip())
         else:
             return None
-        if value < 1:
+        if value < 1 or value > 2 ** 63 - 1:
             return None
         if value not in seen:
             seen.add(value)
