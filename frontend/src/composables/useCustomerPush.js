@@ -23,9 +23,12 @@ const _supported =
 const _permission = ref(
   typeof Notification !== 'undefined' ? Notification.permission : 'denied',
 );
-const _subscribed = ref(
-  typeof localStorage !== 'undefined' && localStorage.getItem(_LS_KEY) === '1',
-);
+// Heavy35-A: blocked storage must not break module import, and a storage
+// throw after a successful subscribe must not report it as failed.
+const _readSubscribedFlag = () => {
+  try { return typeof localStorage !== 'undefined' && localStorage.getItem(_LS_KEY) === '1'; } catch { return false; }
+};
+const _subscribed = ref(_readSubscribedFlag());
 const _loading = ref(false);
 const _enabled = ref(false); // true once VAPID public key confirmed present
 // Wave D-A: subscribe failure must be SURFACED, not swallowed — a driver who
@@ -96,7 +99,7 @@ export function useCustomerPush() {
 
       _subscribed.value = true;
       _lastError.value = null;
-      localStorage.setItem(_LS_KEY, '1');
+      try { localStorage.setItem(_LS_KEY, '1'); } catch { /* best-effort */ }
       return { ok: true, reason: null };
     } catch (err) {
       console.warn('[customer-push] subscribe failed:', err);
@@ -122,7 +125,7 @@ export function useCustomerPush() {
         }
       }
       _subscribed.value = false;
-      localStorage.removeItem(_LS_KEY);
+      try { localStorage.removeItem(_LS_KEY); } catch { /* best-effort */ }
     } catch (err) {
       console.warn('[customer-push] unsubscribe failed:', err);
     } finally {
@@ -135,7 +138,7 @@ export function useCustomerPush() {
   const autoRestore = async () => {
     if (!_supported) return { ok: false, reason: 'unsupported' };
     if (Notification.permission !== 'granted') return { ok: false, reason: 'denied' };
-    if (localStorage.getItem(_LS_KEY) !== '1') return { ok: false, reason: 'idle' };
+    if (!_readSubscribedFlag()) return { ok: false, reason: 'idle' };
     return subscribe();
   };
 

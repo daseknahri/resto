@@ -218,6 +218,7 @@
             ref="formDialogRef"
             role="dialog"
             aria-modal="true"
+            :aria-busy="saving"
             aria-labelledby="admin-delivery-zones-form-dialog-title"
             class="ui-panel w-full max-w-lg overflow-y-auto p-6"
             style="max-height: 90dvh"
@@ -657,11 +658,15 @@ const openEdit = (zone) => {
   showForm.value = true;
 };
 
-const closeForm = () => {
+// Heavy35-A: backdrop/Escape close while saving landed the error in a
+// closed form (cancel was already disabled). Success forces the close.
+const closeForm = (force = false) => {
+  if (saving.value && !force) return;
   showForm.value = false;
 };
 
 const save = async () => {
+  if (saving.value) return;
   polygonError.value = '';
   radiusError.value = '';
   centerError.value = '';
@@ -730,7 +735,7 @@ const save = async () => {
       zones.value.unshift(res.data);
       toast.show(t('adminZones.created'));
     }
-    closeForm();
+    closeForm(true);
   } catch (err) {
     // A2-36: route the error through the shared extractor so field-error
     // dicts (e.g. {approx_radius_km: [...]}) surface instead of the generic message.

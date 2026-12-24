@@ -76,7 +76,8 @@ describe("heavy30a trap-without-onEscape dialogs: Escape moves into the trap", (
     ["pages/DishPage.vue", /useFocusTrap\(lightboxDialogRef, lightboxOpen, \{ onEscape: \(\) => \{ lightboxOpen\.value = false; \} \}\)/],
     ["pages/DriverPage.vue", /useFocusTrap\(releaseRideDialogRef, releaseRideConfirmOpen, \{ onEscape: \(\) => \{ releaseRideConfirmOpen\.value = false; \} \}\)/],
     ["pages/OwnerCustomers.vue", /useFocusTrap\(grantDialogRef, \(\) => grantModal\.open, \{ onEscape: \(\) => closeGrantModal\(\) \}\)/],
-    ["components/BusyModeControl.vue", /useFocusTrap\(sheetRef, sheetOpen, \{ onEscape: \(\) => \{ sheetOpen\.value = false; \} \}\)/],
+    // Heavy35-A: busy-mode Escape routes through requestCloseSheet (saving guard).
+    ["components/BusyModeControl.vue", /useFocusTrap\(sheetRef, sheetOpen, \{ onEscape: \(\) => requestCloseSheet\(\) \}\)/],
     // Heavy32-A: cashout Escape routes through requestClose (busy guard).
     ["components/DriverCashoutModal.vue", /useFocusTrap\(dialogRef, \(\) => props\.open, \{ onEscape: requestClose \}\)/],
     // Heavy33-A: delivery-code Escape routes through requestClose (submitting guard).

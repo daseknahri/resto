@@ -569,6 +569,7 @@
         ref="checkoutDialogRef"
         role="dialog"
         aria-modal="true"
+        :aria-busy="placing"
         aria-labelledby="marketplace-menu-checkout-dialog-title"
         class="fixed inset-0 z-40 flex flex-col bg-slate-950/95 backdrop-blur-sm overflow-y-auto"
       >
@@ -581,6 +582,7 @@
                 v-if="cart.length > 1"
                 class="ui-press rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:text-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
                 :aria-label="t('mktMenu.clearCart')"
+                :disabled="placing"
                 @click="clearMktCart"
               >
                 {{ t('mktMenu.clearCart') }}
@@ -588,7 +590,8 @@
               <button
                 class="ui-press ui-touch-target flex items-center justify-center rounded-xl border border-slate-700/60 bg-slate-900/60 text-slate-400 transition-colors hover:border-slate-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/40"
                 :aria-label="t('common.close')"
-                @click="checkoutOpen = false"
+                :disabled="placing"
+                @click="requestCloseCheckout"
               >
                 <svg aria-hidden="true" viewBox="0 0 16 16" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M4 4l8 8M12 4l-8 8" stroke-linecap="round" />
@@ -951,6 +954,11 @@ const onFlashSaleEnded = () => {
 };
 
 const checkoutOpen = ref(false);
+// Heavy35-A: no close path (X/Escape) while the order POST is in flight --
+// the error landed in a closed drawer and the cart could be cleared under
+// a placing order. `placing` is declared below; the closure reads it at
+// call time, after setup has run.
+const requestCloseCheckout = () => { if (placing.value) return; checkoutOpen.value = false; };
 const checkoutDialogRef = ref(null);
 // Ref to the element that opened the checkout drawer — used to restore focus on close.
 const checkoutTriggerRef = ref(null);
@@ -964,7 +972,7 @@ useToastClearance(mktBackTopRef);
 // Heavy29-A: shared stack-aware trap; Escape closes only the
 // checkout layer (CustomerAuthModal/option sheet above it first).
 useFocusTrap(checkoutDialogRef, checkoutOpen, {
-  onEscape: () => { checkoutOpen.value = false; },
+  onEscape: () => requestCloseCheckout(),
 });
 
 watch(checkoutOpen, async (open) => {
@@ -1129,6 +1137,7 @@ const applyMktSavedAddress = (addr) => {
 // Clearing a multi-item cart is irreversible — confirm first, for parity with the tenant
 // Cart (which already guards clear-cart). Reuses the shared cartPage.clearCart* copy.
 const clearMktCart = async () => {
+  if (placing.value) return;
   const ok = await confirm({
     title: t('cartPage.clearCartConfirm'),
     body: t('cartPage.clearCartConfirmBody'),
@@ -1337,12 +1346,14 @@ const addToCart = (dish) => {
 // independently. (The menu-tile steppers instead aggregate a dish across all its
 // configs and use removeFromCart(slug) / addToCart(dish).)
 const incrementCartLine = (key) => {
+  if (placing.value) return;
   const line = cart.value.find((i) => cartLineKey(i) === key);
   const stepped = line && stepLineQty(line, 1);
   if (stepped) { line.qty = stepped.qty; line.qty_decimal = stepped.qty_decimal; }
 };
 
 const decrementCartLine = (key) => {
+  if (placing.value) return;
   const idx = cart.value.findIndex((i) => cartLineKey(i) === key);
   if (idx < 0) return;
   const stepped = stepLineQty(cart.value[idx], -1);
@@ -1989,7 +2000,7 @@ const fetchMenu = async ({ silent = false } = {}) => {
 };
 
 
-const placeOrder = async () => {
+const placeOrderInner = async () => {
   checkoutError.value = '';
   fieldErrors.customer_name = '';
   fieldErrors.customer_phone = '';
@@ -2233,6 +2244,20 @@ const placeOrder = async () => {
     } else {
       checkoutError.value = t('mktMenu.orderError');
     }
+  } finally {
+    placing.value = false;
+  }
+};
+
+// Heavy35-A: re-entry guard across the WHOLE attempt, including the stale
+// happy-hour price refetch await before the POST -- `placing` only turned
+// on at the POST, so a double tap (or the sign-in retry) during that await
+// ran two attempts. The wrapper holds `placing` from the first tap.
+const placeOrder = async () => {
+  if (placing.value) return;
+  placing.value = true;
+  try {
+    await placeOrderInner();
   } finally {
     placing.value = false;
   }

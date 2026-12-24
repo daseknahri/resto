@@ -279,13 +279,13 @@
         class="fixed inset-0 z-[2100] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
         @click.self="closeDishEditor"
       >
-        <div ref="dishEditorDialogRef" role="dialog" aria-modal="true" aria-labelledby="step-dishes-editor-dialog-title" tabindex="-1" class="max-h-[92dvh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl">
+        <div ref="dishEditorDialogRef" role="dialog" aria-modal="true" :aria-busy="savingDishNow" aria-labelledby="step-dishes-editor-dialog-title" tabindex="-1" class="max-h-[92dvh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl">
           <div class="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/95 px-4 py-4 sm:px-5">
             <div class="space-y-1">
               <p class="ui-kicker">{{ itemPlural }}</p>
               <h3 id="step-dishes-editor-dialog-title" class="text-lg font-semibold text-white">{{ t("stepDishes.editDish", { item: itemSingular }) }}</h3>
             </div>
-            <button type="button" class="ui-btn-outline px-3 py-1.5 text-xs" @click="closeDishEditor">{{ t("common.close") }}</button>
+            <button type="button" class="ui-btn-outline px-3 py-1.5 text-xs" :disabled="savingDishNow" @click="closeDishEditor">{{ t("common.close") }}</button>
           </div>
 
           <div class="space-y-4 px-4 pt-4 pb-5 sm:px-5 sm:pt-5">
@@ -1072,7 +1072,7 @@
           </div>
 
           <div class="sticky bottom-0 z-10 flex justify-end gap-2 border-t border-slate-800 bg-slate-950/95 px-4 py-4 sm:px-5">
-            <button type="button" class="ui-btn-outline px-4 py-2 text-sm" @click="closeDishEditor">{{ t("common.close") }}</button>
+            <button type="button" class="ui-btn-outline px-4 py-2 text-sm" :disabled="savingDishNow" @click="closeDishEditor">{{ t("common.close") }}</button>
             <button type="button" class="ui-btn-primary px-4 py-2 text-sm" :disabled="savingDishNow" @click="saveDishNow">
               {{ savingDishNow ? t("common.saving") : t("common.save") }}
             </button>
@@ -1401,6 +1401,7 @@
         class="fixed inset-0 z-50 flex items-center justify-center p-4"
         role="dialog"
         aria-modal="true"
+        :aria-busy="bulkPriceLoading || bulkPriceApplying"
         :aria-label="t('stepDishes.bulkPriceTitle')"
         @click.self="closeBulkPriceModal"
       >
@@ -1416,7 +1417,7 @@
               <p class="mt-0.5 text-xs text-slate-400">{{ t("stepDishes.bulkPriceSubtitle") }}</p>
               <p class="mt-0.5 text-xs text-amber-200/90">{{ t("stepDishes.bulkPricePublishedOnly") }}</p>
             </div>
-            <button type="button" class="ui-icon-btn" :aria-label="t('common.close')" @click="closeBulkPriceModal">
+            <button type="button" class="ui-icon-btn" :aria-label="t('common.close')" :disabled="bulkPriceLoading || bulkPriceApplying" @click="closeBulkPriceModal">
               <AppIcon name="x" class="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
@@ -1458,6 +1459,9 @@
                   class="ui-input w-full"
                   :placeholder="isPercentAction ? t('stepDishes.bulkPriceValueHintPercent') : t('stepDishes.bulkPriceValueHintFlat')"
                   :aria-label="t('stepDishes.bulkPriceValue')"
+                  :disabled="bulkPriceLoading || bulkPriceApplying"
+                  :aria-invalid="bulkPriceError ? 'true' : undefined"
+                  :aria-describedby="bulkPriceError ? 'step-dishes-bulk-price-error' : undefined"
                   @input="bulkPricePreview = []"
                 />
               </div>
@@ -1495,7 +1499,7 @@
             </div>
 
             <!-- Error -->
-            <p v-if="bulkPriceError" class="text-sm text-red-400">{{ bulkPriceError }}</p>
+            <p v-if="bulkPriceError" id="step-dishes-bulk-price-error" class="text-sm text-red-400" role="alert">{{ bulkPriceError }}</p>
 
             <!-- Preview table -->
             <div v-if="bulkPricePreview.length" class="max-h-48 overflow-y-auto rounded-xl border border-slate-700 bg-slate-800/50">
@@ -1526,14 +1530,14 @@
 
           <!-- Footer -->
           <div class="flex items-center justify-between border-t border-slate-800 px-5 py-4">
-            <button type="button" class="ui-btn-outline px-4 py-2 text-sm" @click="closeBulkPriceModal">
+            <button type="button" class="ui-btn-outline px-4 py-2 text-sm" :disabled="bulkPriceLoading || bulkPriceApplying" @click="closeBulkPriceModal">
               {{ t("common.cancel") }}
             </button>
             <div class="flex gap-2">
               <button
                 type="button"
                 class="ui-btn-outline px-4 py-2 text-sm"
-                :disabled="bulkPriceLoading"
+                :disabled="bulkPriceLoading || bulkPriceApplying"
                 @click="previewBulkPrice"
               >
                 {{ bulkPriceLoading ? "…" : t("stepDishes.bulkPricePreviewBtn") }}
@@ -1542,7 +1546,7 @@
                 v-if="bulkPricePreview.length"
                 type="button"
                 class="ui-btn-primary px-4 py-2 text-sm"
-                :disabled="bulkPriceApplying"
+                :disabled="bulkPriceApplying || bulkPriceLoading"
                 @click="applyBulkPrice"
               >
                 {{ bulkPriceApplying
@@ -1563,7 +1567,8 @@
         role="dialog"
         aria-modal="true"
         aria-labelledby="csv-import-dialog-title"
-        @click.self="csvImportOpen = false"
+        :aria-busy="csvImporting"
+        @click.self="closeCsvImport"
       >
         <div ref="csvImportDialogRef" class="relative z-10 w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl">
           <div class="flex items-center justify-between border-b border-slate-800 px-5 py-4">
@@ -1571,7 +1576,7 @@
               <h2 id="csv-import-dialog-title" class="text-base font-semibold text-white">{{ t("stepDishes.csvImportTitle") }}</h2>
               <p class="mt-0.5 text-xs text-slate-400">{{ t("stepDishes.csvImportHint") }}</p>
             </div>
-            <button type="button" class="ui-icon-btn" :aria-label="t('common.close')" @click="csvImportOpen = false">
+            <button type="button" class="ui-icon-btn" :aria-label="t('common.close')" :disabled="csvImporting" @click="closeCsvImport">
               <AppIcon name="x" class="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
@@ -1594,10 +1599,12 @@
                 accept=".csv,text/csv"
                 class="block w-full text-sm text-slate-300 file:me-3 file:rounded-xl file:border-0 file:bg-slate-800 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-slate-200 hover:file:bg-slate-700"
                 :disabled="csvImporting"
+                :aria-invalid="csvImportError ? 'true' : undefined"
+                :aria-describedby="csvImportError ? 'step-dishes-csv-import-error' : undefined"
                 @change="onCsvFileChange"
               />
             </div>
-            <p v-if="csvImportError" class="text-xs text-red-400" role="alert">{{ csvImportError }}</p>
+            <p v-if="csvImportError" id="step-dishes-csv-import-error" class="text-xs text-red-400" role="alert">{{ csvImportError }}</p>
             <p v-if="csvImportResult" class="text-xs text-emerald-400" role="status">{{ csvImportResult }}</p>
             <div v-if="csvImportDetails" class="space-y-1 rounded-xl border border-slate-700 bg-slate-800/50 p-3">
               <p v-if="csvImportDetails.created_categories" class="text-xs text-slate-300">{{ t("stepDishes.csvImportCreatedCategories", { count: csvImportDetails.created_categories }) }}</p>
@@ -1608,7 +1615,7 @@
               </div>
             </div>
             <div class="flex justify-end gap-2 pt-1">
-              <button type="button" class="ui-btn-outline px-4 py-2 text-sm" @click="csvImportOpen = false">
+              <button type="button" class="ui-btn-outline px-4 py-2 text-sm" :disabled="csvImporting" @click="closeCsvImport">
                 {{ t("common.close") }}
               </button>
               <button
@@ -2957,7 +2964,11 @@ const openDishEditor = (localId) => {
   dishEditorModalOpen.value = true;
 };
 
-const closeDishEditor = () => {
+// Heavy35-A: no close while the per-dish save POST is in flight -- the
+// error landed on a closed editor and reopening a dish inherited it.
+// `savingDishNow` is declared below; the closure reads it at call time.
+const closeDishEditor = (force = false) => {
+  if (savingDishNow.value && !force) return;
   dishEditorModalOpen.value = false;
   dishEditorLocalId.value = "";
 };
@@ -2995,7 +3006,7 @@ const saveDishNow = async () => {
     await persistDish(dish, allowedTranslationLocalesNow());
     delete rowErrors[dish.local_id];
     toast.show(t("stepDishes.savedToast"), "success");
-    closeDishEditor();
+    closeDishEditor(true);
   } catch (e) {
     if (isDishLimitError(e)) {
       setRowError(dish.local_id, "options", t("stepDishes.dishLimitReached"));
@@ -3474,7 +3485,11 @@ const openBulkPriceModal = () => {
   bulkPriceModalOpen.value = true;
 };
 
-const closeBulkPriceModal = () => {
+// Heavy35-A: no close while a preview/apply request is in flight -- the
+// result/error landed in a closed modal and reopening reset the form
+// under the old request.
+const closeBulkPriceModal = (force = false) => {
+  if ((bulkPriceLoading.value || bulkPriceApplying.value) && !force) return;
   bulkPriceModalOpen.value = false;
 };
 
@@ -3487,6 +3502,7 @@ const buildBulkPricePayload = (dryRun) => {
 };
 
 const previewBulkPrice = async () => {
+  if (bulkPriceLoading.value || bulkPriceApplying.value) return;
   const v = parseFloat(bulkPriceValue.value);
   if (!v || v <= 0) {
     bulkPriceError.value = t("stepDishes.bulkPriceValueError");
@@ -3506,6 +3522,7 @@ const previewBulkPrice = async () => {
 };
 
 const applyBulkPrice = async () => {
+  if (bulkPriceLoading.value || bulkPriceApplying.value) return;
   const v = parseFloat(bulkPriceValue.value);
   if (!v || v <= 0) {
     bulkPriceError.value = t("stepDishes.bulkPriceValueError");
@@ -3517,7 +3534,7 @@ const applyBulkPrice = async () => {
     const { data } = await api.patch("/owner/dishes/bulk-price/", buildBulkPricePayload(false));
     const count = data.updated || 0;
     toast.show(t("stepDishes.bulkPriceApplied", { count }), "success");
-    closeBulkPriceModal();
+    closeBulkPriceModal(true);
     // Reload local dish list so prices reflect the update
     await load();
   } catch (err) {
@@ -3530,7 +3547,11 @@ const applyBulkPrice = async () => {
 // ── CSV Import ─────────────────────────────────────────────────────────────────
 const csvImportOpen = ref(false);
 const csvImportDialogRef = ref(null);
-useFocusTrap(csvImportDialogRef, csvImportOpen, { onEscape: () => { csvImportOpen.value = false; } });
+useFocusTrap(csvImportDialogRef, csvImportOpen, { onEscape: () => closeCsvImport() });
+// Heavy35-A: no close while the CSV import POST is in flight -- the
+// result/error landed in a closed modal. `csvImporting` is declared
+// below; the closure reads it at call time.
+const closeCsvImport = () => { if (csvImporting.value) return; csvImportOpen.value = false; };
 const csvFile = ref(null);
 const csvFileInputRef = ref(null);
 const csvImporting = ref(false);

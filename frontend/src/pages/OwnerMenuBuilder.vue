@@ -92,6 +92,7 @@
             ref="importDialogRef"
             role="dialog"
             aria-modal="true"
+            :aria-busy="importing"
             aria-labelledby="owner-menu-builder-import-dialog-title"
             class="ui-panel w-full max-w-lg max-h-[90dvh] overflow-y-auto space-y-4 p-5 sm:p-6"
           >
@@ -106,6 +107,7 @@
                 ref="importCloseBtnRef"
                 class="ui-press ui-touch-target shrink-0 flex items-center justify-center rounded-xl border border-slate-700/60 bg-slate-800/50 text-slate-400 transition hover:border-slate-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
                 :aria-label="t('common.close')"
+                :disabled="importing"
                 @click="closeImport"
               >
                 <AppIcon name="close" class="h-4 w-4" aria-hidden="true" />
@@ -162,6 +164,7 @@
                   type="file"
                   accept=".csv,text/csv"
                   class="sr-only"
+                  :disabled="importing"
                   :aria-invalid="importError ? 'true' : undefined"
                   :aria-describedby="importError ? 'owner-menu-builder-import-error' : undefined"
                   @change="onFileChange"
@@ -374,12 +377,17 @@ const templateUrl = computed(() => {
   return `${origin}/api/owner/menu/import/`;
 });
 
+// Heavy35-A: no close/reset/file-swap while the import POST is in flight --
+// reopening reset the dialog, then the old request landed its result/error
+// in the new session and a second import could be started under the first.
 const closeImport = () => {
+  if (importing.value) return;
   showImport.value = false;
   resetImport();
 };
 
 const resetImport = () => {
+  if (importing.value) return;
   selectedFile.value = null;
   importError.value = '';
   importResult.value = null;
@@ -387,6 +395,7 @@ const resetImport = () => {
 };
 
 const onFileChange = (e) => {
+  if (importing.value) return;
   const file = e.target.files?.[0];
   if (file) {
     selectedFile.value = file;
@@ -395,6 +404,7 @@ const onFileChange = (e) => {
 };
 
 const onFileDrop = (e) => {
+  if (importing.value) return;
   const file = e.dataTransfer?.files?.[0];
   if (file) {
     selectedFile.value = file;
@@ -403,7 +413,7 @@ const onFileDrop = (e) => {
 };
 
 const runImport = async () => {
-  if (!selectedFile.value) return;
+  if (!selectedFile.value || importing.value) return;
   importing.value = true;
   importError.value = '';
   try {

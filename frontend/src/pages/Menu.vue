@@ -1108,7 +1108,8 @@ const syncSelection = () => {
 const applyMenuTheme = (restaurantTheme) => {
   // Default to 'dark' so first-time visitors always start in dark mode.
   // 'system' is only active if the user explicitly toggled to it.
-  const userPref = localStorage.getItem('ui-color-scheme') || 'dark'
+  let userPref = 'dark'
+  try { userPref = localStorage.getItem('ui-color-scheme') || 'dark' } catch { /* blocked storage: keep dark */ }
   if (userPref === 'dark') {
     document.documentElement.removeAttribute('data-menu-theme')
     return

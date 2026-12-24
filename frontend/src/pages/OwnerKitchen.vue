@@ -404,10 +404,11 @@ const doKitchenClockIn = async () => {
 
 // ── Auto-print toggle (localStorage-persisted across page reloads) ────────────
 const _AP_KEY = "kepoli.kitchen.autoPrint";
-const autoPrint = ref(localStorage.getItem(_AP_KEY) === "1");
+// Heavy35-A: blocked storage must not break the kitchen page or the toggle.
+const autoPrint = ref((() => { try { return localStorage.getItem(_AP_KEY) === "1"; } catch { return false; } })());
 const toggleAutoPrint = () => {
   autoPrint.value = !autoPrint.value;
-  localStorage.setItem(_AP_KEY, autoPrint.value ? "1" : "");
+  try { localStorage.setItem(_AP_KEY, autoPrint.value ? "1" : ""); } catch { /* best-effort */ }
 };
 
 // ── Wake lock (contract 3) ────────────────────────────────────────────────────
