@@ -420,6 +420,10 @@ class StaffTableSessionPayView(APIView):
         amount = None
         if raw_amount is not None:
             try:
+                # Heavy37 B: respelled tender (see _finite_money).
+                if isinstance(raw_amount, str) and (
+                        not raw_amount.isascii() or "_" in raw_amount):
+                    raise InvalidOperation
                 amount = Decimal(str(raw_amount))
                 if not amount.is_finite() or isinstance(raw_amount, bool):
                     raise InvalidOperation
@@ -655,6 +659,10 @@ class GuestTableSessionActionView(APIView):
             if _bad is not None:
                 return _bad
             raw_amount = request.data.get("amount")
+            # Heavy37 B: respelled tender (see _finite_money).
+            if isinstance(raw_amount, str) and (
+                    not raw_amount.isascii() or "_" in raw_amount):
+                raise InvalidOperation
             amount = Decimal(str(raw_amount)) if raw_amount is not None else None
             if amount is not None and (not amount.is_finite()
                                        or isinstance(raw_amount, bool)):

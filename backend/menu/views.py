@@ -10561,7 +10561,12 @@ class StaffOrderPaymentView(APIView):
                 # Next31 B fresh: quantizing first silently rounded
                 # a sub-cent tender (10.015 recorded 10.02); cash/
                 # card tenders elsewhere refuse sub-cent (next8).
-                if isinstance(raw_amount, bool):
+                if isinstance(raw_amount, bool) or (
+                        isinstance(raw_amount, str)
+                        and (not raw_amount.isascii()
+                             or "_" in raw_amount)):
+                    # Heavy37 B: respelled tender recorded cash/card
+                    # never typed in ASCII (heavy36 B shape).
                     raise ValueError("bool amount")
                 _parsed_amount = Decimal(str(raw_amount))
                 if not _parsed_amount.is_finite() or \
@@ -17940,7 +17945,11 @@ class DishBulkPriceUpdateView(APIView):
 
         _raw_value = request.data.get("value", "0")
         if isinstance(_raw_value, bool) or isinstance(
-                _raw_value, (list, tuple, dict)):
+                _raw_value, (list, tuple, dict)) or (
+                isinstance(_raw_value, str)
+                and (not _raw_value.isascii() or "_" in _raw_value)):
+            # Heavy37 B: unicode/underscore value repriced the menu
+            # by a percent/flat amount never typed in ASCII.
             return Response({"detail": "value must be a number."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             _parsed_value = Decimal(str(_raw_value).strip())
@@ -24026,8 +24035,14 @@ class OwnerIngredientAdjustView(APIView):
             ing = Ingredient.objects.get(pk=pk, is_active=True)
         except Ingredient.DoesNotExist:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        _raw_delta = request.data.get("delta", 0)
+        if isinstance(_raw_delta, bool) or (
+                isinstance(_raw_delta, str)
+                and (not _raw_delta.isascii() or "_" in _raw_delta)):
+            # Heavy37 B: True moved 1 unit of stock; respellings too.
+            return Response({"detail": "Invalid delta value."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            delta = Decimal(str(request.data.get("delta", 0)))
+            delta = Decimal(str(_raw_delta))
         except Exception:
             return Response({"detail": "Invalid delta value."}, status=status.HTTP_400_BAD_REQUEST)
         # Gap round c: Decimal("NaN")/Infinity parse fine and != 0, then
@@ -24079,8 +24094,13 @@ class OwnerDishRecipeView(APIView):
         except Dish.DoesNotExist:
             return Response({"detail": "Dish not found."}, status=status.HTTP_404_NOT_FOUND)
         ingredient_id = request.data.get("ingredient")
+        _raw_qty = request.data.get("quantity", 0)
+        if isinstance(_raw_qty, bool) or (
+                isinstance(_raw_qty, str)
+                and (not _raw_qty.isascii() or "_" in _raw_qty)):
+            return Response({"detail": "Invalid quantity."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            quantity = Decimal(str(request.data.get("quantity", 0)))
+            quantity = Decimal(str(_raw_qty))
         except Exception:
             return Response({"detail": "Invalid quantity."}, status=status.HTTP_400_BAD_REQUEST)
         # NaN comparison raises InvalidOperation (500); bound to the field.
