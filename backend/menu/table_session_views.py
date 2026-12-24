@@ -31,6 +31,35 @@ def _err(exc: svc.SessionError):
     return Response({"detail": exc.detail, "code": exc.code}, status=exc.http_status)
 
 
+def _invalid_body(request):
+    """Heavy32-D: direct-call (non-HTTP) non-object bodies bypass
+    ObjectJSONParser and crashed request.data.get (500). Staff doors
+    call this after the staff gate, the guest door after participant
+    proof, so auth/anti-oracle ordering is unchanged."""
+    if isinstance(getattr(request, "data", None), dict):
+        return None
+    return Response(
+        {"detail": "Request body must be a JSON object.",
+         "code": "invalid_body"},
+        status=status.HTTP_400_BAD_REQUEST)
+
+
+def _valid_pk(raw):
+    """Positive int pk or None: garbage merge/move target ids must
+    read as not_found, never reach the ORM pk filter (500)."""
+    if isinstance(raw, bool):
+        return None
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(raw, float) and not raw.is_integer():
+        return None
+    if isinstance(raw, str) and raw.strip() != str(n):
+        return None
+    return n if 1 <= n <= 2**31 - 1 else None
+
+
 def _staff_gate(request, *, clock_in=True):
     if not _can_edit_tenant_order(request):
         return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
@@ -142,6 +171,9 @@ class StaffTableSessionOpenView(APIView):
         denied = _staff_gate(request)
         if denied:
             return denied
+        denied = _invalid_body(request)
+        if denied:
+            return denied
         table = (TableLink.objects.filter(pk=table_id, is_active=True)
                  .select_related("section").first())
         denied = _table_denied(request, table)
@@ -186,6 +218,9 @@ class StaffRoundConfirmView(APIView):
         denied = _staff_gate(request)
         if denied:
             return denied
+        denied = _invalid_body(request)
+        if denied:
+            return denied
         _bad = _bad_text_field(request, "reason")
         if _bad is not None:
             return _bad
@@ -228,6 +263,9 @@ class StaffTableSessionActionView(APIView):
         denied = _staff_gate(request)
         if denied:
             return denied
+        denied = _invalid_body(request)
+        if denied:
+            return denied
         _bad = _bad_text_field(request, "reason", "note")
         if _bad is not None:
             return _bad
@@ -268,7 +306,8 @@ class StaffTableSessionActionView(APIView):
                         getattr(request, "tenant", None), "id", None),
                 )
             elif action == "merge":
-                target = _get_session(request.data.get("target_session_id"))
+                target_id = _valid_pk(request.data.get("target_session_id"))
+                target = _get_session(target_id) if target_id else None
                 if target is None:
                     return _not_found()
                 # P0-5: merge TARGET section+branch checked too — bills,
@@ -279,9 +318,11 @@ class StaffTableSessionActionView(APIView):
                     return denied
                 session = svc.merge_sessions(session, target)
             elif action == "move":
+                move_table_id = _valid_pk(request.data.get("table_id"))
                 table = (TableLink.objects.filter(
-                    pk=request.data.get("table_id"), is_active=True)
-                    .select_related("section").first())
+                    pk=move_table_id, is_active=True)
+                    .select_related("section").first()
+                    if move_table_id else None)
                 if table is None:
                     return Response({"detail": "Table not found.", "code": "not_found"},
                                     status=status.HTTP_404_NOT_FOUND)
@@ -315,9 +356,14 @@ class StaffTableSessionSplitView(APIView):
         denied = _table_denied(request, session.table)
         if denied:
             return denied
+        raw_mode = data.get("mode")
+        if raw_mode is not None and not isinstance(raw_mode, str):
+            return Response(
+                {"detail": "mode must be text.", "code": "bad_mode"},
+                status=status.HTTP_400_BAD_REQUEST)
         try:
             return Response(svc.split_preview(
-                session, str(data.get("mode") or "seat"),
+                session, str(raw_mode or "seat"),
                 item_ids=data.get("item_ids"), shares=data.get("shares"),
             ))
         except svc.SessionError as exc:
@@ -327,6 +373,12 @@ class StaffTableSessionSplitView(APIView):
         return self._preview(request, session_id, request.query_params)
 
     def post(self, request, session_id):
+        denied = _staff_gate(request, clock_in=False)
+        if denied:
+            return denied
+        denied = _invalid_body(request)
+        if denied:
+            return denied
         return self._preview(request, session_id, request.data)
 
 
@@ -339,6 +391,9 @@ class StaffTableSessionPayView(APIView):
 
     def post(self, request, session_id):
         denied = _staff_gate(request)
+        if denied:
+            return denied
+        denied = _invalid_body(request)
         if denied:
             return denied
         _bad = _bad_text_field(
@@ -578,6 +633,9 @@ class GuestTableSessionActionView(APIView):
         )
         if participant is None:
             return _guest_not_found()
+        denied = _invalid_body(request)
+        if denied:
+            return denied
         try:
             if action == "ask-bill":
                 session = svc.ask_bill(session)
@@ -588,6 +646,14 @@ class GuestTableSessionActionView(APIView):
                     {"detail": "Sign in to pay by wallet, or pay the waiter.",
                      "code": "sign_in_required"},
                     status=status.HTTP_403_FORBIDDEN)
+            # Heavy32-D: guest pay lanes swept like staff pay --
+            # list split_key/idempotency_key were str()-coerced and
+            # stored as "['x']". After participant + signed-customer
+            # proof, before any lookup/mutation in pay_session.
+            _bad = _bad_text_field(
+                request, "split_mode", "split_key", "idempotency_key")
+            if _bad is not None:
+                return _bad
             raw_amount = request.data.get("amount")
             amount = Decimal(str(raw_amount)) if raw_amount is not None else None
             if amount is not None and (not amount.is_finite()

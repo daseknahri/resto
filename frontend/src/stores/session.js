@@ -63,6 +63,12 @@ export const useSessionStore = defineStore("session", {
           }
         }
 
+        if (!resolvedUser) {
+          // Heavy32-D: session expired (or never signed in) -- owner.*
+          // caches from a previous user must not linger on a shared
+          // device until the next sign-in. A live session keeps them.
+          clearPrivateCaches();
+        }
         this.user = resolvedUser;
         this.loaded = true;
         return this.user;
@@ -89,6 +95,11 @@ export const useSessionStore = defineStore("session", {
           this.loaded = false;
           return { mfaRequired: true, mfaEnrollmentRequired: data?.mfa_enrollment_required === true };
         }
+        // Heavy32-D: sign-in after expiry (no sign-out, no PIN
+        // switch) must not inherit the previous user's owner.*
+        // caches. Purge on completed authentication only -- the
+        // MFA-required 202 above and failures keep caches.
+        clearPrivateCaches();
         this.user = data?.user || null;
         this.loaded = true;
         return this.user;
@@ -107,6 +118,9 @@ export const useSessionStore = defineStore("session", {
       try {
         const payload = backup_code ? { backup_code } : { code };
         const { data } = await api.post("/mfa/verify/", payload);
+        // Heavy32-D: MFA completion is the sign-in -- purge the
+        // previous user's owner.* caches (see signIn).
+        clearPrivateCaches();
         this.user = data?.user || null;
         this.loaded = true;
         return this.user;

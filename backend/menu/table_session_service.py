@@ -800,6 +800,37 @@ def pay_session(session, *, method, amount=None, split_mode="full", split_key=""
 
     if method not in ("cash", "card", "wallet"):
         raise SessionError("bad_method", "method must be cash, card or wallet.", 400)
+    # Heavy32-D: text lanes strict in the service too (both pay
+    # doors + direct callers): a list split_key/idempotency_key/note
+    # was str()-coerced and stored as "['x']".
+    for _field, _raw in (("split_mode", split_mode),
+                         ("split_key", split_key),
+                         ("idempotency_key", idempotency_key),
+                         ("note", note)):
+        if _raw is not None and not isinstance(_raw, str):
+            raise SessionError(
+                f"bad_{_field}", f"{_field} must be text.", 400)
+    # Heavy32-D: item_ids/shares validated before the fingerprint --
+    # a non-iterable item_ids crashed its join (TypeError, 500) and
+    # a string/dict fingerprinted char/key-wise while paying full.
+    # Digit-string ids/shares normalise to ints (respelling matches,
+    # like every other int lane).
+    if item_ids is not None:
+        if not isinstance(item_ids, (list, tuple)):
+            raise SessionError(
+                "bad_item_ids", "item_ids must be a list.", 400)
+        _norm_ids = []
+        for _raw_id in item_ids:
+            _iid = _valid_int(_raw_id, 1, 2**31 - 1)
+            if _iid is None:
+                raise SessionError(
+                    "bad_item_ids", "item_ids must be integers.", 400)
+            _norm_ids.append(_iid)
+        item_ids = _norm_ids
+    if shares is not None:
+        shares = _valid_int(shares, 1, 50)
+        if shares is None:
+            raise SessionError("bad_shares", "shares must be 1..50.", 400)
     # Next27 B carried: reserved ledger prefixes are server-minted
     # only. Staff pay refuses them at write (next26); session pay
     # still stored the client key raw on SessionPayment.
