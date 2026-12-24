@@ -217,7 +217,9 @@ useFocusTrap(sheetRef, () => true, { onEscape: () => emit('close') });
 // Selection state — mirrors DishPage exactly so the cart payload is identical.
 const groupSelections = ref({});   // { [groupId]: optionId | optionId[] }
 const selectedOptionIds = ref([]); // ungrouped/legacy options
-const qty = ref(1);
+// Heavy36 A: pack products open at pack minimum (label/total truthful;
+// add() used to snap silently from 1). Plain dishes still open at 1.
+const qty = ref(snapPackQty(props.dish, 1));
 // Per-item special instructions ("no onions"), carried onto the order line.
 const specialInstructions = ref('');
 
@@ -257,7 +259,9 @@ const allOptionIds = new Set([
 
 if (isEditMode.value) {
   // ── Seed from the existing cart line ──────────────────────────────────────
-  qty.value = Number(props.initialQty) > 0 ? Math.min(99, Math.floor(Number(props.initialQty))) : 1;
+  // Heavy36 A: seed on pack rules at the cart cap (999 on-step) -- the
+  // old 99 clamp reopened a pack-120 (or plain 150) line at 99.
+  qty.value = snapPackQty(props.dish, Number(props.initialQty) > 0 ? Math.floor(Number(props.initialQty)) : 1);
   const deadIds = new Set([
     ...(props.dish.options || []),
     ...(props.dish.option_groups || []).flatMap((g) => g.options || []),

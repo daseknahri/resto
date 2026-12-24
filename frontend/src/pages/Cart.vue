@@ -7,6 +7,7 @@
       :count-label="itemCountLabel(cart.count)"
       :plan-label="planLabel"
       :table-label="tableLabelModel"
+      :busy="cartBusy"
       @clear="clearCart"
     />
 
@@ -32,6 +33,7 @@
     <div
       v-else
       class="grid gap-3 xl:grid-cols-[minmax(0,1.15fr),minmax(21rem,0.85fr)] xl:items-start"
+      :aria-busy="cartBusy"
     >
 
       <!-- ── Left: item list ─────────────────────────────────────────────── -->
@@ -42,10 +44,11 @@
           :item="item"
           :index="index"
           :editable="isLineEditable(item)"
+          :busy="cartBusy"
           :format-price="formatPrice"
-          @decrement="cart.decrement(item.key)"
-          @increment="cart.increment(item.key)"
-          @remove="cart.remove(item.key)"
+          @decrement="decrementLine(item.key)"
+          @increment="incrementLine(item.key)"
+          @remove="removeLine(item.key)"
           @edit="openEditLine(item)"
         />
 
@@ -56,7 +59,7 @@
           class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-100"
         >
           <p class="min-w-0 flex-1">{{ t('cartPage.unavailableItemsDetected', { items: unavailableNames.join(', ') }) }}</p>
-          <button class="ui-touch-target shrink-0 ui-btn-outline px-2.5 py-1 text-xs" @click="removeUnavailable">
+          <button class="ui-touch-target shrink-0 ui-btn-outline px-2.5 py-1 text-xs disabled:opacity-50" :disabled="cartBusy" @click="removeUnavailable">
             <AppIcon name="close" class="h-3 w-3" aria-hidden="true" />
             {{ t('cartPage.removeUnavailableItems') }}
           </button>
@@ -589,6 +592,7 @@
             :promo-open="promoOpen"
             :promo-code="promoCode"
             :promo-checking="promoChecking"
+            :busy="cartBusy"
             :promo-error="promoError"
             @toggle-open="promoOpen = !promoOpen"
             @promo-code-input="onPromoCodeInput"
@@ -597,11 +601,11 @@
           />
           <div v-if="bestAutoPromo && !promoApplied && !promoOptOut" class="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-3 py-2" data-testid="auto-promo-banner">
             <p class="text-[11px] text-emerald-300">{{ t('cartPage.autoPromoApplied', { name: bestAutoPromo.promo?.name || promoLabel, amount: formatPrice(bestAutoPromo.discount) }) }}</p>
-            <button type="button" class="shrink-0 text-[11px] font-semibold text-slate-300 underline underline-offset-2 hover:text-slate-100" @click="promoOptOut = true">{{ t('cartPage.autoPromoRemove') }}</button>
+            <button type="button" class="shrink-0 text-[11px] font-semibold text-slate-300 underline underline-offset-2 hover:text-slate-100 disabled:opacity-50" :disabled="cartBusy" @click="promoOptOut = true">{{ t('cartPage.autoPromoRemove') }}</button>
           </div>
           <div v-else-if="bestAutoPromo && !promoApplied && promoOptOut" class="flex items-center justify-between gap-2 rounded-xl border border-slate-700/60 bg-slate-900/40 px-3 py-2">
             <p class="text-[11px] text-slate-400">{{ bestAutoPromo.promo?.name }}</p>
-            <button type="button" class="shrink-0 text-[11px] font-semibold text-emerald-300 underline underline-offset-2 hover:text-emerald-200" @click="promoOptOut = false">{{ t('cartPage.autoPromoRestore') }}</button>
+            <button type="button" class="shrink-0 text-[11px] font-semibold text-emerald-300 underline underline-offset-2 hover:text-emerald-200 disabled:opacity-50" :disabled="cartBusy" @click="promoOptOut = false">{{ t('cartPage.autoPromoRestore') }}</button>
           </div>
           <p v-if="supersededAutoPromo" class="text-[11px] text-amber-300/90 ps-1" role="note">
             {{ t('cartPage.promoReplacesAuto', { name: supersededAutoPromo.name }) }}
@@ -809,7 +813,7 @@
             <CartPlaceOrderButton
               v-if="!isBrowseOnlyPlan && !isMenuOnlyMode && !hasQuoteLines"
               :busy="placingOrder"
-              :disabled="placingOrder || prepayShortfall || deliveryBlocked || deliveryMinGap > 0 || closedBlocksOrder || closedNeedsSchedule || unavailableSlugs.length > 0"
+              :disabled="cartBusy || prepayShortfall || deliveryBlocked || deliveryMinGap > 0 || closedBlocksOrder || closedNeedsSchedule || unavailableSlugs.length > 0"
               :label="placingOrder ? t('cartPage_order.placing') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : (closedNeedsSchedule ? t('cartPage.closedScheduleToOrder') : (deliveryBlocked ? t('cartPage.deliveryOutOfRangeShort') : (prepayShortfall ? t(walletUnavailable ? 'cartPage.walletUnavailableShort' : 'cartPage.walletTopUpRequiredShort') : (deliveryMinGap > 0 ? t('cartPage.deliveryMinAddMore', { amount: formatPrice(deliveryMinGap) }) : t('cartPage_order.placeOrder')))))))"
               @place="placeInAppOrder"
             />
@@ -818,7 +822,7 @@
               v-if="cart.canWhatsapp && (isBrowseOnlyPlan || isMenuOnlyMode)"
               variant="primary"
               :busy="sendingWhatsapp"
-              :disabled="closedBlocksOrder || unavailableSlugs.length > 0"
+              :disabled="cartBusy || closedBlocksOrder || unavailableSlugs.length > 0"
               :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : t('cartPage.sendViaWhatsApp')))"
               @whatsapp="openWhatsApp"
             />
@@ -826,7 +830,7 @@
               v-else-if="cart.canWhatsapp"
               variant="link"
               :busy="sendingWhatsapp"
-              :disabled="closedBlocksOrder || unavailableSlugs.length > 0"
+              :disabled="cartBusy || closedBlocksOrder || unavailableSlugs.length > 0"
               :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : t('cartPage.sendViaWhatsApp')))"
               @whatsapp="openWhatsApp"
             />
@@ -834,6 +838,7 @@
             <CartCheckoutButton
               v-if="cart.canCheckout && !hasQuoteLines"
               :busy="processingCheckout"
+              :disabled="cartBusy"
               :label="processingCheckout ? t('cartPage.preparingCheckout') : t('cartPage.proceedCheckout')"
               @checkout="startCheckout"
             />
@@ -1197,6 +1202,15 @@ const deleteSavedAddress = async (id) => {
 const sendingWhatsapp = ref(false);
 const processingCheckout = ref(false);
 const placingOrder = ref(false);
+// Heavy36 A: one busy truth across place-order / WhatsApp handoff /
+// PSP checkout -- the three CTAs cross-disable and cart mutations
+// (clear/steppers/remove/edit/promo) lock while any is in flight,
+// because buildPayload() runs after the awaits and edits would
+// silently change the order being placed/quoted.
+const cartBusy = computed(() => placingOrder.value || sendingWhatsapp.value || processingCheckout.value);
+const decrementLine = (key) => { if (!cartBusy.value) cart.decrement(key); };
+const incrementLine = (key) => { if (!cartBusy.value) cart.increment(key); };
+const removeLine = (key) => { if (!cartBusy.value) cart.remove(key); };
 const handoffError = ref('');
 const checkoutError = ref('');
 const placeOrderError = ref('');
@@ -1234,12 +1248,14 @@ const isLineEditable = (item) => {
 const editingLine = ref(null); // { key, dish, currency, optionIds, qty, note }
 
 const openEditLine = async (item) => {
+  if (cartBusy.value) return;
   let dish = dishBySlug.value[item?.slug];
   // If the menu isn't loaded yet (cold cart load), fetch categories then retry.
   if (!dish) {
     try { await menu.fetchCategories?.(); } catch { /* best-effort */ }
     dish = dishBySlug.value[item?.slug];
   }
+  if (cartBusy.value) return;
   if (!dish) { toast.show(t('cartPage.editUnavailable'), 'error'); return; }
   editingLine.value = {
     key: item.key,
@@ -1253,6 +1269,7 @@ const openEditLine = async (item) => {
 };
 
 const onEditLineSave = ({ oldKey, line }) => {
+  if (cartBusy.value) return;
   cart.replaceLine(oldKey, line);
   editingLine.value = null;
 };
@@ -1775,13 +1792,14 @@ const clearFieldError = (field) => {
 };
 
 const clearCart = async () => {
+  if (cartBusy.value) return;
   const ok = await confirm({
     title: t('cartPage.clearCartConfirm'),
     body: t('cartPage.clearCartConfirmBody'),
     confirmLabel: t('cartPage.clearCartConfirmYes'),
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || cartBusy.value) return;
   cart.clear();
   unavailableSlugs.value = [];
   toast.show(t('cartPage.cartCleared'), 'info');
@@ -2279,7 +2297,7 @@ const validateForm = () => {
 };
 
 const applyPromoCode = async () => {
-  if (promoChecking.value) return;
+  if (promoChecking.value || cartBusy.value) return;
   const code = promoCode.value.trim().toUpperCase();
   if (!code) return;
   promoError.value = '';
@@ -2303,6 +2321,7 @@ const applyPromoCode = async () => {
 };
 
 const removePromoCode = () => {
+  if (cartBusy.value) return;
   promoApplied.value = null;
   promoCode.value = '';
   promoError.value = '';
@@ -2556,7 +2575,7 @@ const mapOrderApiError = (err, fallback) => {
 };
 
 const removeUnavailable = () => {
-  if (!unavailableSlugs.value.length) return;
+  if (cartBusy.value || !unavailableSlugs.value.length) return;
   const blocked = new Set(unavailableSlugs.value);
   const toRemove = cart.items
     .filter((item) => blocked.has(item.slug))
@@ -2605,6 +2624,7 @@ const closeExternalTab = (tab) => {
 };
 
 const startCheckout = async () => {
+  if (cartBusy.value) return;
   checkoutError.value = '';
   handoffError.value = '';
   unavailableSlugs.value = [];
@@ -2655,6 +2675,7 @@ const startCheckout = async () => {
 };
 
 const openWhatsApp = async () => {
+  if (cartBusy.value) return;
   handoffError.value = '';
   checkoutError.value = '';
   unavailableSlugs.value = [];
@@ -2696,7 +2717,15 @@ const openWhatsApp = async () => {
   }
 };
 
+// Heavy36 A: wrapper holds placingOrder for the WHOLE attempt
+// (tip-high confirm + stale-HH refetch awaits included) so a double
+// tap cannot run two attempts and cartBusy locks from the first tap.
 const placeInAppOrder = async () => {
+  if (cartBusy.value) return;
+  placingOrder.value = true;
+  try { await placeInAppOrderInner(); } finally { placingOrder.value = false; }
+};
+const placeInAppOrderInner = async () => {
   placeOrderError.value = '';
   handoffError.value = '';
   checkoutError.value = '';
@@ -2756,7 +2785,6 @@ const placeInAppOrder = async () => {
     }
   }
 
-  placingOrder.value = true;
   try {
     trackEvent('place_order_click', {
       source: 'cart_in_app',
@@ -2856,8 +2884,6 @@ const placeInAppOrder = async () => {
     // A promo window may have closed (or a cap been hit) while the cart was open — refresh
     // the auto-promo preview so the retry quotes and wallet-gates on the right total.
     fetchAutoPromos();
-  } finally {
-    placingOrder.value = false;
   }
 };
 

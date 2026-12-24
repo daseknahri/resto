@@ -1066,6 +1066,7 @@
                     {{ t("ownerOrders.weightActualKg") }}
                     <input
                       v-model="repricePanel.actualKg"
+                      :disabled="repricePanel.busy"
                       type="number" min="0.001" max="999" step="0.001" inputmode="decimal"
                       class="ui-input w-28 border-slate-700 px-2 py-1 text-xs"
                       :aria-label="t('ownerOrders.weightActualKg')"
@@ -1075,7 +1076,7 @@
                     {{ t("ownerOrders.weightOutsideBand") }}
                   </p>
                   <label v-if="repricePanel.needsConfirm" class="flex items-center gap-2 text-[11px] text-slate-200">
-                    <input v-model="repricePanel.confirmed" type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900" />
+                    <input v-model="repricePanel.confirmed" type="checkbox" :disabled="repricePanel.busy" class="h-4 w-4 rounded border-slate-600 bg-slate-900" />
                     {{ t("ownerOrders.weightConfirmCustomer") }}
                   </label>
                   <div class="flex gap-2">
@@ -1085,7 +1086,7 @@
                       :disabled="repricePanel.busy || (repricePanel.needsConfirm && !repricePanel.confirmed)"
                       @click="submitReprice(o, item)"
                     >{{ t("ownerOrders.weightReprice") }}</button>
-                    <button type="button" class="rounded-full border border-slate-700 px-3 py-1 text-[11px] text-slate-300" @click="repricePanel = null">{{ t("common.close") }}</button>
+                    <button type="button" class="rounded-full border border-slate-700 px-3 py-1 text-[11px] text-slate-300 disabled:opacity-50" :disabled="repricePanel.busy" @click="repricePanel = null">{{ t("common.close") }}</button>
                   </div>
                 </div>
               </div>
@@ -1151,6 +1152,7 @@
               :key="method"
               type="button"
               class="ui-touch-target min-h-[44px] rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400/60"
+              :disabled="correctingPaymentId === correctMethodPanel.paymentId"
               :class="correctMethodPanel.newMethod === method
                 ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
                 : 'border-slate-700 text-slate-300 hover:border-slate-500'"
@@ -1170,7 +1172,8 @@
             </button>
             <button
               type="button"
-              class="ui-touch-target inline-flex items-center justify-center ui-btn-outline px-3 py-1.5 text-xs"
+              class="ui-touch-target inline-flex items-center justify-center ui-btn-outline px-3 py-1.5 text-xs disabled:opacity-50"
+              :disabled="correctingPaymentId === correctMethodPanel.paymentId"
               @click="correctMethodPanel = null"
             >{{ t("common.cancel") }}</button>
           </div>
@@ -1182,11 +1185,12 @@
             {{ t("ownerOrders.ownerNote") }}
             <input
               v-model="editNote"
+              :disabled="order.updatingOrderId === o.id"
               type="text"
               maxlength="300"
               class="ui-input mt-1 text-sm"
               :aria-invalid="noteError ? 'true' : undefined"
-              aria-describedby="owner-orders-note-error"
+              :aria-describedby="noteError ? 'owner-orders-note-error' : undefined"
             />
           </label>
           <!-- ETA: quick-pick presets + free-entry input -->
@@ -1202,6 +1206,7 @@
                 :class="editMinutes === preset
                   ? 'border-[var(--color-secondary)] bg-[var(--color-secondary)]/15 text-[var(--color-secondary)]'
                   : 'border-slate-700 text-slate-300 hover:border-slate-500'"
+                :disabled="order.updatingOrderId === o.id"
                 @click="editMinutes = preset"
               >{{ preset }}m</button>
               <input
@@ -1212,6 +1217,7 @@
                 class="ui-input w-20 text-sm"
                 :aria-label="t('ownerOrders.setEstimate')"
                 :placeholder="t('ownerOrders.minutesPlaceholder')"
+                :disabled="order.updatingOrderId === o.id"
               />
             </div>
           </div>
@@ -1219,9 +1225,9 @@
             <button class="ui-btn-primary px-3 py-1.5 text-xs" :disabled="order.updatingOrderId === o.id" @click="saveNote(o)">
               {{ order.updatingOrderId === o.id ? t("common.saving") : t("ownerOrders.saveNote") }}
             </button>
-            <button class="ui-touch-target inline-flex items-center justify-center ui-btn-outline px-3 py-1.5 text-xs" @click="editingId = null">{{ t("common.close") }}</button>
+            <button class="ui-touch-target inline-flex items-center justify-center ui-btn-outline px-3 py-1.5 text-xs disabled:opacity-50" :disabled="order.updatingOrderId === o.id" @click="editingId = null">{{ t("common.close") }}</button>
           </div>
-          <p v-if="noteError" id="owner-orders-note-error" class="text-xs text-red-400">{{ noteError }}</p>
+          <p v-if="noteError" id="owner-orders-note-error" class="text-xs text-red-400" role="alert">{{ noteError }}</p>
         </div>
 
         <div v-else class="flex flex-wrap items-center gap-2">
@@ -1355,6 +1361,7 @@
               :key="code"
               type="button"
               class="ui-touch-target min-h-[44px] rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400/60"
+              :disabled="cancellingOrderId === o.id"
               :class="cancelReasonPanel.code === code
                 ? 'border-red-400/60 bg-red-500/20 text-red-200'
                 : 'border-slate-700 text-slate-300 hover:border-slate-500'"
@@ -1370,6 +1377,7 @@
             <textarea
               :id="`cancel-note-${o.id}`"
               v-model="cancelReasonPanel.note"
+              :disabled="cancellingOrderId === o.id"
               rows="2"
               maxlength="300"
               class="ui-input w-full text-xs"
@@ -1387,7 +1395,8 @@
             </button>
             <button
               type="button"
-              class="ui-touch-target inline-flex items-center justify-center ui-btn-outline px-3 py-1.5 text-xs"
+              class="ui-touch-target inline-flex items-center justify-center ui-btn-outline px-3 py-1.5 text-xs disabled:opacity-50"
+              :disabled="cancellingOrderId === o.id"
               @click="cancelReasonPanel = null"
             >{{ t("common.cancel") }}</button>
           </div>
@@ -2343,6 +2352,8 @@ const confirmWithStockOverride = async (o, extra = {}) => {
 
 const updateStatus = async (o, newStatus) => {
   if (newStatus === "cancelled") {
+    // Heavy36 A: never close/switch the panel under an in-flight cancel.
+    if (cancellingOrderId.value != null) return;
     // Toggle: if already open for this order, close it
     if (cancelReasonPanel.value?.orderId === o.id) {
       cancelReasonPanel.value = null;
@@ -2381,7 +2392,7 @@ const updateStatus = async (o, newStatus) => {
 
 const submitCancelReason = async (o) => {
   const panel = cancelReasonPanel.value;
-  if (!panel || panel.orderId !== o.id || !panel.code) return;
+  if (!panel || panel.orderId !== o.id || !panel.code || cancellingOrderId.value != null) return;
   cancellingOrderId.value = o.id;
   try {
     const result = await order.updateOrderStatus(o.id, {
@@ -2398,7 +2409,7 @@ const submitCancelReason = async (o) => {
         8000,
       );
     }
-    cancelReasonPanel.value = null;
+    if (cancelReasonPanel.value === panel) cancelReasonPanel.value = null;
   } catch {
     toast.show(t("ownerOrders.updateFailed"), "error");
   } finally {
@@ -2407,6 +2418,9 @@ const submitCancelReason = async (o) => {
 };
 
 const openEdit = (o) => {
+  // Heavy36 A: switching editor mid-save landed the old result/error
+  // on the new order's editor.
+  if (order.updatingOrderId != null) return;
   editingId.value = o.id;
   editNote.value = o.owner_note || "";
   editMinutes.value = o.estimated_ready_minutes ?? null;
@@ -2414,13 +2428,14 @@ const openEdit = (o) => {
 };
 
 const saveNote = async (o) => {
+  if (order.updatingOrderId != null) return;
   noteError.value = "";
   try {
     await order.updateOrderStatus(o.id, {
       owner_note: editNote.value,
       estimated_ready_minutes: editMinutes.value ?? null,
     });
-    editingId.value = null;
+    if (editingId.value === o.id) editingId.value = null;
     toast.show(t("ownerOrders.updated"), "success");
   } catch {
     noteError.value = t("ownerOrders.updateFailed");
@@ -2661,6 +2676,9 @@ const canReprice = (o, item) =>
   && o.payment_status !== "paid"
   && !["completed", "cancelled"].includes(o.status);
 const openReprice = (o, item) => {
+  // Heavy36 A: close/switch under an in-flight reprice lost the
+  // outside-band confirm state and closed the next panel on success.
+  if (repricePanel.value?.busy) return;
   repricePanel.value = (repricePanel.value?.itemId === item.id && repricePanel.value?.orderId === o.id)
     ? null
     : { orderId: o.id, itemId: item.id, actualKg: String(item.qty_decimal),
@@ -2683,7 +2701,7 @@ const submitReprice = async (o, item) => {
     item.qty_decimal = data.actual_kg;
     item.subtotal = data.subtotal;
     o.total = data.total;
-    repricePanel.value = null;
+    if (repricePanel.value === panel) repricePanel.value = null;
     toast.show(t("ownerOrders.weightRepriceSuccess"), "success");
   } catch (err) {
     if (err?.response?.data?.code === "weight_outside_tolerance") {
@@ -2696,7 +2714,7 @@ const submitReprice = async (o, item) => {
       toast.show(err?.response?.data?.detail || t("ownerOrders.weightRepriceFailed"), "error");
     }
   } finally {
-    if (repricePanel.value) repricePanel.value.busy = false;
+    panel.busy = false;
   }
 };
 
@@ -2717,6 +2735,8 @@ const correctingPaymentId = ref(null);
 const correctMethodPanel = ref(null);
 
 const openCorrectMethod = (o, p) => {
+  // Heavy36 A: close/switch under an in-flight correction.
+  if (correctingPaymentId.value != null) return;
   // Toggle: if already open for this payment, close it
   if (correctMethodPanel.value?.paymentId === p.id) {
     correctMethodPanel.value = null;
@@ -2732,7 +2752,7 @@ const openCorrectMethod = (o, p) => {
 
 const submitCorrectMethod = async () => {
   const panel = correctMethodPanel.value;
-  if (!panel || !panel.newMethod) return;
+  if (!panel || !panel.newMethod || correctingPaymentId.value != null) return;
   if (panel.newMethod === panel.currentMethod) {
     correctMethodPanel.value = null;
     return;
@@ -2756,7 +2776,7 @@ const submitCorrectMethod = async () => {
       paymentsMap.value = { ...paymentsMap.value, [panel.orderId]: [...payments] };
     }
     toast.show(t("ownerOrders.correctMethodSuccess"), "success");
-    correctMethodPanel.value = null;
+    if (correctMethodPanel.value === panel) correctMethodPanel.value = null;
   } catch (err) {
     toast.show(err?.response?.data?.detail || t("ownerOrders.correctMethodFailed"), "error");
   } finally {

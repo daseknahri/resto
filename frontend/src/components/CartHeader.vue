@@ -17,6 +17,7 @@
       <button
         v-if="hasItems"
         class="shrink-0 ui-btn-outline px-2.5 py-1.5 text-xs text-red-200 hover:border-red-400/50"
+        :disabled="busy"
         @click="emit('clear')"
       >
         <AppIcon name="close" class="h-3.5 w-3.5" aria-hidden="true" />
@@ -42,6 +43,8 @@ const { t } = useI18n();
 defineProps({
   /** Whether the cart has any items (shows the chips + clear button). */
   hasItems: { type: Boolean, default: false },
+  /** Heavy36 A: an order/handoff is in flight -- clear locked. */
+  busy: { type: Boolean, default: false },
   /** Pre-formatted item-count label (itemCountLabel(cart.count)). */
   countLabel: { type: String, default: '' },
   /** The tenant plan label. */
