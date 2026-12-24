@@ -4191,7 +4191,16 @@ class PlaceOrderView(APIView):
         _promo_now_local = _profile_now(profile)
         _best_promo = None
         _promo_discount = Decimal("0")
-        _promo_code_input = str(request.data.get("promo_code") or "").strip().upper()
+        # Next37 B carried: a numeric promo_code str()-coerced into
+        # matching a digit promo; refuse non-text before the lookup.
+        from menu.order_service import strict_promo_code as _strict_promo
+        _promo_code_input = _strict_promo(request.data.get("promo_code"))
+        if _promo_code_input is None:
+            return Response(
+                {"detail": "Promo code must be text.",
+                 "code": "bad_promo_code"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if _promo_code_input:
             # Code-based lookup: find an active promotion matching this code. Use filter().first()
             # (NOT .get) — Promotion.code has no unique constraint, so two active rows with the same
