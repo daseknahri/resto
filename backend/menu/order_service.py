@@ -859,6 +859,25 @@ def _idem_norm_qty_decimal(value) -> str:
     return str(amount.normalize()) if amount else "0"
 
 
+def _idem_norm_course(value):
+    """Course union (heavy30 B + next39 B): missing stays None;
+    an int or clean digit-string respelling (serializer
+    IntegerField accepts "2") matches its int; true garbage
+    (True/1.0/list/dict/non-digit/overlong) fingerprints as a
+    distinct bad:<repr> instead of collapsing onto clean/missing
+    -- unlike qty, an integral float course is not an accepted
+    respelling lane."""
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        _raw = value.strip()
+        if len(_raw) <= 18 and re.fullmatch(r"[+-]?\d+", _raw):
+            return int(_raw)
+    return f"bad:{value!r}"
+
+
 def _idem_bad_lane_hash(value) -> int:
     return int(hashlib.sha256(
         repr(value).encode("utf-8")).hexdigest()[:8], 16)
@@ -1023,8 +1042,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             # (True/1.0/list/dict/non-digit) fingerprints distinctly
             # instead of collapsing onto missing/clean.
             _idem_norm_qty_decimal(entry.get("qty_decimal")),
-            _idem_norm_int(entry.get("course"), -1)
-            if entry.get("course") is not None else None,
+            _idem_norm_course(entry.get("course")),
         ])
     items.sort(key=lambda row: json.dumps(row, sort_keys=True))
     canonical = {

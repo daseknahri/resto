@@ -24,5 +24,7 @@ class ObjectJSONParser(JSONParser):
     def parse(self, stream, media_type=None, parser_context=None):
         data = super().parse(stream, media_type, parser_context)
         if not isinstance(data, dict):
-            raise ParseError("Request body must be a JSON object.")
+            raise ParseError(
+                {"detail": "Request body must be a JSON object.",
+                 "code": "invalid_body"})
         return data

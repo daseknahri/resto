@@ -370,7 +370,7 @@ class P1FixBPgTests(TransactionTestCase):
         resp = self._call(
             OwnerOrderBulkStatusView, "post", "/x/", self.owner,
             {"order_ids": [r.id], "status": "confirmed"})
-        self.assertEqual(resp.data, {"updated": 0, "skipped": 1})
+        self.assertEqual(resp.data, {"updated": 0, "skipped": 1, "stock_shortage_order_ids": []})
         with schema_context(SCHEMA):
             r.refresh_from_db()
             self.assertEqual(r.status, Order.Status.PENDING)
