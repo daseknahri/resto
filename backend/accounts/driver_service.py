@@ -15,7 +15,12 @@ from .cache_fail_closed import (
     cache_counter,
     cache_incr_fixed_window,
 )
-from .wallet_service import _money, WalletError, _ref_kind  # reuse quantize + error semantics + safe ref kind
+from .wallet_service import (  # reuse quantize + error semantics + safe ref kind
+    _currency,
+    _money,
+    _ref_kind,
+    WalletError,
+)
 
 # R15b: the cash-out confirm is a money mutation (debit driver wallet → credit tenant
 # float). The debit leg already logs via wallet_service; route the float-credit leg's
@@ -407,6 +412,13 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("payout amount must be positive")
+    # Next46 C fresh: the payout row stored whatever currency a
+    # caller passed verbatim while the wallet debit below is
+    # MAD-only (next45) -- blank / case respellings settled MAD
+    # money under a blank/" mad " label and None crashed on the
+    # NOT NULL column. Same MAD-only boundary at entry, before
+    # any row or debit; blank/absent and respellings store "MAD".
+    currency = _currency(currency)
 
     def _replay_or_reject(existing):
         # DriverPayout.idempotency_key is a GLOBAL unique column on the shared schema and the
@@ -425,7 +437,7 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
         # idempotency refuses mismatch; payout replay does too.
         if _money(existing.amount) != amount or (
                 str(existing.currency or "MAD").strip().upper()
-                != str(currency or "MAD").strip().upper()):
+                != currency):
             raise WalletError(
                 "idempotency key mismatch: already used for a "
                 "different payout amount or currency")
