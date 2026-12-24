@@ -980,6 +980,50 @@ def _idem_mkt_option_ids(raw_options):
     return sorted(option_ids)
 
 
+def _idem_norm_branch(value) -> str:
+    # Next48 B carried: both lanes resolve the branch through
+    # ``data.get("branch") or ""``, so falsy garbage (0/False/[]/{})
+    # reads as no branch (the default) yet fingerprinted distinct
+    # and false-mismatched a retry; a truthy container crashes
+    # resolution into an unstamped order, one canonical lane
+    # distinct from the default. Real slugs keep the strip/exact
+    # case spelling; garbage scalars name no active branch.
+    if not value:
+        return ""
+    if isinstance(value, (list, tuple, dict, set)):
+        return "bad:branch-unstamped"
+    return _idem_norm_slug(value)
+
+
+def _idem_mkt_item_slug(entry) -> str:
+    # Next48 B carried: the marketplace lane reads an item's slug
+    # exactly -- no dish_slug fallback, no strip -- and refuses a
+    # missing/padded slug, yet the fingerprint fell back and
+    # stripped, so such a replay returned the clean order. Exact
+    # text only; anything else is garbage-distinct.
+    value = entry.get("slug")
+    if isinstance(value, str) and value and value == value.strip():
+        return value
+    return f"bad:{_idem_bad_repr(value)}"
+
+
+def _idem_mkt_url(value) -> str:
+    # Next48 B carried: the marketplace lane stores the location
+    # URL only when the stripped/truncated text starts with a
+    # lowercase http:// or https:// -- anything else (javascript:,
+    # ftp:, protocol-relative, an uppercase scheme) is stored "",
+    # yet fingerprinted distinct and false-mismatched a retry.
+    # Garbage types strict-text refuses stay distinct.
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{_idem_bad_repr(value)}"
+    raw = value.strip()[:500]
+    if not raw.startswith(("http://", "https://")):
+        return ""
+    return _idem_norm_url(raw)
+
+
 def checkout_idempotency_fingerprint(data, *, customer_id=None,
                                      source="direct") -> str:
     """Canonical fingerprint of a checkout request (next6-B).
@@ -1034,7 +1078,10 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         if _slug_raw is None or _slug_raw == "":
             _slug_raw = entry.get("dish_slug")
         items.append([
-            _idem_norm_slug(_slug_raw),
+            # Next48 B carried: marketplace slug is exact (see
+            # _idem_mkt_item_slug); direct keeps fallback/strip.
+            _idem_mkt_item_slug(entry) if source == "marketplace"
+            else _idem_norm_slug(_slug_raw),
             # Next47 B carried: marketplace qty int()+clamp and item
             # note str()-coerce+truncate at 120, exactly the lane.
             _idem_mkt_qty(entry) if source == "marketplace"
@@ -1109,7 +1156,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "fulfillment_type": _fulfillment,
         "table_slug": "" if _mkt
         else _idem_norm_text(data.get("table_slug")),
-        "branch": _idem_norm_slug(data.get("branch")),
+        "branch": _idem_norm_branch(data.get("branch")),
         "customer_name": _lane_text("customer_name", 80),
         "customer_phone": _idem_norm_phone(
             data.get("customer_phone").strip()[:30]
@@ -1139,11 +1186,10 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "delivery_floor": _lane_text("delivery_floor", 60),
         "delivery_instructions": _lane_text(
             "delivery_instructions", 300),
-        "delivery_location_url": _idem_norm_url(
-            data.get("delivery_location_url").strip()[:500]
-            if _mkt and isinstance(
-                data.get("delivery_location_url"), str)
-            else data.get("delivery_location_url")),
+        "delivery_location_url": (
+            _idem_mkt_url(data.get("delivery_location_url"))
+            if _mkt
+            else _idem_norm_url(data.get("delivery_location_url"))),
         "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
         "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),
         "locale": _locale,
