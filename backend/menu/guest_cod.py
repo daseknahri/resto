@@ -15,22 +15,23 @@ pre-filter in front of it:
 All limits are owner-configurable per restaurant; defaults are flagged
 in tenancy.models.Profile. Runs inside the tenant schema.
 """
-import re
 from datetime import timedelta
 from decimal import Decimal
 
 from django.db.models import Count, Q
 from django.utils import timezone
 
+from accounts.phone import ascii_phone_digits
+
 
 def phone_digits(phone) -> str:
     """Last 9 digits -- the same key Order.customer_phone_digits stores."""
-    digits = re.sub(r"\D", "", str(phone or ""))
+    digits = ascii_phone_digits(phone)
     return digits[-9:] if len(digits) >= 9 else digits
 
 
 def valid_guest_phone(phone) -> bool:
-    digits = re.sub(r"\D", "", str(phone or ""))
+    digits = ascii_phone_digits(phone)
     return 9 <= len(digits) <= 15
 
 

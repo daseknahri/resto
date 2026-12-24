@@ -212,8 +212,9 @@ class Customer(models.Model):
             import uuid as _uuid
             self.referral_code = _uuid.uuid4().hex[:8].upper()
         # Keep phone_digits in sync — used for btree-indexed search.
-        _raw = self.phone or ""
-        _digits = "".join(c for c in _raw if c.isdigit())
+        from .phone import ascii_phone_digits
+
+        _digits = ascii_phone_digits(self.phone)
         self.phone_digits = _digits[-9:] if _digits else ""
         super().save(*args, **kwargs)
 

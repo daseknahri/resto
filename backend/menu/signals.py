@@ -17,8 +17,9 @@ logger = logging.getLogger(__name__)
 @receiver(pre_save, sender="menu.Order")
 def compute_phone_digits(sender, instance, **kwargs):
     """Keep customer_phone_digits in sync with customer_phone on every save."""
-    raw = instance.customer_phone or ""
-    digits = "".join(c for c in raw if c.isdigit())
+    from accounts.phone import ascii_phone_digits
+
+    digits = ascii_phone_digits(instance.customer_phone)
     instance.customer_phone_digits = digits[-9:] if digits else ""
 
 

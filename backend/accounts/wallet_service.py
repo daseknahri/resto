@@ -1247,6 +1247,11 @@ def adjust_marketplace_commission_after_void_comp(order, *, tenant_id, old_commi
     captured never exceeds recorded. This is the ONLY place void/comp code
     touches the platform balance — the void/comp views call this helper,
     never the journal directly."""
+    # Heavy35-D (next53-C residual): a garbage tenant was
+    # absorbed by the no-capture / non-positive-delta no-ops
+    # below and only refused if money would move. Refuse at
+    # entry like reverse_marketplace_commission does.
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
     new = _money(order.commission_amount)
     captured = _money(getattr(order, "commission_captured", 0) or 0)
     if captured <= 0:
@@ -1631,6 +1636,10 @@ def is_partner_customer(customer_id):
 
 def _settlement_sums(tenant_id):
     """(settled, settlement_reversed) MAD sums for one tenant, from the journal."""
+    # Heavy35-D (next53-C residual): coerce here, not only in
+    # callers -- a Decimal tenant truncated onto another
+    # tenant's sums, a string/huge tenant crashed the query.
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
     from .models import PlatformBalanceTransaction as _PBT
 
     qs = _PBT.objects.filter(tenant_id=tenant_id, currency="MAD")

@@ -971,7 +971,13 @@ def _filter_by_reference(qs, raw_value, *, id_field, slug_field):
     reference = str(raw_value or "").strip()
     if not reference:
         return qs
-    if reference.isdigit():
+    # Heavy35-D: isdigit() accepts superscript (int() crashes
+    # -> 500 on a public filter) and Arabic-Indic (aliases an
+    # id); a huge digit string overflows the id column. ASCII
+    # in-range ids only, everything else is a slug lookup.
+    if (len(reference) <= 10 and reference.isascii()
+            and reference.isdigit()
+            and int(reference) <= 2147483647):
         return qs.filter(**{id_field: int(reference)})
     return qs.filter(**{slug_field: reference})
 
@@ -1384,8 +1390,11 @@ class OptionGroupViewSet(viewsets.ModelViewSet):
         qs = OptionGroup.objects.select_related("dish").prefetch_related("options").all()
         dish_ref = self.request.query_params.get("dish")
         if dish_ref:
-            if str(dish_ref).isdigit():
-                qs = qs.filter(dish_id=int(dish_ref))
+            _dish_ref = str(dish_ref).strip()
+            if (len(_dish_ref) <= 10 and _dish_ref.isascii()
+                    and _dish_ref.isdigit()
+                    and int(_dish_ref) <= 2147483647):
+                qs = qs.filter(dish_id=int(_dish_ref))
             else:
                 qs = qs.filter(dish__slug=dish_ref)
         # Gap round 14 Dec 2026: public GET had no publish filter, so
@@ -3729,10 +3738,14 @@ def _notify_restaurant_new_order(order, tenant_name: str, whatsapp_phone: str, t
             + note_line
         )
 
-        # Normalise recipient WhatsApp number
-        digits = "".join(ch for ch in whatsapp_phone if ch.isdigit() or ch == "+")
-        if not digits.startswith("+"):
-            digits = f"+{digits}"
+        # Normalise recipient WhatsApp number (heavy35-D: same
+        # canonical/bounded lane as SMS; invalid = skip, never
+        # send Twilio a unicode/inner-plus/overlong recipient).
+        from menu.sms import _normalize_phone as _norm_wa_phone
+
+        digits = _norm_wa_phone(whatsapp_phone)
+        if not digits:
+            return
 
         to_wa = f"whatsapp:{digits}"
         from_wa = from_number if from_number.startswith("whatsapp:") else f"whatsapp:{from_number}"
@@ -6345,7 +6358,9 @@ class CustomerOrdersByPhoneView(APIView):
 
         phone = (request.query_params.get("phone") or "").strip()
         # Normalize: strip non-digit chars for flexible matching
-        digits = "".join(c for c in phone if c.isdigit())
+        from accounts.phone import ascii_phone_digits
+
+        digits = ascii_phone_digits(phone)
         # M-12: require the full national number — a 6-digit suffix matched
         # any order sharing those digits (suffix enumeration across a tenant's
         # order book). The stored key is the last 9 digits.

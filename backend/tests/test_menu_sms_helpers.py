@@ -124,12 +124,10 @@ class NormalizePhoneTests(SimpleTestCase):
         """Boundary: '+' + 7 digits = 8 chars → accepted."""
         self.assertEqual(_normalize_phone("+1234567"), "+1234567")
 
-    def test_preserves_multiple_plus_signs_as_is(self):
-        """Multiple '+' are kept because '+' passes the filter; result is still
-        returned if total length >= 8.  The function does not validate E.164."""
-        result = _normalize_phone("++1234567")
-        # Must be at least 8 chars to not be discarded
-        self.assertGreaterEqual(len(result), 8)
+    def test_multiple_plus_signs_refused(self):
+        """Heavy35-D: an inner/extra '+' is a dead Twilio recipient."""
+        self.assertEqual(_normalize_phone("++1234567"), "")
+        self.assertEqual(_normalize_phone("+212+612345678"), "")
 
     def test_letters_stripped_entirely(self):
         """Letters are filtered out; only digits and '+' survive."""
