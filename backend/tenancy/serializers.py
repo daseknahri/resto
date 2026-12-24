@@ -525,6 +525,33 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             )
         return cleaned
 
+    def validate_own_rider_phone(self, value):
+        # Next55 A carried: no validator here -- the activation
+        # check only runs on a carrier transition with
+        # provider=own, so with delivery off / platform provider
+        # an Arabic-digit, bare-national or alphabetic rider
+        # phone stored dead and was snapshotted onto orders.
+        # Blank stays allowed; supplied must resolve like
+        # whatsapp (ASCII + whatsapp_digits).
+        cleaned = (value or "").strip()
+        if not cleaned:
+            return ""
+        if any(ch for ch in cleaned
+               if not ((ch.isascii() and ch.isdigit())
+                       or ch in "+-() ")):
+            raise serializers.ValidationError(
+                "Rider phone can only contain digits and + - ( ) "
+                "characters.", code="own_rider_phone_invalid_chars")
+        from accounts.phone import whatsapp_digits
+
+        if not whatsapp_digits(cleaned):
+            raise serializers.ValidationError(
+                "Rider phone must include the country code or "
+                "start with 0 (e.g. 0612345678 or "
+                "+212612345678).",
+                code="own_rider_phone_missing_country_code")
+        return cleaned
+
     def validate_primary_color(self, value):
         color = (value or "").strip()
         if len(color) != 7 or not color.startswith("#"):
