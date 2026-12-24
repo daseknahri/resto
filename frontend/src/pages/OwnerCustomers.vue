@@ -370,7 +370,7 @@
 
     <!-- Grant points modal -->
     <Teleport to="body">
-      <div v-if="grantModal.open" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm px-4" @click.self="closeGrantModal" @keydown.esc="closeGrantModal">
+      <div v-if="grantModal.open" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm px-4" @click.self="closeGrantModal">
         <div ref="grantDialogRef" class="ui-panel-soft w-full max-w-xs space-y-4 p-5" role="dialog" aria-modal="true" :aria-labelledby="`grant-modal-title-${grantModal.customerId}`">
           <div class="flex items-center justify-between">
             <h2 :id="`grant-modal-title-${grantModal.customerId}`" class="text-sm font-bold text-white">{{ t("ownerCustomers.grantPointsTitle") }}</h2>
@@ -715,7 +715,7 @@ const grantModal = reactive({
 
 // Focus moves into the dialog on open, Tab stays inside, focus returns
 // to the grant button on close (aria-modal without this was a lie).
-useFocusTrap(grantDialogRef, () => grantModal.open);
+useFocusTrap(grantDialogRef, () => grantModal.open, { onEscape: () => closeGrantModal() });
 // Payload-bound grant key: exact retry replays server-side, editing
 // customer/delta/reason after a failure mints a fresh key.
 let grantKey = null;

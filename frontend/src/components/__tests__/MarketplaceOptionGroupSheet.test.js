@@ -85,7 +85,7 @@ describe("MarketplaceOptionGroupSheet", () => {
 
     await w.find('button[aria-label="common.close"]').trigger("click");
     await w.find('[aria-hidden="true"].absolute').trigger("click"); // backdrop
-    await w.find('[role="dialog"]').trigger("keydown.esc");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); // heavy30-A: trap-level Escape
     expect(w.emitted("close").length).toBe(3);
   });
 

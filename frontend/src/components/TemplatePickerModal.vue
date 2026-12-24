@@ -8,7 +8,6 @@
         v-if="open"
         class="fixed inset-0 z-[2100] flex items-end justify-center bg-black/60 px-4 pb-4 backdrop-blur-sm sm:items-center sm:pb-0"
         @click.self="$emit('close')"
-        @keydown.esc="$emit('close')"
       >
           <div
             ref="dialogRef"
@@ -64,9 +63,9 @@ const props = defineProps({
 });
 
 const dialogRef = ref(null);
-useFocusTrap(dialogRef, () => props.open);
+useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
 
-defineEmits(["close", "applied"]);
+const emit = defineEmits(["close", "applied"]);
 
 const { t } = useI18n();
 

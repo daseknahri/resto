@@ -106,7 +106,7 @@ describe("OwnerOrders86Board", () => {
     await closeBtn.trigger("click");
     const dialog = w.find('[role="dialog"]');
     await dialog.find(".absolute.inset-0").trigger("click");
-    await dialog.trigger("keydown.esc");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); // heavy30-A: trap-level Escape
     expect(w.emitted("close").length).toBe(3);
   });
 });

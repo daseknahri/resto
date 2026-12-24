@@ -11,9 +11,9 @@
         v-if="qrDataUrl"
         class="fixed inset-0 z-[5000] flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm"
         @click.self="emit('close')"
-        @keydown.esc="emit('close')"
       >
         <div
+          ref="dialogRef"
           class="flex flex-col items-center gap-4 rounded-2xl bg-slate-50 p-6 shadow-2xl"
           role="dialog"
           aria-modal="true"
@@ -41,8 +41,9 @@
 // owned by the parent — this component only renders the already-generated
 // data URL + label and asks the parent to clear them via the `close` emit.
 // No order-entry, cart, payment, or live-order fetch/poll logic here.
-import { nextTick, ref, watch } from 'vue';
+import { ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const { t } = useI18n();
 
@@ -55,11 +56,11 @@ const props = defineProps({
 
 const emit = defineEmits(['close']);
 
-// Uiux23C: move focus into the dialog on open so Escape/Tab work for
-// keyboard and switch users (backdrop keydown alone never fired
-// without focus inside).
+// Heavy30-A: stack-aware trap (was focus-close-button only: Tab walked
+// the background, Escape dead with focus outside, no focus return, and
+// a mounted-already-open modal never focused at all). Initial focus
+// stays the close button.
 const closeBtn = ref(null);
-watch(() => props.qrDataUrl, async (url) => {
-  if (url) { await nextTick(); closeBtn.value?.focus(); }
-});
+const dialogRef = ref(null);
+useFocusTrap(dialogRef, () => props.qrDataUrl, { onEscape: () => emit('close'), initialFocus: closeBtn });
 </script>

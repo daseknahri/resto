@@ -100,7 +100,6 @@
         aria-modal="true"
         :aria-label="t('busyMode.title')"
         @click.self="sheetOpen = false"
-        @keydown.esc="sheetOpen = false"
       >
         <div class="w-full max-w-md space-y-4 rounded-t-3xl border border-slate-800 bg-slate-950 p-5 pb-[calc(1.25rem+var(--safe-bottom))] shadow-2xl sm:rounded-3xl sm:pb-5">
           <div class="flex items-center justify-between gap-2">
@@ -192,10 +191,10 @@ const { now } = useNowTicker(10_000);
 const profile = computed(() => tenant.meta?.profile || {});
 const sheetOpen = ref(false);
 // Focus-manage the busy-mode sheet: focus enters on open, Tab is trapped, focus
-// returns to the trigger on close. Escape-to-close is handled in-template
-// (@keydown.esc) since useFocusTrap only owns Tab + focus, not Escape.
+// returns to the trigger on close, Escape closes via the trap (heavy30-A:
+// backdrop Escape was dead with focus outside the sheet).
 const sheetRef = ref(null);
-useFocusTrap(sheetRef, sheetOpen);
+useFocusTrap(sheetRef, sheetOpen, { onEscape: () => { sheetOpen.value = false; } });
 const saving = ref(false);
 
 // How long a busy-extra bump lasts when the owner picks one. The pause has

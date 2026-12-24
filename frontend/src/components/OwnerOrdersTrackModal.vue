@@ -4,7 +4,6 @@
     v-if="open"
     class="fixed inset-0 z-[2100] flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
     @click.self="emit('close')"
-    @keydown.esc="emit('close')"
   >
     <div ref="dialogRef" class="ui-panel w-full max-w-lg overflow-hidden rounded-t-2xl sm:rounded-2xl" role="dialog" aria-modal="true" aria-labelledby="track-modal-heading">
       <div class="flex items-center justify-between border-b border-slate-800 px-4 py-3">
@@ -55,7 +54,7 @@ const props = defineProps({
 });
 
 const dialogRef = ref(null);
-useFocusTrap(dialogRef, () => props.open);
+useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
 
 const emit = defineEmits(['close']);
 </script>

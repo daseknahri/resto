@@ -5,7 +5,6 @@
         v-if="order"
         class="fixed inset-0 z-[2100] flex items-end justify-center bg-black/60 px-4 pb-4 backdrop-blur-sm sm:items-center sm:pb-0"
         @click.self="close"
-        @keydown.esc="close"
       >
         <div
           ref="dialogRef"
@@ -133,7 +132,7 @@ const emit = defineEmits(["close"]);
 
 const { t } = useI18n();
 const dialogRef = ref(null);
-useFocusTrap(dialogRef, () => props.order);
+useFocusTrap(dialogRef, () => props.order, { onEscape: () => close() });
 const { printFiscalReceipt } = usePrintTicket();
 
 const receipt = ref(null);

@@ -14,7 +14,6 @@
         role="dialog"
         aria-modal="true"
         :aria-labelledby="`charge-kicker-${activeCharge.id} charge-title-${activeCharge.id}`"
-        @keydown.capture="onPanelKey"
       >
         <div
           ref="panelRef"
@@ -90,6 +89,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useI18n } from '../composables/useI18n';
+import { useFocusTrap } from '../composables/useFocusTrap';
 import { useCustomerStore } from '../stores/customer';
 import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
@@ -126,7 +126,6 @@ const onAuthenticated = () => {
 // Focus management refs
 const panelRef = ref(null);
 const declineRef = ref(null);
-let savedFocus = null;
 
 const activeCharge = computed(() => pendingCharges.value[0] || null);
 const walletBalance = computed(() => {
@@ -134,48 +133,22 @@ const walletBalance = computed(() => {
   return Number.isFinite(n) ? n : 0;
 });
 
-// Save focus when dialog opens; restore when it closes. Also mark app root inert
-// so background content is hidden from assistive technology while the dialog is open.
+// Mark app root inert while open so background content is hidden from
+// assistive technology. Registered before the trap so inert is removed
+// before the trap returns focus into #app on close.
 watch(activeCharge, (next, prev) => {
   if (!prev && next) {
-    // Dialog just appeared — save the currently-focused element and move focus inside
-    savedFocus = document.activeElement;
     document.getElementById('app')?.setAttribute('inert', '');
-    // nextTick equivalent: the DOM is already updated by the time the watcher fires on the next frame
-    requestAnimationFrame(() => {
-      if (declineRef.value) declineRef.value.focus();
-    });
   } else if (prev && !next) {
-    // Dialog just closed — restore focus to where the user was
     document.getElementById('app')?.removeAttribute('inert');
-    if (savedFocus && typeof savedFocus.focus === 'function') {
-      savedFocus.focus();
-    }
-    savedFocus = null;
   }
 });
 
-// Trap focus inside the dialog panel while it is open. Also dismiss on Escape.
-const onPanelKey = (e) => {
-  if (!panelRef.value) return;
-  if (e.key === 'Escape') {
-    e.preventDefault();
-    declineCharge(activeCharge.value);
-    return;
-  }
-  if (e.key !== 'Tab') return;
-  const focusable = Array.from(
-    panelRef.value.querySelectorAll('button, [href], input, [tabindex]:not([tabindex="-1"])'),
-  ).filter((el) => !el.disabled);
-  if (!focusable.length) { e.preventDefault(); return; }
-  const first = focusable[0];
-  const last = focusable[focusable.length - 1];
-  if (e.shiftKey) {
-    if (document.activeElement === first) { e.preventDefault(); last.focus(); }
-  } else {
-    if (document.activeElement === last) { e.preventDefault(); first.focus(); }
-  }
-};
+// Heavy30-A: stack-aware trap replaces the hand-rolled capture trap
+// (wrap-at-ends only; Escape/Tab dead with focus outside the backdrop,
+// and it fought the re-auth CustomerAuthModal above it). Escape still
+// declines; initial focus stays Decline.
+useFocusTrap(panelRef, activeCharge, { onEscape: () => declineCharge(activeCharge.value), initialFocus: declineRef });
 
 const fetchChargeRequests = async () => {
   if (!customerStore.isAuthenticated) return;

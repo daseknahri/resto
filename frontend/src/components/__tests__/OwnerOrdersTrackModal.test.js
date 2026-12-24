@@ -58,7 +58,7 @@ describe("OwnerOrdersTrackModal", () => {
     await closeBtn.trigger("click");
     const backdrop = w.find(".fixed.inset-0");
     await backdrop.trigger("click");
-    await backdrop.trigger("keydown.esc");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); // heavy30-A: trap-level Escape
     expect(w.emitted("close").length).toBe(3);
   });
 });
