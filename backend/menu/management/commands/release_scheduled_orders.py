@@ -273,6 +273,26 @@ class Command(BaseCommand):
                         # silently never captured). Best-effort +
                         # payments-logged; reconcile surfaces a miss.
                         if _auto_accept:
+                            # Heavy30 C: auto-accept release is a
+                            # confirmation — decrement deferred stock;
+                            # a shortage releases to PENDING instead so
+                            # the owner decides (confirm/override).
+                            try:
+                                from menu.order_service import (
+                                    decrement_deferred_stock as _rel_dec,
+                                )
+                                if _rel_dec(order):
+                                    Order.objects.filter(
+                                        pk=order.pk,
+                                        status=Order.Status.CONFIRMED,
+                                    ).update(status=Order.Status.PENDING)
+                                    order.status = Order.Status.PENDING
+                                    _auto_accept = False
+                            except Exception:
+                                logger.exception(
+                                    "release: deferred stock decrement "
+                                    "failed order=%s", order.order_number)
+                        if _auto_accept:
                             try:
                                 from accounts.wallet_service import (
                                     capture_marketplace_commission as _cap_mkt,

@@ -887,7 +887,7 @@ import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { pickBestAutoPromo, promoDiscountAmount } from '../lib/promoPreview';
 import { AVG_SPEED_KMH, ROAD_FACTOR, haversineKm, validCoord, parseCoordinateValue, parseCoordinatesFromMapUrl, deliveryFeeUnconfigured } from '../lib/deliveryPricing';
 import { resolveMarketplaceReorderItems } from '../lib/reorder';
-import { formatWeightQty, isQuoteMode, isWeightMode, lineQtyAmount, mergeWeightQty, nextWeightQty, stepLineQty, variantAvailable, weightLineFields, weightMinOf } from '../lib/shopCatalog';
+import { formatWeightQty, isPriceOnRequest, isQuoteMode, isWeightMode, lineQtyAmount, mergeWeightQty, nextWeightQty, packLineFields, stepLineQty, variantAvailable, variantUnitPrice, weightLineFields, weightMinOf } from '../lib/shopCatalog';
 import { classifyClosedOrderState } from '../lib/businessHours';
 import { useSavedAddresses } from '../composables/useSavedAddresses';
 import { useToastStore } from '../stores/toast';
@@ -1285,7 +1285,8 @@ const cartQtyLabel = (dish) => {
 
 const addToCart = (dish) => {
   // Heavy27 C: quote/service is request-only — never cart-priced here.
-  if (isQuoteMode(dish)) { toastStore.show(t('menu.quoteRequest'), 'info'); return; }
+  // Heavy30 C: price-on-request likewise.
+  if (isQuoteMode(dish) || isPriceOnRequest(dish)) { toastStore.show(t('menu.quoteRequest'), 'info'); return; }
   // Dishes with option groups are always configured through the selection panel — the
   // tile's quick +/- can't know WHICH configuration to add, and each distinct
   // configuration is its own cart line (see confirmOptionSelection).
@@ -1313,9 +1314,14 @@ const addToCart = (dish) => {
       name: dish.name,
       price: dish.price,
       unitPrice: effectivePrice,
-      qty: 1,
+      qty: packLineFields(dish)?.qty || 1,
       // Heavy27 C: weight dishes seed at the sellable kg minimum.
+      // Heavy30 C: pack dishes seed at pack minimum with step fields.
       ...(weightLineFields(dish) || {}),
+      ...(packLineFields(dish)
+        ? { pack_min_qty: packLineFields(dish).pack_min_qty,
+            pack_step_qty: packLineFields(dish).pack_step_qty }
+        : {}),
       options: [],
       happy_hour_ends_at: dish.happy_hour?.ends_at ?? null,
       happy_hour_starts_at: dish.happy_hour?.starts_at ?? null,
@@ -1508,7 +1514,7 @@ const dishUnavailableToast = (dish) =>
   isScheduleOnlyUnavailable(dish) ? t('mktMenu.notAvailableNow') : t('menu.soldOutToast');
 
 const openOptionPanel = (dish) => {
-  if (isQuoteMode(dish)) { toastStore.show(t('menu.quoteRequest'), 'info'); return; }
+  if (isQuoteMode(dish) || isPriceOnRequest(dish)) { toastStore.show(t('menu.quoteRequest'), 'info'); return; }
   if (!isDishOrderable(dish)) {
     toastStore.show(dishUnavailableToast(dish), 'error', 2500);
     return;
@@ -1572,15 +1578,17 @@ const optionPanelUnitPrice = computed(() => {
   if (!activeOptionDish.value) return 0;
   const d = activeOptionDish.value;
   // Use happy-hour effective price as base; option deltas are never discounted.
-  let price = (d.happy_hour && Number(d.effective_price) < Number(d.price))
+  // Heavy30 C: an absolute variant price replaces the base.
+  const base = (d.happy_hour && Number(d.effective_price) < Number(d.price))
     ? Number(d.effective_price)
     : Number(d.price) || 0;
+  const selected = [];
   for (const grp of d.option_groups || []) {
     for (const opt of grp.options || []) {
-      if (isOptionSelected(grp.id, opt.id)) price += Number(opt.price_delta) || 0;
+      if (isOptionSelected(grp.id, opt.id)) selected.push(opt);
     }
   }
-  return price;
+  return variantUnitPrice(base, selected);
 });
 
 const confirmOptionSelection = () => {
@@ -1600,7 +1608,7 @@ const confirmOptionSelection = () => {
   for (const grp of dish.option_groups || []) {
     for (const opt of grp.options || []) {
       if (isOptionSelected(grp.id, opt.id)) {
-        selectedOptions.push({ id: opt.id, name: opt.name, price_delta: opt.price_delta });
+        selectedOptions.push({ id: opt.id, name: opt.name, price_delta: opt.price_delta, price_absolute: opt.price_absolute ?? null });
       }
     }
   }
@@ -1634,9 +1642,13 @@ const confirmOptionSelection = () => {
       name: dish.name,
       price: dish.price,
       unitPrice,
-      qty: 1,
+      qty: packLineFields(dish)?.qty || 1,
       ...(weightLineFields(dish)
         ? { ...weightLineFields(dish), qty_decimal: mergeWeightQty(dish, null, panelWeightKg.value) }
+        : {}),
+      ...(packLineFields(dish)
+        ? { pack_min_qty: packLineFields(dish).pack_min_qty,
+            pack_step_qty: packLineFields(dish).pack_step_qty }
         : {}),
       options: selectedOptions,
       happy_hour_ends_at: dish.happy_hour?.ends_at ?? null,

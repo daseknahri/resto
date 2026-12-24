@@ -113,7 +113,8 @@
           <span v-if="dish.is_schedule_available === false" class="ui-chip border-slate-600/50 bg-slate-800/60 text-slate-400 text-[11px]">{{ t('menu.notAvailableNow') }}</span>
           <span v-if="dish.combo_unavailable" class="ui-chip border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]">{{ t('combos.unavailable') }}</span>
           <span v-if="isWeightDish" class="ui-chip border-teal-500/40 bg-teal-500/10 text-teal-300 text-[11px] font-semibold">{{ t('menu.perKg') }}</span>
-          <span v-if="isQuoteDish" class="ui-chip border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px] font-semibold">{{ t('menu.quoteRequest') }}</span>
+          <span v-if="isQuoteDish" class="ui-chip border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px] font-semibold">{{ t('menu.priceOnRequest') }}</span>
+          <span v-if="dish.is_demo" class="ui-chip border-cyan-500/40 bg-cyan-500/10 text-cyan-300 text-[11px] font-semibold">{{ t('menu.demoBadge') }}</span>
           <span v-if="galleryCount > 1" class="ui-chip border-slate-700/50 text-slate-400 text-[11px]">{{ galleryCount }} {{ t('menu.photos') }}</span>
         </div>
 
@@ -122,7 +123,7 @@
           <h1 class="ui-display flex-1 text-2xl font-extrabold leading-snug tracking-tight text-slate-50 sm:text-3xl">{{ dish.name }}</h1>
           <div class="mt-0.5 shrink-0 flex flex-col items-end gap-0.5">
             <span class="rounded-full bg-[var(--color-secondary)] px-4 py-1.5 text-sm font-extrabold tabular-nums text-slate-900 shadow-lg shadow-[var(--color-secondary)]/30">
-              {{ dish.happy_hour && Number(dish.effective_price) < Number(dish.price) ? formatPrice(dish.effective_price) : formatPrice(dish.price) }}
+              {{ isQuoteDish ? t('menu.priceOnRequest') : dish.happy_hour && Number(dish.effective_price) < Number(dish.price) ? formatPrice(dish.effective_price) : formatPrice(dish.price) }}
             </span>
             <template v-if="dish.happy_hour && Number(dish.effective_price) < Number(dish.price)">
               <span class="tabular-nums text-xs text-slate-500 line-through">{{ formatPrice(dish.price) }}</span>
@@ -187,8 +188,8 @@
                     @change="toggleInGroup(group.id, opt.id, group.max_select, group.min_select, $event)"
                   />
                   <p class="min-w-0 flex-1 font-medium text-slate-100 leading-snug">{{ opt.name }}</p>
-                  <span v-if="Number(opt.price_delta) > 0" class="shrink-0 text-xs font-bold tabular-nums text-[var(--color-secondary)]">
-                    +{{ formatPrice(opt.price_delta) }}
+                  <span v-if="optionDisplayPrice(opt).amount > 0" class="shrink-0 text-xs font-bold tabular-nums text-[var(--color-secondary)]">
+                    {{ optionDisplayPrice(opt).absolute ? '' : '+' }}{{ formatPrice(optionDisplayPrice(opt).amount) }}
                   </span>
                 </label>
               </li>
@@ -222,7 +223,7 @@
                   <p class="font-medium text-slate-100 leading-snug">{{ opt.name }}</p>
                   <p v-if="opt.is_required" class="text-[10px] text-amber-300 mt-0.5">{{ t('dishPage.required') }}</p>
                 </div>
-                <span class="shrink-0 text-xs font-bold tabular-nums text-[var(--color-secondary)]">+{{ formatPrice(opt.price_delta) }}</span>
+                <span v-if="optionDisplayPrice(opt).amount > 0" class="shrink-0 text-xs font-bold tabular-nums text-[var(--color-secondary)]">{{ optionDisplayPrice(opt).absolute ? '' : '+' }}{{ formatPrice(optionDisplayPrice(opt).amount) }}</span>
               </label>
             </li>
           </ul>
@@ -241,7 +242,7 @@
               class="inline-flex items-center gap-1 rounded-full border border-slate-700/60 bg-slate-800/70 px-2.5 py-1 text-[11px] text-slate-300"
             >
               {{ opt.name }}
-              <span v-if="Number(opt.price_delta) > 0" class="font-semibold text-[var(--color-secondary)]">+{{ formatPrice(opt.price_delta) }}</span>
+              <span v-if="optionDisplayPrice(opt).amount > 0" class="font-semibold text-[var(--color-secondary)]">{{ optionDisplayPrice(opt).absolute ? '' : '+' }}{{ formatPrice(optionDisplayPrice(opt).amount) }}</span>
             </span>
           </div>
           <!-- Price + controls row -->
@@ -426,9 +427,10 @@ import { useVisibility } from '../composables/useVisibility';
 import { useToastClearance } from '../composables/useToastClearance';
 import { canAddToCartNow } from '../lib/businessHours';
 import {
-  firstAvailableOption, formatWeightQty, galleryImages, isQuoteMode,
-  isWeightMode, nextWeightQty, snapWeightQty, variantAvailable,
-  weightMinOf, weightStepOf,
+  firstAvailableOption, formatWeightQty, galleryImages, isPriceOnRequest,
+  isQuoteMode, isWeightMode, nextWeightQty, optionDisplayPrice,
+  packLineFields, snapPackQty, snapWeightQty, variantAvailable,
+  variantUnitPrice, weightMinOf, weightStepOf,
 } from '../lib/shopCatalog';
 import { trackEvent } from '../lib/analytics';
 
@@ -562,18 +564,18 @@ const selectedOptionObjects = computed(() => {
 
 const selectedOptionNote = computed(() => {
   if (!selectedOptionObjects.value.length || !dish.value) return '';
-  const bits = selectedOptionObjects.value.map((opt) => `${opt.name} (+${formatPrice(opt.price_delta)})`);
+  const bits = selectedOptionObjects.value.map((opt) => { const p = optionDisplayPrice(opt); return `${opt.name} (${p.absolute ? '' : '+'}${formatPrice(p.amount)})`; });
   return `${t('dishPage.options')}: ${bits.join(', ')}`;
 });
 
-const unitOptionTotal      = computed(() => selectedOptionObjects.value.reduce((sum, opt) => sum + Number(opt.price_delta || 0), 0));
+// Heavy30 C: absolute variant price replaces base (variantUnitPrice).
 // Use effective_price (happy-hour discounted base) when active; option deltas are never discounted.
 const dishBasePrice        = computed(() => {
   const d = dish.value;
   if (d?.happy_hour && Number(d.effective_price) < Number(d.price)) return Number(d.effective_price);
   return Number(d?.price) || 0;
 });
-const unitPriceWithOptions = computed(() => dishBasePrice.value + unitOptionTotal.value);
+const unitPriceWithOptions = computed(() => variantUnitPrice(dishBasePrice.value, selectedOptionObjects.value));
 const totalWithOptions     = computed(() => unitPriceWithOptions.value * (qty.value || 1));
 
 const groupSelectedCount = (groupId) => {
@@ -591,7 +593,9 @@ const hasRequiredMissing  = computed(() => hasUngroupedRequiredMissing.value || 
 const isDishSoldOut       = computed(() => dish.value?.is_available === false);
 // Heavy24 C: quote/service is request-only everywhere — the detail page
 // used to add it to the cart at a fixed price (checkout then refused).
-const isQuoteDish         = computed(() => isQuoteMode(dish.value));
+// Heavy30 C: price-on-request is request-only here too (was addable
+// to cart at a null price; checkout then refused).
+const isQuoteDish         = computed(() => isQuoteMode(dish.value) || isPriceOnRequest(dish.value));
 const isWeightDish        = computed(() => isWeightMode(dish.value));
 const galleryList         = computed(() => galleryImages(dish.value));
 const galleryCount        = computed(() => galleryList.value.length);
@@ -608,13 +612,17 @@ const isOptionSelected    = (optionId) => selectedOptionIds.value.includes(optio
 // dishes, whole units otherwise. Backend validates the same rules.
 const normalizeQty  = (v) => {
   if (isWeightDish.value) return snapWeightQty(dish.value, Number(v) > 0 ? Number(v) : weightMinOf(dish.value));
-  const p = Number(v); return !Number.isFinite(p) ? 1 : Math.min(99, Math.max(1, Math.round(p)));
+  // Heavy30 C: pack products snap to pack min/step (cap 999 like cart).
+  if (packLineFields(dish.value)) return snapPackQty(dish.value, Number(v) > 0 ? Number(v) : 1);
+  const p = Number(v); return !Number.isFinite(p) ? 1 : Math.min(999, Math.max(1, Math.round(p)));
 };
 const incrementQty  = () => {
-  qty.value = isWeightDish.value ? nextWeightQty(dish.value, qty.value, 1) : normalizeQty((qty.value || 1) + 1);
+  const step = packLineFields(dish.value)?.pack_step_qty || 1;
+  qty.value = isWeightDish.value ? nextWeightQty(dish.value, qty.value, 1) : normalizeQty((qty.value || 1) + step);
 };
 const decrementQty  = () => {
-  qty.value = isWeightDish.value ? nextWeightQty(dish.value, qty.value, -1) : normalizeQty((qty.value || 1) - 1);
+  const step = packLineFields(dish.value)?.pack_step_qty || 1;
+  qty.value = isWeightDish.value ? nextWeightQty(dish.value, qty.value, -1) : normalizeQty((qty.value || 1) - step);
 };
 const qtyDisplay = computed(() => (isWeightDish.value ? `${formatWeightQty(qty.value)} kg` : String(qty.value)));
 
@@ -628,7 +636,7 @@ const addToCart = () => {
   if (isBrowseOnlyPlan.value)         { toast.show(t('dishPage.orderingDisabledForPlan'), 'info'); return; }
   if (!dish.value) return;
   if (hasRequiredMissing.value)       { toast.show(t('dishPage.selectRequiredOptionsFirst'), 'error'); return; }
-  const quantity = isWeightDish.value ? 1 : (qty.value > 0 ? qty.value : 1);
+  const quantity = isWeightDish.value ? 1 : normalizeQty(qty.value);
   const weightQty = isWeightDish.value ? snapWeightQty(dish.value, qty.value) : null;
   const optionSig = allSelectedOptionIdsSorted.value.join(',');
   cart.add({
@@ -641,6 +649,9 @@ const addToCart = () => {
     ...(weightQty != null ? {
       selling_mode: 'weight', qty_decimal: weightQty,
       unit_step: weightStepOf(dish.value), min_qty: weightMinOf(dish.value),
+    } : packLineFields(dish.value) ? {
+      pack_min_qty: packLineFields(dish.value).pack_min_qty,
+      pack_step_qty: packLineFields(dish.value).pack_step_qty,
     } : {}),
     note:             selectedOptionNote.value,
     option_ids:       allSelectedOptionIdsSorted.value,
@@ -675,7 +686,7 @@ const shareDish = async () => {
 
 // ── Watches ───────────────────────────────────────────────────────────────────
 watch(() => dish.value?.id, () => {
-  qty.value = isWeightDish.value ? weightMinOf(dish.value) : 1;
+  qty.value = isWeightDish.value ? weightMinOf(dish.value) : (packLineFields(dish.value)?.qty || 1);
   selectedGalleryIndex.value = 0;
   selectedOptionIds.value = []; groupSelections.value = {};
 });

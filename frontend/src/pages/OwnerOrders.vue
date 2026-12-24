@@ -2275,8 +2275,20 @@ const confirmGuestCall = async (o) => {
     toast.show(t("ownerOrders.updated"), "success");
     const fresh = order.orders.find((x) => x.id === o.id) || o;
     openEdit(fresh);
-  } catch {
-    toast.show(t("ownerOrders.updateFailed"), "error");
+  } catch (err) {
+    if (err?.response?.data?.code === "stock_shortage") {
+      try {
+        if (await confirmWithStockOverride(o, { confirmation_call: true })) {
+          toast.show(t("ownerOrders.updated"), "success");
+          const fresh = order.orders.find((x) => x.id === o.id) || o;
+          openEdit(fresh);
+        }
+      } catch {
+        toast.show(t("ownerOrders.updateFailed"), "error");
+      }
+    } else {
+      toast.show(t("ownerOrders.updateFailed"), "error");
+    }
   }
 };
 
@@ -2290,6 +2302,22 @@ const rejectGuestCall = async (o, outcome) => {
   } catch {
     toast.show(t("ownerOrders.updateFailed"), "error");
   }
+};
+
+// Heavy30 C: deferred-stock shortage on confirm — the API 409s with
+// code stock_shortage; offer the owner the explicit override retry
+// (stock_override) instead of a dead-end failure toast.
+const confirmWithStockOverride = async (o, extra = {}) => {
+  const ok = await confirm({
+    title: t("ownerOrders.stockShortageTitle"),
+    body: t("ownerOrders.stockShortageBody"),
+    confirmLabel: t("ownerOrders.stockShortageOverride"),
+  });
+  if (!ok) return false;
+  await order.updateOrderStatus(o.id, {
+    status: "confirmed", stock_override: true, ...extra,
+  });
+  return true;
 };
 
 const updateStatus = async (o, newStatus) => {
@@ -2312,7 +2340,17 @@ const updateStatus = async (o, newStatus) => {
       openEdit(fresh);
     }
   } catch (err) {
-    if (err?.response?.data?.code === "awaiting_confirmation_call") {
+    if (err?.response?.data?.code === "stock_shortage" && newStatus === "confirmed") {
+      try {
+        if (await confirmWithStockOverride(o)) {
+          toast.show(t("ownerOrders.updated"), "success");
+          const fresh = order.orders.find((x) => x.id === o.id) || o;
+          openEdit(fresh);
+        }
+      } catch {
+        toast.show(t("ownerOrders.updateFailed"), "error");
+      }
+    } else if (err?.response?.data?.code === "awaiting_confirmation_call") {
       toast.show(t("ownerOrders.awaitingCallRefused"), "error");
     } else {
       toast.show(t("ownerOrders.updateFailed"), "error");

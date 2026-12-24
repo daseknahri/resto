@@ -297,6 +297,30 @@ class OptionGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer):
         return data
 
 
+_DEMO_SUBSTANTIVE_FIELDS = (
+    "name", "description", "price", "price_visibility", "selling_mode",
+    "pack_min_qty", "pack_step_qty", "stock_on_confirmation",
+    "attributes", "image_url", "gallery_urls",
+)
+
+
+def demo_cleared_on_edit(instance, validated_data) -> bool:
+    """Heavy30 C: editing a demo row into a real product clears is_demo.
+
+    The onboarding editor always echoes is_demo back, so an owner who
+    rewrites a DEMO row with the real name/price used to keep the demo
+    flag — and clear-demo would then delete the real product. A
+    substantive change vs the stored row means it is real now.
+    """
+    if getattr(instance, "is_demo", False) is not True:
+        return False
+    for field in _DEMO_SUBSTANTIVE_FIELDS:
+        if field in validated_data and \
+                validated_data[field] != getattr(instance, field, None):
+            return True
+    return False
+
+
 class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
     options = serializers.SerializerMethodField()
     option_groups = OptionGroupSerializer(many=True, read_only=True)
@@ -348,21 +372,6 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             "unit_step",
             "min_qty",
             "weight_tolerance_pct",
-            "price_visibility",
-            "pack_min_qty",
-            "pack_step_qty",
-            "stock_on_confirmation",
-            "is_demo",
-            "price_visibility",
-            "pack_min_qty",
-            "pack_step_qty",
-            "stock_on_confirmation",
-            "is_demo",
-            "price_visibility",
-            "pack_min_qty",
-            "pack_step_qty",
-            "stock_on_confirmation",
-            "is_demo",
             "price_visibility",
             "pack_min_qty",
             "pack_step_qty",
@@ -892,6 +901,10 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         combo_entries = validated_data.pop("_combo_components_write", None)
+        # Heavy30 C: a substantively edited demo row is a real product
+        # now — clear-demo must never delete it (see demo_cleared_on_edit).
+        if demo_cleared_on_edit(instance, validated_data):
+            validated_data["is_demo"] = False
         instance = super().update(instance, validated_data)
         if combo_entries is not None:
             self._apply_combo_components(instance, combo_entries)
