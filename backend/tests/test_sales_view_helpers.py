@@ -183,8 +183,12 @@ class CoerceI18nDictTests(SimpleTestCase):
         result = _coerce_i18n_dict({"fr": "  "}, field_name="name_i18n", max_length=100)
         self.assertEqual(result, {})
 
-    def test_text_truncated_to_max_length(self):
-        result = _coerce_i18n_dict({"fr": "a" * 200}, field_name="name_i18n", max_length=50)
+    def test_text_over_max_length_refused(self):
+        # Next48 A: overlong i18n text refuses like main text
+        # instead of silently truncating at import.
+        with self.assertRaises(ValueError):
+            _coerce_i18n_dict({"fr": "a" * 200}, field_name="name_i18n", max_length=50)
+        result = _coerce_i18n_dict({"fr": "a" * 50}, field_name="name_i18n", max_length=50)
         self.assertEqual(len(result["fr"]), 50)
 
     def test_underscore_locale_normalised(self):

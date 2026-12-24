@@ -399,7 +399,16 @@ def _coerce_i18n_dict(value, *, field_name: str, max_length: int):
         if locale in cleaned:
             raise ValueError(
                 f"'{field_name}' has duplicate locale '{locale}'.")
-        cleaned[locale] = text[:max_length]
+        # Next48 A carried: main text overlong refuses pre-wipe
+        # (next42) but an overlong translation silently truncated
+        # at the same bound, so the wipe imported with a cut
+        # translation and no refusal. Refuse instead; the stripped
+        # text is the stored form, so exact bounds still pass.
+        if len(text) > max_length:
+            raise ValueError(
+                f"'{field_name}' must be {max_length} characters "
+                "or fewer.")
+        cleaned[locale] = text
     return cleaned
 
 
