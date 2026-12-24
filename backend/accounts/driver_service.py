@@ -647,6 +647,33 @@ def cashout_error_payload(exc) -> dict:
     return {"detail": str(exc), "code": getattr(exc, "code", "cashout_error")}
 
 
+def _cashout_id(value, field, limit, *, optional=False):
+    # Next49 C fresh (next48 payout precedent, other doors):
+    # create_cashout_request filtered pk=driver_id verbatim
+    # (True/1.9 read as driver 1 and minted a live code against
+    # their balance; "x"/huge crashed) and confirm_cashout
+    # stored tenant_id/actor_user_id verbatim into IntegerFields
+    # after debiting (1.9/True truncated to tenant/actor 1;
+    # "x"/huge crashed mid-confirm). Boundary at entry, before
+    # any row or debit: positive ints in column range, digit
+    # strings canonicalise, a blank actor is absent.
+    if value is None or (optional and isinstance(value, str)
+                         and not value.strip()):
+        if optional:
+            return None
+        raise CashoutError(
+            f"cash-out {field} must be a positive id", code="bad_id")
+    if isinstance(value, str) and len(value.strip()) <= 19 \
+            and value.strip().isascii() \
+            and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not 1 <= value <= limit:
+        raise CashoutError(
+            f"cash-out {field} must be a positive id", code="bad_id")
+    return value
+
+
 def cashout_net_available(driver_id, balance=None):
     """Wallet balance minus COD cash held (daily-readiness P1-4,
     FLAGGED ruling: cash-out is NET of COD held — a driver holding
@@ -696,6 +723,7 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
             1 <= ttl_seconds <= CASHOUT_TTL_SECONDS):
         raise CashoutError(
             "Cash-out code lifetime is invalid", code="bad_ttl")
+    driver_id = _cashout_id(driver_id, "driver_id", 2 ** 63 - 1)
     amount = _money(amount)
     # Lock the driver's row so the "one live cash-out at a time" check + create are
     # ATOMIC. Without the lock, two concurrent requests (double-tap / two tabs) can
@@ -808,6 +836,9 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
     if not isinstance(code, str):
         code = ""
     code = code.strip()
+    tenant_id = _cashout_id(tenant_id, "tenant_id", 2 ** 31 - 1)
+    actor_user_id = _cashout_id(
+        actor_user_id, "actor_user_id", 2 ** 31 - 1, optional=True)
     now = timezone.now()
 
     # Per-actor brute-force lockout: a scanner iterating the 6-digit code racks up
