@@ -16,7 +16,16 @@ def normalize_e164(raw, default_dial_code: str = "") -> str:
     - "0…"  → "+<default_dial_code>…" when a default_dial_code is configured
     - anything else (bare national number, no country context) → "" (refuse to guess)
     """
-    cleaned = "".join(ch for ch in (raw or "") if ch.isdigit() or ch == "+")
+    # Next53 A carried: isdigit() accepts Unicode digits
+    # (Arabic-Indic), so a claim could store "+<arabic digits>"
+    # distinct from the ASCII claim for the same number; merely
+    # filtering them out would silently drop a digit from a
+    # mixed spelling. Refuse, like the FE mirror's \d.
+    if any(ch.isdigit() and not ch.isascii() for ch in (raw or "")):
+        return ""
+    cleaned = "".join(
+        ch for ch in (raw or "")
+        if (ch.isascii() and ch.isdigit()) or ch == "+")
     if not cleaned:
         return ""
 
@@ -33,7 +42,11 @@ def normalize_e164(raw, default_dial_code: str = "") -> str:
         return ""  # bare digits with no leading 0 or '+' — ambiguous, refuse
 
     # A '+' anywhere but the start is malformed; digits must be all-numeric and plausible.
-    if not digits.isdigit() or len(digits) < 6:
+    # Next53 A carried: no maximum here meant a >15-digit profile
+    # phone normalised past the SignupPhoneClaim column and the
+    # claim silently dropped. E.164 is at most 15 digits.
+    if not digits.isdigit() or not digits.isascii() \
+            or not (6 <= len(digits) <= 15):
         return ""
     return "+" + digits
 
@@ -54,7 +67,14 @@ def whatsapp_digits(raw, default_dial_code: str = "212") -> str:
     - anything else (bare digits, no country context) -> ""
     Result must be 6-15 digits and never start with 0 after the country code.
     """
-    cleaned = "".join(ch for ch in (raw or "") if ch.isdigit() or ch == "+")
+    # Next53 A carried: ASCII digits only (see normalize_e164) --
+    # Unicode digits built dead wa.me links the FE refuses, and
+    # filtering would silently drop a digit from a mixed number.
+    if any(ch.isdigit() and not ch.isascii() for ch in (raw or "")):
+        return ""
+    cleaned = "".join(
+        ch for ch in (raw or "")
+        if (ch.isascii() and ch.isdigit()) or ch == "+")
     # A '+' anywhere but the start is malformed (FE strips it; refuse here
     # only via the digit checks below — keep parity by dropping inner '+').
     if cleaned.startswith("+"):
@@ -76,7 +96,8 @@ def whatsapp_digits(raw, default_dial_code: str = "212") -> str:
         digits = cleaned
     else:
         return ""  # bare digits with no country context — refuse to guess
-    if not digits.isdigit() or not (6 <= len(digits) <= 15) or digits.startswith("0"):
+    if not digits.isdigit() or not digits.isascii() \
+            or not (6 <= len(digits) <= 15) or digits.startswith("0"):
         return ""
     # Moroccan numbers are 212 + exactly 9 national digits: a short local
     # typo ("061234" -> "21261234") is plausible-length but dead — refuse.
