@@ -143,6 +143,27 @@ def _strict_text_value(data, key, limit):
     return raw.strip()[:limit], None
 
 
+def _strict_money_value(raw):
+    """Next35 B carried: admin money views quantize()d the raw
+    amount before the wallet boundary, so a sub-cent amount rounded
+    into a credit the admin never typed (10.015 -> 10.02) and the
+    wallet service's sub-cent refusal (next33) never saw the
+    original value. Returns the 2dp Decimal, or None for
+    bool/list/dict/non-finite/sub-cent/unparseable input."""
+    from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        return None
+    try:
+        value = _Dec(str(raw).strip())
+        if not value.is_finite():
+            return None
+        quantized = value.quantize(_Dec("0.01"))
+    except (_InvOp, TypeError, ValueError):
+        return None
+    return quantized if value == quantized else None
+
+
 def _strict_bool_value(raw, default=False):
     if raw is None:
         return default, False
@@ -4606,7 +4627,6 @@ class AdminPlatformSettingsView(APIView):
 
     def patch(self, request, *args, **kwargs):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
-        from decimal import Decimal as _Dec, InvalidOperation
         from .models import PlatformConfig
 
         cfg = PlatformConfig.get_solo()
@@ -4616,11 +4636,10 @@ class AdminPlatformSettingsView(APIView):
             raw = request.data.get(field)
             if raw is None:
                 continue
-            try:
-                val = _Dec(str(raw)).quantize(_Dec("0.01"))
-                if not val.is_finite():  # NaN quantizes clean; comparisons would 500
-                    raise ValueError('non-finite amount')
-            except (InvalidOperation, TypeError, ValueError):
+            # Next35 B fresh: a sub-cent config value was stored
+            # rounded (10.015 -> 10.02); 2dp fields refuse it.
+            val = _strict_money_value(raw)
+            if val is None:
                 return Response(
                     {"detail": f"Invalid value for {field}."},
                     status=status.HTTP_400_BAD_REQUEST,
