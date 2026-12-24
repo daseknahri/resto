@@ -11,6 +11,7 @@
           role="dialog"
           aria-modal="true"
           aria-labelledby="menu-photo-import-title"
+          :aria-busy="extracting || confirming"
           class="ui-panel max-h-[92dvh] w-full max-w-2xl space-y-4 overflow-y-auto p-5 sm:p-6"
         >
           <div class="flex items-start justify-between gap-3">
@@ -24,6 +25,7 @@
             <button
               class="ui-press ui-touch-target flex shrink-0 items-center justify-center rounded-xl border border-slate-700/60 bg-slate-800/50 text-slate-400 transition hover:border-slate-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
               :aria-label="t('common.close')"
+              :disabled="extracting || confirming"
               @click="close"
             >
               <AppIcon name="close" class="h-4 w-4" aria-hidden="true" />
@@ -227,7 +229,10 @@ watch(
   }
 );
 
-const close = () => emit("close");
+// Heavy32-A: no close while extract/confirm is in flight — reopening
+// resets the dialog, then the old request would land its stage/error/
+// imported emit in the new session.
+const close = () => { if (extracting.value || confirming.value) return; emit("close"); };
 
 const pickFile = (file) => {
   if (!file) return;

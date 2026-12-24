@@ -33,6 +33,8 @@
               min="1"
               max="9999"
               class="w-24 rounded-lg border border-slate-700/60 bg-slate-900/50 px-3 py-1.5 text-sm text-slate-200 placeholder-slate-600 focus:border-[var(--color-secondary)] focus:outline-none"
+              :aria-invalid="errorField === 'points' ? 'true' : undefined"
+              :aria-describedby="errorField === 'points' ? 'owner-referral-error' : undefined"
               @change="emit('save')"
             />
             <span class="text-xs text-slate-500">{{ t('referral.pointsUnit') }}</span>
@@ -41,7 +43,7 @@
         </div>
       </template>
 
-      <div v-if="error" class="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2 text-xs text-red-300" role="alert">
+      <div v-if="error" id="owner-referral-error" class="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2 text-xs text-red-300" role="alert">
         {{ error }}
       </div>
 
@@ -64,17 +66,25 @@
 // parent's SAME object by reference. The parent keeps the save API call
 // (saveReferral) + the saving/error flags; every field @change and the save
 // button forward a single `save` emit (matching the save-on-change original).
+import { nextTick, watch } from 'vue';
 import { useI18n } from '../composables/useI18n';
 
 const { t } = useI18n();
 
 const form = defineModel('form', { type: Object, required: true });
 
-defineProps({
+const props = defineProps({
   /** True while the parent's save request is in flight. */
   saving: { type: Boolean, default: false },
   /** Save error message from the parent, or empty. */
   error: { type: String, default: '' },
+  /** Heavy32-A: field the validation error belongs to ('' = banner-only). */
+  errorField: { type: String, default: '' },
+});
+
+// Heavy32-A: focus the invalid field (banner sits below the fields).
+watch(() => props.errorField, (field) => {
+  if (field === 'points') nextTick(() => document.getElementById('referral-points')?.focus());
 });
 
 const emit = defineEmits(['save']);

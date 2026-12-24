@@ -44,6 +44,8 @@
               <span class="text-xs font-medium text-slate-300">{{ t("adminConsole.delivery.fee") }}</span>
               <input
                 v-model.number="form.delivery_fee"
+                :aria-invalid="errorField === 'delivery_fee' ? 'true' : undefined"
+                :aria-describedby="errorField === 'delivery_fee' ? 'admin-delivery-error' : undefined"
                 type="number"
                 min="0"
                 step="0.01"
@@ -54,6 +56,8 @@
               <span class="text-xs font-medium text-slate-300">{{ t("adminConsole.delivery.baseFee") }}</span>
               <input
                 v-model.number="form.delivery_base_fee"
+                :aria-invalid="errorField === 'delivery_base_fee' ? 'true' : undefined"
+                :aria-describedby="errorField === 'delivery_base_fee' ? 'admin-delivery-error' : undefined"
                 type="number"
                 min="0"
                 step="0.01"
@@ -64,6 +68,8 @@
               <span class="text-xs font-medium text-slate-300">{{ t("adminConsole.delivery.perKm") }}</span>
               <input
                 v-model.number="form.delivery_per_km"
+                :aria-invalid="errorField === 'delivery_per_km' ? 'true' : undefined"
+                :aria-describedby="errorField === 'delivery_per_km' ? 'admin-delivery-error' : undefined"
                 type="number"
                 min="0"
                 step="0.01"
@@ -74,6 +80,8 @@
               <span class="text-xs font-medium text-slate-300">{{ t("adminConsole.delivery.freeOver") }}</span>
               <input
                 v-model.number="form.delivery_free_over"
+                :aria-invalid="errorField === 'delivery_free_over' ? 'true' : undefined"
+                :aria-describedby="errorField === 'delivery_free_over' ? 'admin-delivery-error' : undefined"
                 type="number"
                 min="0"
                 step="0.01"
@@ -84,6 +92,8 @@
               <span class="text-xs font-medium text-slate-300">{{ t("adminConsole.delivery.minimumOrder") }}</span>
               <input
                 v-model.number="form.delivery_minimum_order"
+                :aria-invalid="errorField === 'delivery_minimum_order' ? 'true' : undefined"
+                :aria-describedby="errorField === 'delivery_minimum_order' ? 'admin-delivery-error' : undefined"
                 type="number"
                 min="0"
                 step="0.01"
@@ -94,6 +104,8 @@
               <span class="text-xs font-medium text-slate-300">{{ t("adminConsole.delivery.radiusKm") }}</span>
               <input
                 v-model="form.delivery_radius_km_raw"
+                :aria-invalid="errorField === 'delivery_radius_km_raw' ? 'true' : undefined"
+                :aria-describedby="errorField === 'delivery_radius_km_raw' ? 'admin-delivery-error' : undefined"
                 type="number"
                 min="0"
                 step="0.5"
@@ -114,6 +126,8 @@
               <span class="text-xs font-medium text-slate-300">{{ t("adminConsole.delivery.commissionPct") }}</span>
               <input
                 v-model.number="form.delivery_commission_pct"
+                :aria-invalid="errorField === 'delivery_commission_pct' ? 'true' : undefined"
+                :aria-describedby="errorField === 'delivery_commission_pct' ? 'admin-delivery-error' : undefined"
                 type="number"
                 min="0"
                 max="100"
@@ -126,6 +140,8 @@
               <span class="text-xs font-medium text-slate-300">{{ t("adminConsole.delivery.marketplaceRate") }}</span>
               <input
                 v-model.number="form.marketplace_commission_pct"
+                :aria-invalid="errorField === 'marketplace_commission_pct' ? 'true' : undefined"
+                :aria-describedby="errorField === 'marketplace_commission_pct' ? 'admin-delivery-error' : undefined"
                 type="number"
                 min="0"
                 max="100"
@@ -183,7 +199,7 @@
 //
 // The a11y focus trap moved in self-contained (own dialog ref + keydown listener +
 // open watch + onBeforeUnmount cleanup), mirroring the other extracted modals.
-import { ref } from 'vue';
+import { nextTick, ref, watch } from 'vue';
 import { useI18n } from '../composables/useI18n';
 import { useFocusTrap } from '../composables/useFocusTrap';
 
@@ -202,6 +218,8 @@ const props = defineProps({
   saving: { type: Boolean, default: false },
   /** Validation / save error message from the parent, or empty (deliveryFormError). */
   error: { type: String, default: '' },
+  /** Heavy32-A: field the validation error belongs to ('' = banner-only). */
+  errorField: { type: String, default: '' },
 });
 
 const emit = defineEmits(['close', 'submit']);
@@ -212,4 +230,15 @@ const dialogRef = ref(null);
 
 // Heavy29-A: shared stack-aware trap; Escape closes only this layer.
 useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
+
+// Heavy32-A: focus the first invalid field (banner sits at the top of a
+// long drawer; the field may be below the fold).
+watch(() => props.errorField, (field) => {
+  if (!field) return;
+  nextTick(() => {
+    dialogRef.value
+      ?.querySelector(`[aria-invalid="true"]`)
+      ?.focus();
+  });
+});
 </script>

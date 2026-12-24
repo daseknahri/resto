@@ -164,6 +164,7 @@
       v-model:form="winbackForm"
       :saving="winbackSaving"
       :error="winbackSaveError"
+      :error-field="winbackErrorField"
       @save="saveWinback"
     />
 
@@ -172,6 +173,7 @@
       v-model:form="referralForm"
       :saving="referralSaving"
       :error="referralSaveError"
+      :error-field="referralErrorField"
       @save="saveReferral"
     />
 
@@ -185,7 +187,7 @@
       :submitting="hhSubmitting"
       :day-options="HH_DAYS"
       :categories="hhCategories"
-      @close="hhDrawerOpen = false"
+      @close="closeHHDrawer"
       @submit="submitHHForm"
     />
 
@@ -199,7 +201,7 @@
       :submitting="submitting"
       :promo-types="promoTypes"
       :day-options="DAYS"
-      @close="drawerOpen = false"
+      @close="closePromoDrawer"
       @submit="submitForm"
     />
   </div>
@@ -298,7 +300,13 @@ const promoLabel = (promo) => {
 };
 
 // ── Drawer ────────────────────────────────────────────────────────────────────
+// Heavy32-A: drawer close/open/submit all guard on the in-flight POST
+// (success below closes drawerOpen directly, bypassing the guard).
+const closePromoDrawer = () => { if (submitting.value) return; drawerOpen.value = false; };
+const closeHHDrawer = () => { if (hhSubmitting.value) return; hhDrawerOpen.value = false; };
+
 const openCreate = () => {
+  if (submitting.value) return;
   editingPromo.value = null;
   resetForm();
   drawerError.value = '';
@@ -323,6 +331,7 @@ const togglePromoActive = async (promo) => {
 };
 
 const openEdit = (promo) => {
+  if (submitting.value) return;
   editingPromo.value = promo;
   form.name = promo.name;
   form.description = promo.description || '';
@@ -346,6 +355,7 @@ const openEdit = (promo) => {
  *  The promo code is cleared — a code must be unique; the owner sets one if needed.
  */
 const clonePromo = (promo) => {
+  if (submitting.value) return;
   editingPromo.value = null;
   form.name = t('ownerPromotions.clonedName', { name: promo.name });
   form.description = promo.description || '';
@@ -391,6 +401,7 @@ const fetchPromotions = async () => {
 };
 
 const submitForm = async () => {
+  if (submitting.value) return;
   drawerError.value = '';
   drawerErrorField.value = '';
   if (!form.name.trim()) {
@@ -554,11 +565,14 @@ const winbackForm = reactive({
 });
 const winbackSaving = ref(false);
 const winbackSaveError = ref('');
+const winbackErrorField = ref(''); // heavy32-A: field the error belongs to
 
 const saveWinback = async () => {
   winbackSaveError.value = '';
+  winbackErrorField.value = '';
   const weeks = Number(winbackForm.inactive_weeks);
   if (!Number.isInteger(weeks) || weeks < 1 || weeks > 52) {
+    winbackErrorField.value = 'weeks';
     winbackSaveError.value = t('winback.weeksInvalid');
     return;
   }
@@ -590,6 +604,7 @@ const referralForm = reactive({
 });
 const referralSaving = ref(false);
 const referralSaveError = ref('');
+const referralErrorField = ref(''); // heavy32-A: field the error belongs to
 
 // Re-hydrate the win-back + referral forms once tenant.meta finishes loading.
 // This page is excluded from <KeepAlive> and the `owner-promotions` route carries
@@ -618,8 +633,10 @@ watch(
 
 const saveReferral = async () => {
   referralSaveError.value = '';
+  referralErrorField.value = '';
   const pts = Number(referralForm.reward_points);
   if (!Number.isInteger(pts) || pts < 1 || pts > 9999) {
+    referralErrorField.value = 'points';
     referralSaveError.value = t('referral.pointsInvalid');
     return;
   }
@@ -700,6 +717,7 @@ const hhDayLabels = (days) => {
 };
 
 const openCreateHH = () => {
+  if (hhSubmitting.value) return;
   hhEditing.value = null;
   resetHHForm();
   hhDrawerError.value = hhCategoriesError.value ? t('happyHour.categoriesFetchError') : '';
@@ -707,6 +725,7 @@ const openCreateHH = () => {
 };
 
 const openEditHH = (rule) => {
+  if (hhSubmitting.value) return;
   hhEditing.value = rule;
   hhForm.name = rule.name;
   hhForm.percent_off = rule.percent_off;
@@ -748,6 +767,7 @@ const fetchHHCategories = async () => {
 };
 
 const submitHHForm = async () => {
+  if (hhSubmitting.value) return;
   hhDrawerError.value = '';
   hhDrawerErrorField.value = '';
   if (!hhForm.name.trim()) {

@@ -202,6 +202,8 @@
             min="0.01"
             class="ui-input"
             :placeholder="t('adminWallet.voucherAmountPlaceholder')"
+            :aria-invalid="voucherErrorField === 'amount' ? 'true' : undefined"
+            :aria-describedby="voucherErrorField === 'amount' ? 'admin-wallet-voucher-error' : undefined"
           />
         </div>
         <!-- Expiry -->
@@ -212,6 +214,8 @@
             v-model="voucherExpiry"
             type="datetime-local"
             class="ui-input"
+            :aria-invalid="voucherErrorField === 'expiry' ? 'true' : undefined"
+            :aria-describedby="voucherErrorField === 'expiry' ? 'admin-wallet-voucher-error' : undefined"
           />
         </div>
         <!-- Note -->
@@ -227,7 +231,7 @@
           />
         </div>
       </div>
-      <div v-if="voucherGenError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+      <div v-if="voucherGenError" id="admin-wallet-voucher-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
         <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
         <p class="flex-1 text-sm text-red-300">{{ voucherGenError }}</p>
       </div>
@@ -315,6 +319,8 @@
             id="fund-restaurant"
             v-model="fundTenantId"
             class="ui-input"
+            :aria-invalid="fundErrorField === 'restaurant' ? 'true' : undefined"
+            :aria-describedby="fundErrorField === 'restaurant' ? 'admin-wallet-fund-error' : undefined"
           >
             <option value="">{{ t('adminWallet.fundSelectPlaceholder') }}</option>
             <option v-for="ten in fundTenants" :key="ten.id" :value="ten.id">
@@ -338,6 +344,8 @@
             min="0.01"
             class="ui-input"
             :placeholder="t('adminWallet.fundAmountPlaceholder')"
+            :aria-invalid="fundErrorField === 'amount' ? 'true' : undefined"
+            :aria-describedby="fundErrorField === 'amount' ? 'admin-wallet-fund-error' : undefined"
           />
         </div>
         <!-- Note -->
@@ -353,7 +361,7 @@
           />
         </div>
       </div>
-      <div v-if="fundError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+      <div v-if="fundError" id="admin-wallet-fund-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
         <AppIcon name="info" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
         <p class="flex-1 text-sm text-red-300">{{ fundError }}</p>
       </div>
@@ -509,6 +517,7 @@ const voucherExpiry = ref('');
 const voucherNote = ref('');
 const voucherGenerating = ref(false);
 const voucherGenError = ref('');
+const voucherErrorField = ref(''); // heavy32-A: field the error belongs to
 const voucherQtyNotice = ref(''); // A-24: set when the requested qty is clamped to 1-50
 const generatedCodes = ref([]);
 const copiedAll = ref(false);
@@ -534,14 +543,17 @@ const fetchVouchers = async () => {
 const generateVouchers = async () => {
   if (voucherGenerating.value) return; // double-tap guard
   voucherGenError.value = '';
+  voucherErrorField.value = '';
   const amount = parseFloat(voucherAmount.value);
   if (!amount || amount <= 0) {
+    voucherErrorField.value = 'amount';
     voucherGenError.value = t('adminWallet.voucherAmountRequired');
     return;
   }
   // A-21: a past expiry mints a dead voucher — reject it up front (the server
   // 400s too, but the admin should see the mistake before confirming).
   if (voucherExpiry.value && new Date(voucherExpiry.value) <= new Date()) {
+    voucherErrorField.value = 'expiry';
     voucherGenError.value = t('adminWallet.voucherExpiryPast');
     return;
   }
@@ -609,6 +621,7 @@ const fundTenantId = ref('');
 const fundAmount = ref('');
 const fundNote = ref('');
 const fundError = ref('');
+const fundErrorField = ref(''); // heavy32-A: field the error belongs to
 const fundSaving = ref(false);
 let fundKey = null; // stable across retries of the same funding; cleared on success
 
@@ -628,12 +641,15 @@ const fetchTenants = async () => {
 const fundFloat = async () => {
   if (fundSaving.value) return; // double-tap guard
   fundError.value = '';
+  fundErrorField.value = '';
   const amount = parseFloat(fundAmount.value);
   if (!fundTenantId.value) {
+    fundErrorField.value = 'restaurant';
     fundError.value = t('adminWallet.fundSelectRequired');
     return;
   }
   if (!amount || amount <= 0) {
+    fundErrorField.value = 'amount';
     fundError.value = t('adminWallet.fundAmountRequired');
     return;
   }

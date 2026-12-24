@@ -77,7 +77,8 @@ describe("heavy30a trap-without-onEscape dialogs: Escape moves into the trap", (
     ["pages/DriverPage.vue", /useFocusTrap\(releaseRideDialogRef, releaseRideConfirmOpen, \{ onEscape: \(\) => \{ releaseRideConfirmOpen\.value = false; \} \}\)/],
     ["pages/OwnerCustomers.vue", /useFocusTrap\(grantDialogRef, \(\) => grantModal\.open, \{ onEscape: \(\) => closeGrantModal\(\) \}\)/],
     ["components/BusyModeControl.vue", /useFocusTrap\(sheetRef, sheetOpen, \{ onEscape: \(\) => \{ sheetOpen\.value = false; \} \}\)/],
-    ["components/DriverCashoutModal.vue", /useFocusTrap\(dialogRef, \(\) => props\.open, \{ onEscape: \(\) => emit\('close'\) \}\)/],
+    // Heavy32-A: cashout Escape routes through requestClose (busy guard).
+    ["components/DriverCashoutModal.vue", /useFocusTrap\(dialogRef, \(\) => props\.open, \{ onEscape: requestClose \}\)/],
     ["components/DriverDeliveryCodeModal.vue", /useFocusTrap\(dialogRef, \(\) => props\.open, \{ onEscape: \(\) => emit\('close'\) \}\)/],
     ["components/FiscalReceiptDialog.vue", /useFocusTrap\(dialogRef, \(\) => props\.order, \{ onEscape: \(\) => close\(\) \}\)/],
     ["components/MenuPhotoImportDialog.vue", /useFocusTrap\(dialogRef, \(\) => props\.open, \{ onEscape: \(\) => close\(\) \}\)/],

@@ -2017,7 +2017,8 @@ let _cashoutReturnFocus = null;
 // same request/code; editing the amount mints a fresh key.
 let cashoutKey = null;
 
-const closeCashoutModal = () => {
+const closeCashoutModal = (force = false) => {
+  if (busy.value && !force) return; // heavy32-A: cash-out POST in flight (success forces)
   cashoutModalOpen.value = false;
   _cashoutReturnFocus?.focus();
   _cashoutReturnFocus = null;
@@ -2039,7 +2040,7 @@ const submitCashout = async () => {
     });
     cashoutKey = null; // confirmed — next cash-out gets a fresh key
     cashout.value = data;
-    closeCashoutModal();
+    closeCashoutModal(true);
     toast.show(t('driver.cashOutSubmitted'), 'success');
   } catch (err) {
     cashoutModalError.value = cashoutErrorMessageFor(err);

@@ -276,10 +276,10 @@
                     >{{ t('common.edit') }}</button>
                   </div>
                   <div v-if="editingProfile" class="space-y-2">
-                    <input v-model="editName" type="text" maxlength="80" class="ui-input w-full text-sm" :placeholder="t('adminCustomers.editName')" :aria-label="t('adminCustomers.editName')" />
-                    <input v-model="editPhone" type="tel" maxlength="30" class="ui-input w-full text-sm" :placeholder="t('adminCustomers.editPhone')" :aria-label="t('adminCustomers.editPhone')" />
-                    <input v-model="editEmail" type="email" maxlength="254" class="ui-input w-full text-sm" :placeholder="t('adminCustomers.editEmail')" :aria-label="t('adminCustomers.editEmail')" />
-                    <p v-if="editError" class="text-xs text-red-300" role="alert">{{ editError }}</p>
+                    <input v-model="editName" type="text" maxlength="80" class="ui-input w-full text-sm" :placeholder="t('adminCustomers.editName')" :aria-label="t('adminCustomers.editName')" :aria-invalid="editErrorField === 'name' ? 'true' : undefined" :aria-describedby="editErrorField === 'name' ? 'admin-customers-edit-error' : undefined" />
+                    <input v-model="editPhone" type="tel" maxlength="30" class="ui-input w-full text-sm" :placeholder="t('adminCustomers.editPhone')" :aria-label="t('adminCustomers.editPhone')" :aria-invalid="editErrorField === 'phone' ? 'true' : undefined" :aria-describedby="editErrorField === 'phone' ? 'admin-customers-edit-error' : undefined" />
+                    <input v-model="editEmail" type="email" maxlength="254" class="ui-input w-full text-sm" :placeholder="t('adminCustomers.editEmail')" :aria-label="t('adminCustomers.editEmail')" :aria-invalid="editErrorField === 'email' ? 'true' : undefined" :aria-describedby="editErrorField === 'email' ? 'admin-customers-edit-error' : undefined" />
+                    <p v-if="editError" id="admin-customers-edit-error" class="text-xs text-red-300" role="alert">{{ editError }}</p>
                     <div class="flex gap-2">
                       <button
                         class="ui-btn-primary ui-press flex-1 py-2 text-sm disabled:opacity-50"
@@ -299,7 +299,7 @@
                 <div class="ui-admin-card space-y-2.5">
                   <p class="ui-kicker">{{ t('adminCustomers.creditTitle') }}</p>
                   <div class="flex gap-2">
-                    <input v-model="creditAmount" type="number" step="0.01" min="0.01" max="100000" class="ui-input flex-1 text-sm" :placeholder="t('adminCustomers.creditAmount')" :aria-label="t('adminCustomers.creditAmount')" />
+                    <input v-model="creditAmount" type="number" step="0.01" min="0.01" max="100000" class="ui-input flex-1 text-sm" :placeholder="t('adminCustomers.creditAmount')" :aria-label="t('adminCustomers.creditAmount')" :aria-invalid="creditErrorField === 'amount' ? 'true' : undefined" :aria-describedby="creditErrorField === 'amount' ? 'admin-customers-credit-error' : undefined" />
                     <button
                       class="ui-btn-primary ui-press inline-flex shrink-0 items-center gap-1.5 px-4 py-2 text-sm disabled:opacity-50"
                       :disabled="crediting || !creditAmount"
@@ -311,7 +311,7 @@
                     </button>
                   </div>
                   <input v-model="creditNote" type="text" maxlength="200" class="ui-input w-full text-sm" :placeholder="t('adminCustomers.creditNote')" :aria-label="t('adminCustomers.creditNote')" />
-                  <p v-if="creditError" class="text-xs text-red-300" role="alert">{{ creditError }}</p>
+                  <p v-if="creditError" id="admin-customers-credit-error" class="text-xs text-red-300" role="alert">{{ creditError }}</p>
                 </div>
 
                 <!-- Orders across all restaurants -->
@@ -476,6 +476,7 @@ const creditAmount = ref('');
 const creditNote = ref('');
 const crediting = ref(false);
 const creditError = ref('');
+const creditErrorField = ref(''); // heavy32-A: field the error belongs to
 const detailError = ref(''); // panel-level fetch error (distinct from creditError = the credit-form error inside the panel)
 let creditKey = null;
 const togglingDriver = ref(false);
@@ -486,6 +487,7 @@ const editPhone = ref('');
 const editEmail = ref('');
 const savingProfile = ref(false);
 const editError = ref('');
+const editErrorField = ref(''); // heavy32-A: field the error belongs to
 const orders = ref([]);
 const ordersTotal = ref(0);
 const loadingOrders = ref(false);
@@ -559,10 +561,12 @@ const openDetail = async (c) => {
   creditAmount.value = '';
   creditNote.value = '';
   creditError.value = '';
+  creditErrorField.value = '';
   detailError.value = '';
   creditKey = null;
   editingProfile.value = false;
   editError.value = '';
+  editErrorField.value = '';
   ledgerStale.value = false;
   loadingDetail.value = true;
   try {
@@ -584,10 +588,11 @@ const syncRow = (patch) => {
 const creditWallet = async () => {
   if (crediting.value) return; // double-tap guard
   creditError.value = '';
+  creditErrorField.value = '';
   const amount = parseFloat(creditAmount.value);
-  if (!amount || amount <= 0) { creditError.value = t('adminCustomers.creditFailed'); return; }
+  if (!amount || amount <= 0) { creditErrorField.value = 'amount'; creditError.value = t('adminCustomers.creditFailed'); return; }
   // A2-29: the server rejects amount > 100000 — fail here, before the confirm modal.
-  if (amount > CREDIT_MAX) { creditError.value = t('adminCustomers.creditMax'); return; }
+  if (amount > CREDIT_MAX) { creditErrorField.value = 'amount'; creditError.value = t('adminCustomers.creditMax'); return; }
   const projected = parseFloat(detail.value?.wallet_balance || 0) + amount;
   const okCredit = await confirm({
     title: t('adminCustomers.creditConfirmTitle'),
@@ -650,15 +655,18 @@ const startEdit = () => {
   editPhone.value = detail.value.phone || '';
   editEmail.value = detail.value.email || '';
   editError.value = '';
+  editErrorField.value = '';
   editingProfile.value = true;
 };
 
 const saveProfile = async () => {
   editError.value = '';
+  editErrorField.value = '';
   const name = editName.value.trim();
   const phone = editPhone.value.trim();
   const email = editEmail.value.trim();
   if (name.length > 80 || phone.length > 30 || (email && (!email.includes('@') || email.length > 254))) {
+    editErrorField.value = name.length > 80 ? 'name' : phone.length > 30 ? 'phone' : 'email';
     editError.value = t('adminCustomers.profileInvalid');
     return;
   }
