@@ -20113,6 +20113,38 @@ class CurrencyRateListView(APIView):
 
 # ── Owner wallet top-up ────────────────────────────────────────────────────────
 
+def _wallet_text_guard(data, fields, *, customer_id=False):
+    """Next42 C: shared-wallet/resolve-token text lanes str()-coerced
+    garbage into the ledger/dedup key (and int() truncated a bool/
+    float customer_id onto a real customer); a non-object body
+    crashed on .get. Refuse bad_<key> before the licence gate, any
+    lookup or mutation. Returns a Response or None."""
+    if not isinstance(data, dict):
+        return Response({"detail": "Request body must be an object."},
+                        status=status.HTTP_400_BAD_REQUEST)
+    if customer_id:
+        _cid = data.get("customer_id")
+        if _cid is not None and (
+                isinstance(_cid, bool)
+                or not (isinstance(_cid, int)
+                        or (isinstance(_cid, str)
+                            and _cid.strip().lstrip("+-").isascii()
+                            and _cid.strip().lstrip("+-").isdigit()
+                            and len(_cid.strip().lstrip("+-")) <= 18))):
+            return Response(
+                {"detail": "customer_id must be an integer.",
+                 "code": "bad_customer_id"},
+                status=status.HTTP_400_BAD_REQUEST)
+    for _field in fields:
+        _raw_text = data.get(_field)
+        if _raw_text is not None and not isinstance(_raw_text, str):
+            return Response(
+                {"detail": f"{_field} must be a string.",
+                 "code": f"bad_{_field}"},
+                status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
 class OwnerWalletResolveTokenView(APIView):
     """POST /api/owner/wallet/resolve-token/ — resolve a customer's wallet pay-code (QR).
 
@@ -20147,6 +20179,11 @@ class OwnerWalletResolveTokenView(APIView):
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Next42 C fresh: a non-string token str()-coerced into the
+        # signature check and a non-object body crashed on .get.
+        _guard = _wallet_text_guard(request.data, ("token",))
+        if _guard is not None:
+            return _guard
         token = str(request.data.get("token") or "").strip()
         if not token:
             return Response({"detail": "token is required.", "code": "missing_token"}, status=status.HTTP_400_BAD_REQUEST)
@@ -23594,6 +23631,14 @@ class OwnerSharedWalletView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=400)
+        # Next42 C carried: note/idem/reference str()-coerced garbage
+        # into the ledger/dedup key; refuse before the licence gate
+        # (a clean body still stops there -- wallet OFF).
+        _guard = _wallet_text_guard(
+            request.data, ("idempotency_key", "reference", "note"),
+            customer_id=True)
+        if _guard is not None:
+            return _guard
         if not sw.enabled():
             return Response({"detail": "Shared wallet is disabled (license gate).",
                              "code": sw.disabled_code()}, status=403)
@@ -23645,6 +23690,14 @@ class OwnerSharedWalletReverseView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=400)
+        # Next42 C carried: topup_group_key/idem/note str()-coerced
+        # garbage into the reversal dedup key; refuse pre-gate.
+        _guard = _wallet_text_guard(
+            request.data,
+            ("topup_group_key", "idempotency_key", "note"),
+            customer_id=True)
+        if _guard is not None:
+            return _guard
         if not sw.enabled():
             return Response({"detail": "Shared wallet is disabled (license gate).",
                              "code": sw.disabled_code()}, status=403)
