@@ -663,6 +663,19 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
 def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
     if not isinstance(payload, dict):
         raise ValueError("Import payload must be a JSON object.")
+    # Next45 A carried: unknown top-level keys were silently ignored
+    # (a typo'd ``categorie`` beside a valid ``profile`` imported the
+    # profile only and reported success). Refuse pre-wipe; the export
+    # keys are the known set, plus ``mode`` for the bare-body
+    # fallback where the wrapper rides inside the payload.
+    _unknown_top_keys = sorted(
+        str(key)[:80] for key in payload
+        if key not in {"version", "exported_at", "tenant", "profile",
+                       "categories", "table_links", "mode"})
+    if _unknown_top_keys:
+        raise ValueError(
+            "Import payload has unknown keys: "
+            + ", ".join(_unknown_top_keys) + ".")
 
     profile_payload = payload.get("profile")
     categories_payload = _coerce_payload_list(payload.get("categories"), field_name="categories")
@@ -2029,6 +2042,19 @@ class AdminTenantSettingsImportView(APIView):
         payload = body.get("payload")
         if payload is None:
             payload = body
+        else:
+            # Next45 A carried: keys beside the mode/payload wrapper
+            # were silently ignored (a section pasted outside the
+            # payload never imported). Refuse before tenant lookup.
+            _unknown_wrapper_keys = sorted(
+                str(key)[:80] for key in body
+                if key not in {"mode", "payload"})
+            if _unknown_wrapper_keys:
+                return Response(
+                    {"detail": "Request body has unknown keys: "
+                               + ", ".join(_unknown_wrapper_keys) + ".",
+                     "code": "bad_body"},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         with schema_context(get_public_schema_name()):
             tenant = get_object_or_404(Tenant.objects.select_related("plan").prefetch_related("domains"), pk=tenant_id)
