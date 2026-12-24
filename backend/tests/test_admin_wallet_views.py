@@ -168,6 +168,7 @@ class AdminWalletBonusViewTests(SimpleTestCase):
             _r.amount = Decimal("5.00")
             _r.type = _WT.Type.BONUS
             _r.idempotency_fingerprint = _fp
+            _r.idempotency_key = f"adminbonus:batch-1:{_cid}"
             _rows.append(_r)
         mock_tx_objs.filter.return_value.__iter__.side_effect = [iter([]), iter(_rows)]
         mock_tx_objs.bulk_create.return_value = []

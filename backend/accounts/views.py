@@ -3917,13 +3917,17 @@ class AdminWalletBonusView(APIView):
                     # sibling batch ("k:<cid>" rows under key "k"),
                     # whose fingerprint could match and report this
                     # distinct bonus as a duplicate, minting nothing.
+                    def _is_batch_row(r):
+                        _k = getattr(r, "idempotency_key", None)
+                        if not isinstance(_k, str):
+                            return True
+                        _suffix = _k[len(bonus_idem) + 1:]
+                        return _suffix.isascii() and _suffix.isdigit()
+
                     _prior_rows = [
                         r for r in WalletTransaction.objects.filter(
                             idempotency_key__startswith=f"{bonus_idem}:")
-                        if str(r.idempotency_key)[len(bonus_idem) + 1:]
-                        .isascii()
-                        and str(r.idempotency_key)[len(bonus_idem) + 1:]
-                        .isdigit()
+                        if _is_batch_row(r)
                     ]
                     if not _prior_rows:
                         return None

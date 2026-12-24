@@ -94,5 +94,6 @@ class DrawerStrictMoneyTests(SimpleTestCase):
         ds.objects.create.assert_called_once()
 
     def test_non_string_note_does_not_500(self):
+        # Heavy29 B: non-text note is a clean 400, never a 500/coerce.
         resp, _ds = self._open({"opening_float": "0", "note": 123})
-        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.status_code, 400)

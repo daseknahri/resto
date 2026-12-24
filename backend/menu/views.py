@@ -4327,7 +4327,7 @@ class PlaceOrderView(APIView):
                 "estimated_low": _est_low,
                 "estimated_high": _est_high,
                 "stock_deferred": bool(
-                    getattr(dish, "stock_on_confirmation", False)),
+                    getattr(dish, "stock_on_confirmation", False) is True),
             })
 
         # Collect dishes that track stock so we can decrement inside the transaction.

@@ -133,6 +133,7 @@ _SHARED_EXACT = {
     "/api/owner/notifications/",
     "/api/owner/deletion-request/",
     "/api/owner/apply-template/",
+    "/api/owner/demo-catalogue/clear/",
     # Legacy owner-prefixed menu/profile alias paths named in the P1
     # guard test; no such routes exist today, and if they are ever
     # added they are menu-builder/profile (shared), not POS.

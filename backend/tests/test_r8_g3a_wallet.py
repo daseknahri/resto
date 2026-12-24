@@ -183,7 +183,11 @@ class AdminWalletVoucherRevokeTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertTrue(resp.data["is_revoked"])
         self.assertTrue(v.is_revoked)
-        v.save.assert_called_once_with(update_fields=["is_revoked"])
+        # Heavy29 B: revoke is a guarded CAS update, not read-then-save.
+        mock_voucher_objs.filter.assert_called_once_with(
+            pk=1, is_used=False, is_revoked=False)
+        mock_voucher_objs.filter.return_value.update.assert_called_once_with(
+            is_revoked=True)
         mock_log.assert_called_once()
 
 

@@ -31,7 +31,9 @@ def is_price_on_request(dish) -> bool:
 
 
 def _pack_knob(raw, label):
-    if raw is None:
+    if raw is None or not isinstance(raw, (int, float, str, Decimal)):
+        # Heavy29-int: DB knobs are int/None; a non-scalar value can
+        # only be a legacy/mock object, never a stored pack rule.
         return None
     if isinstance(raw, bool):
         raise ValueError(f"{label} must be a positive whole number.")
@@ -213,7 +215,7 @@ def price_shop_line(dish, unit_price, *, qty, qty_decimal_raw) -> dict:
                 "subtotal": est["estimated"],
                 "estimated_low": est["low"], "estimated_high": est["high"],
                 "unit_label": "kg", "selling_mode": mode,
-                "stock_deferred": bool(getattr(dish, "stock_on_confirmation", False))}
+                "stock_deferred": getattr(dish, "stock_on_confirmation", False) is True}
     if qty_decimal_raw is not None:
         raise ShopLineError(
             "qty_decimal is only for by-weight products.",
@@ -226,4 +228,4 @@ def price_shop_line(dish, unit_price, *, qty, qty_decimal_raw) -> dict:
             "subtotal": price * qty,
             "estimated_low": None, "estimated_high": None,
             "unit_label": "", "selling_mode": mode,
-            "stock_deferred": bool(getattr(dish, "stock_on_confirmation", False))}
+            "stock_deferred": getattr(dish, "stock_on_confirmation", False) is True}

@@ -469,8 +469,12 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
     # Heavy29 C R1: an absolute variant price REPLACES the base (the
     # displayed price is the paid price, no delta maths); other
     # options still add their delta. Two absolutes are ambiguous.
-    _absolutes = [o for o in bound_options
-                  if getattr(o, "price_absolute", None) is not None]
+    def _is_absolute(o):
+        _v = getattr(o, "price_absolute", None)
+        return isinstance(_v, (Decimal, int, float, str)) \
+            and not isinstance(_v, bool)
+
+    _absolutes = [o for o in bound_options if _is_absolute(o)]
     if len(_absolutes) > 1:
         return None, None, {
             "detail": f"'{dish.name}' has more than one absolute-priced "
@@ -482,17 +486,19 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
                   if _absolutes else base_unit_price)
     option_snapshots = []
     for opt in bound_options:
-        if getattr(opt, "price_absolute", None) is None:
+        if not _is_absolute(opt):
             unit_price += Decimal(str(opt.price_delta))
         option_snapshots.append({
             "id": opt.id, "name": opt.name, "price_delta": str(opt.price_delta),
             "price_absolute": (str(opt.price_absolute)
-                               if getattr(opt, "price_absolute", None) is not None
-                               else None),
+                               if _is_absolute(opt) else None),
             "sku": getattr(opt, "sku", "") or "",
             "barcode": getattr(opt, "barcode", "") or "",
-            "brand": getattr(opt, "brand", "") or "",
-            "unit_label": getattr(opt, "unit_label", "") or "",
+            "brand": (getattr(opt, "brand", "")
+                      if isinstance(getattr(opt, "brand", ""), str) else ""),
+            "unit_label": (getattr(opt, "unit_label", "")
+                           if isinstance(getattr(opt, "unit_label", ""), str)
+                           else ""),
         })
     return unit_price, option_snapshots, None
 
@@ -570,7 +576,7 @@ def deplete_stock(locked_dishes, stock_updates, pk_to_slug, comp_stock_agg, comp
     # owner confirmation. Combo components keep placement behaviour.
     _deferred_pks = {
         _pk for _pk, _ in stock_updates
-        if getattr(locked_dishes.get(_pk), "stock_on_confirmation", False)
+        if getattr(locked_dishes.get(_pk), "stock_on_confirmation", False) is True
     }
     _direct_agg = {}
     for _pk, _ordered in stock_updates:
@@ -1055,7 +1061,10 @@ def decrement_deferred_stock(order, override=False):
 
     if getattr(order, "deferred_stock_decremented_at", None) is not None:
         return list(getattr(order, "stock_shortage", None) or [])
-    items = list(order.items.filter(is_voided=False, stock_deferred=True))
+    _items_mgr = getattr(order, "items", None)
+    if _items_mgr is None:
+        return []
+    items = list(_items_mgr.filter(is_voided=False, stock_deferred=True))
     if not items:
         return []
     slugs = sorted({it.dish_slug for it in items if it.dish_slug})
