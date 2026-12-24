@@ -127,7 +127,7 @@ describe("heavy28a hand-rolled traps migrated", () => {
   });
 
   it("WalletCharge gains Escape-to-close; Waiter customize sheet is its own stacked trap", () => {
-    expect(read("components/WalletChargeSheet.vue")).toMatch(/onEscape:\s*\(\)\s*=>\s*emit\('close'\)/);
+    expect(read("components/WalletChargeSheet.vue")).toMatch(/onEscape: requestClose/); // heavy33a: guarded close
     const waiter = read("components/WaiterNewOrder.vue");
     expect(waiter).toMatch(/useFocusTrap\(customizeRef/);
     expect(waiter).not.toContain("@keydown.esc");

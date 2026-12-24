@@ -3,8 +3,9 @@
     class="fixed inset-0 z-[3000] flex items-end justify-center bg-black/60 sm:items-center"
     role="dialog"
     aria-modal="true"
+    :aria-busy="charging || awaiting || resolving"
     :aria-labelledby="'wallet-charge-title'"
-    @click.self="$emit('close')"
+    @click.self="requestClose"
   >
     <div ref="panelEl" class="ui-panel-soft ui-reveal w-full max-w-md space-y-4 rounded-t-3xl p-5 pb-[calc(1.25rem+var(--safe-bottom))] sm:rounded-3xl sm:pb-5">
       <!-- Header -->
@@ -18,7 +19,8 @@
         <button
           class="ui-btn-outline ui-press ui-touch-target flex shrink-0 items-center justify-center rounded-full p-0"
           :aria-label="t('common.close')"
-          @click="$emit('close')"
+          :disabled="charging || awaiting || resolving"
+          @click="requestClose"
         >
           <AppIcon name="close" class="h-4 w-4" aria-hidden="true" />
         </button>
@@ -61,6 +63,9 @@
               type="text"
               class="ui-input w-full text-sm"
               :placeholder="t('walletCharge.manualPlaceholder')"
+              :aria-invalid="errorField === 'manual' ? 'true' : undefined"
+              :aria-describedby="errorField === 'manual' ? 'wallet-charge-error' : undefined"
+              :disabled="resolving"
               @keyup.enter="resolve(manualToken)"
             />
           </label>
@@ -76,6 +81,7 @@
         <!-- Error -->
         <div
           v-if="error"
+          id="wallet-charge-error"
           class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5"
           role="alert"
         >
@@ -147,6 +153,9 @@
               :class="locked ? 'opacity-70' : ''"
               :readonly="locked"
               :aria-readonly="locked ? 'true' : undefined"
+              :aria-invalid="errorField === 'amount' ? 'true' : undefined"
+              :aria-describedby="errorField === 'amount' ? 'wallet-charge-error' : undefined"
+              :disabled="charging"
               :placeholder="t('walletCharge.amountPlaceholder')"
             />
             <span v-if="locked" class="ui-subtle block text-[11px]">{{ t('walletCharge.settleLockedHint') }}</span>
@@ -155,6 +164,7 @@
           <!-- Error -->
           <div
             v-if="error"
+            id="wallet-charge-error"
             class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5"
             role="alert"
           >
@@ -165,7 +175,8 @@
           <!-- Actions -->
           <div class="flex gap-2">
             <button
-              class="ui-btn-outline ui-press ui-touch-target px-4 text-sm"
+              class="ui-btn-outline ui-press ui-touch-target px-4 text-sm disabled:opacity-50"
+              :disabled="charging || awaiting"
               @click="reset"
             >
               {{ t('walletCharge.back') }}
@@ -215,6 +226,7 @@ const customer = ref(null);
 const amount = ref(props.prefillAmount ? String(props.prefillAmount) : '');
 const charging = ref(false);
 const error = ref('');
+const errorField = ref(''); // Heavy33-A: field error names (manual|amount|'')
 const awaiting = ref(null); // { request_id, amount } while waiting for customer approval
 let chargeKey = null;
 let pollTimer = null;
@@ -224,7 +236,10 @@ const POLL_MS = 2500;
 // closes too — it previously had no Escape path at all, unlike the
 // backdrop click. Same close emit, so polling cleanup is unchanged.
 const panelEl = ref(null);
-useFocusTrap(panelEl, () => true, { onEscape: () => emit('close') });
+// Heavy33-A: close is guarded while charging/awaiting/resolving — closing
+// stopped the approval poll and the charged emit never reached the parent.
+const requestClose = () => { if (charging.value || awaiting.value || resolving.value) return; emit('close'); };
+useFocusTrap(panelEl, () => true, { onEscape: requestClose });
 
 const stopPolling = () => {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -249,10 +264,12 @@ const startPolling = (requestId) => {
         stopPolling();
         awaiting.value = null;
         error.value = t('walletCharge.declined');
+        errorField.value = '';
       } else if (data.status === 'expired') {
         stopPolling();
         awaiting.value = null;
         error.value = t('walletCharge.requestExpired');
+        errorField.value = '';
       }
       // pending → keep polling
     } catch {
@@ -270,7 +287,9 @@ const fmtMoney = (v) =>
   formatCurrencyString(currentLocale.value, v, 'MAD', { maximumFractionDigits: 2 });
 
 const beginScan = async () => {
+  if (scanning.value || resolving.value) return;
   error.value = '';
+  errorField.value = '';
   const code = await start((token) => resolve(token));
   if (code === 'unsupported') error.value = t('walletCharge.scanUnsupported');
   else if (code === 'camera_failed') error.value = t('walletCharge.cameraFailed');
@@ -278,8 +297,9 @@ const beginScan = async () => {
 
 const resolve = async (token) => {
   const value = String(token || '').trim();
-  if (!value) return;
+  if (!value || resolving.value) return;
   error.value = '';
+  errorField.value = '';
   resolving.value = true;
   try {
     const { data } = await api.post('/owner/wallet/resolve-token/', { token: value });
@@ -289,24 +309,28 @@ const resolve = async (token) => {
     chargeKey = null;
   } catch (err) {
     error.value = err?.response?.data?.detail || t('walletCharge.resolveFailed');
+    errorField.value = 'manual';
   } finally {
     resolving.value = false;
   }
 };
 
 const reset = () => {
+  if (charging.value || awaiting.value) return;
   stopPolling();
   awaiting.value = null;
   customer.value = null;
   amount.value = props.prefillAmount ? String(props.prefillAmount) : '';
   error.value = '';
+  errorField.value = '';
 };
 
 const charge = async () => {
   if (charging.value) return; // double-tap guard
   error.value = '';
+  errorField.value = '';
   const value = parseFloat(amount.value);
-  if (!Number.isFinite(value) || value <= 0) { error.value = t('walletCharge.invalidAmount'); return; }
+  if (!Number.isFinite(value) || value <= 0) { error.value = t('walletCharge.invalidAmount'); errorField.value = 'amount'; return; }
   charging.value = true;
   // Payload-bound: editing amount/order after a failure mints a fresh
   // key instead of replaying the old charge.
@@ -335,11 +359,14 @@ const charge = async () => {
     const d = err?.response?.data;
     if (d?.code === 'insufficient') {
       error.value = t('walletCharge.insufficient', { balance: fmtMoney(d.balance) });
+      errorField.value = 'amount';
     } else if (d?.code === 'expired') {
       error.value = t('walletCharge.expired');
+      errorField.value = 'manual';
       customer.value = null; // force a re-scan with a fresh code
     } else {
       error.value = d?.detail || t('walletCharge.chargeFailed');
+      errorField.value = '';
     }
   } finally {
     charging.value = false;

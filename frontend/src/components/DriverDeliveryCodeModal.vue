@@ -4,12 +4,13 @@
     <div
       v-if="open"
       class="fixed inset-0 z-[2000] flex items-end justify-center bg-black/60 p-3 backdrop-blur-sm sm:items-center"
-      @click.self="emit('close')"
+      @click.self="requestClose"
     >
       <div
         ref="dialogRef"
         role="dialog"
         aria-modal="true"
+        :aria-busy="submitting"
         :aria-label="t('driver.enterDeliveryCode')"
         class="max-h-[92dvh] w-full max-w-sm space-y-4 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
       >
@@ -25,11 +26,14 @@
           class="ui-input text-center text-lg tracking-[0.3em] font-bold"
           :placeholder="t('driver.enterDeliveryCode')"
           :aria-label="t('driver.enterDeliveryCode')"
+          :aria-invalid="codeError && codeErrorField === 'code' ? 'true' : undefined"
+          :aria-describedby="codeError && codeErrorField === 'code' ? 'driver-code-error' : undefined"
+          :disabled="submitting"
           autocomplete="one-time-code"
           maxlength="6"
           @keydown.enter="onSubmit"
         />
-        <div v-if="codeError" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
+        <div v-if="codeError" id="driver-code-error" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5" role="alert">
           <p class="text-sm text-red-300">{{ codeError }}</p>
         </div>
 
@@ -68,6 +72,8 @@
             class="ui-input text-lg font-bold tabular-nums"
             :placeholder="String(due)"
             :aria-label="t('driver.cashCollectedLabel')"
+            :aria-invalid="codeError && codeErrorField === 'cashCollected' ? 'true' : undefined"
+            :aria-describedby="codeError && codeErrorField === 'cashCollected' ? 'driver-code-error' : undefined"
             :disabled="submitting"
             @input="onCashCollectedInput"
           />
@@ -84,6 +90,8 @@
               class="ui-input"
               :placeholder="t('driver.cashShortReasonPlaceholder')"
               :aria-label="t('driver.cashShortReasonLabel')"
+              :aria-invalid="codeError && codeErrorField === 'cashShortReason' ? 'true' : undefined"
+              :aria-describedby="codeError && codeErrorField === 'cashShortReason' ? 'driver-code-error' : undefined"
               :disabled="submitting"
             />
           </template>
@@ -143,20 +151,23 @@
             accept="image/*"
             capture="environment"
             class="sr-only"
+            :aria-invalid="codeError && codeErrorField === 'proofPhoto' ? 'true' : undefined"
+            :aria-describedby="codeError && codeErrorField === 'proofPhoto' ? 'driver-code-error' : undefined"
             :disabled="submitting"
             @change="onProofPhotoSelected"
           />
         </label>
         <button
           v-else
-          class="ui-touch-target w-full text-[11px] text-slate-400 hover:text-slate-200"
+          class="ui-touch-target w-full text-[11px] text-slate-400 hover:text-slate-200 disabled:opacity-50"
+          :disabled="submitting"
           @click="clearProofPhoto"
         >
           {{ t('driver.proofPhotoRetake') }}
         </button>
 
         <div class="flex items-center justify-end gap-2 pt-1">
-          <button class="ui-btn-outline ui-press px-3 py-2 text-xs" @click="emit('close')">
+          <button class="ui-btn-outline ui-press px-3 py-2 text-xs disabled:opacity-50" :disabled="submitting" @click="requestClose">
             {{ t('common.cancel') }}
           </button>
           <button
@@ -218,6 +229,8 @@ const props = defineProps({
 const codeInput = defineModel('codeInput', { type: String, default: '' });
 /** The error message (codeError), two-way — the parent's submit writes it. */
 const codeError = defineModel('codeError', { type: String, default: '' });
+/** Heavy33-A: which field codeError names (code|cashCollected|cashShortReason|proofPhoto|''). */
+const codeErrorField = defineModel('codeErrorField', { type: String, default: '' });
 /** The selected proof-photo File (proofPhotoFile), two-way — the parent's submit reads it. */
 const proofPhotoFile = defineModel('proofPhotoFile', { type: Object, default: null });
 /** R6-10: the cash actually collected on handover (cashCollectedInput), two-way —
@@ -257,6 +270,11 @@ watch(() => props.open, (open) => {
 
 const emit = defineEmits(['close', 'submit']);
 
+// Heavy33-A: every close path (backdrop/cancel/Escape) is guarded while the
+// delivery submit is in flight — closing hid the error/success and a reopened
+// modal inherited the in-flight state. Success closes via the parent directly.
+const requestClose = () => { if (props.submitting) return; emit('close'); };
+
 // Single guarded submit path for both the confirm button and the code field's
 // Enter key. The button's :disabled already blocks a click while submitting or
 // with no proof, but @keydown.enter bypassed that guard — letting a fast double
@@ -272,6 +290,7 @@ const onSubmit = () => {
   if (props.collectCash && cashState.value !== 'full'
       && cashShortReason.value.trim().length < 3) {
     codeError.value = t('driver.cashShortReasonRequired');
+    codeErrorField.value = 'cashShortReason';
     return;
   }
   emit('submit');
@@ -297,6 +316,7 @@ const onProofPhotoSelected = (event) => {
   // Clear the code input so only one proof path is active at a time.
   codeInput.value = '';
   codeError.value = '';
+  codeErrorField.value = '';
 };
 
 // Clear the photo when the modal closes (the parent's closeCodeModal used to do
@@ -306,5 +326,5 @@ onBeforeUnmount(() => { if (proofPhotoPreview.value) URL.revokeObjectURL(proofPh
 
 // D-8: Tab focus-trap + open/return focus handling (shared helper), keyed on `open`.
 const dialogRef = ref(null);
-useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
+useFocusTrap(dialogRef, () => props.open, { onEscape: requestClose });
 </script>
