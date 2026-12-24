@@ -332,7 +332,6 @@
             class="absolute end-4 top-4 flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white transition-colors hover:bg-black/80"
             :aria-label="t('common.close')"
             @click="lightboxOpen = false"
-            @keydown.esc="lightboxOpen = false"
           >
             <AppIcon name="close" class="h-5 w-5" />
           </button>
@@ -452,7 +451,7 @@ const selectedOptionIds = ref([]);
 const groupSelections   = ref({});
 const lightboxOpen      = ref(false);
 const lightboxDialogRef = ref(null);
-useFocusTrap(lightboxDialogRef, lightboxOpen);
+useFocusTrap(lightboxDialogRef, lightboxOpen, { onEscape: () => { lightboxOpen.value = false; } });
 
 const meta          = computed(() => tenant.resolvedMeta || null);
 const dishes        = computed(() => menu.dishes[props.category] || []);

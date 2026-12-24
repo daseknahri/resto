@@ -14,7 +14,6 @@
           aria-labelledby="push-prime-title"
           aria-describedby="push-prime-body"
           class="ui-reveal w-full max-w-sm rounded-3xl border border-slate-800 bg-slate-900 p-6 text-center shadow-2xl shadow-slate-950/60"
-          @keydown.esc="dismiss"
         >
           <!-- Bell illustration -->
           <div class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--color-secondary)]/30 bg-[var(--color-secondary)]/12">
@@ -77,7 +76,7 @@ const sheetRef = ref(null);
 // Trap Tab within the sheet + return focus to the trigger on close. `tabindex="-1"`
 // on the dialog root lets the manual focus(-into) below actually land; the trap's
 // "focus if not already inside" guard then defers to it.
-useFocusTrap(sheetRef, visible);
+useFocusTrap(sheetRef, visible, { onEscape: () => dismiss() });
 
 const _recentlyDismissed = () => {
   try {

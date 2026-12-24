@@ -11,7 +11,6 @@
         :aria-label="t('ownerOrders.cashierModalTitle')"
         tabindex="-1"
         @click.self="emit('close')"
-        @keydown.esc="emit('close')"
       >
         <div class="absolute inset-0 bg-slate-950/80 backdrop-blur-sm" aria-hidden="true" @click="emit('close')" />
         <div class="relative z-10 max-h-[92dvh] w-full max-w-sm overflow-y-auto rounded-t-3xl border border-slate-700/60 bg-slate-900 px-6 pb-8 pt-6 text-center shadow-2xl sm:rounded-2xl">
@@ -104,8 +103,9 @@
 // settle it via emits. `formatCurrency` is passed down as a function (same
 // convention as DriverPageDeliveryHistory's `fmtMoney`) so currency formatting
 // stays single-sourced in the parent.
-import { computed, ref, watch, nextTick } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from '../composables/useI18n';
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const { t } = useI18n();
 
@@ -174,8 +174,8 @@ watch(() => props.order, (o) => {
   method.value = 'cash';
 }, { immediate: true });
 
-// Focus the dialog when it opens so Esc-to-close fires and assistive tech lands
-// inside the modal (mirrors the focus handling on the app's other dialogs).
+// Heavy30-A: stack-aware trap (was focus-the-backdrop only: Tab walked
+// the background, Escape dead once focus left the backdrop subtree).
 const dialogRef = ref(null);
-watch(() => props.order, (o) => { if (o) nextTick(() => dialogRef.value?.focus()); }, { immediate: true });
+useFocusTrap(dialogRef, () => props.order, { onEscape: () => emit('close') });
 </script>

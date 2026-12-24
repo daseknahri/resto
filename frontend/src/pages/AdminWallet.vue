@@ -420,7 +420,6 @@
             aria-labelledby="admin-wallet-bonus-dialog-title"
             tabindex="-1"
             class="ui-panel w-full max-w-sm p-6 space-y-4"
-            @keydown.esc="bonusTarget = null"
           >
             <h2 id="admin-wallet-bonus-dialog-title" class="text-sm font-semibold text-white">{{ t('adminWallet.bonusTitle') }}</h2>
             <p class="text-xs text-slate-400">
@@ -670,7 +669,7 @@ const fundFloat = async () => {
 // Bonus modal
 const bonusTarget = ref(null);
 const bonusDialogRef = ref(null);
-useFocusTrap(bonusDialogRef, bonusTarget);
+useFocusTrap(bonusDialogRef, bonusTarget, { onEscape: () => { bonusTarget.value = null; } });
 const bonusAmount = ref('');
 const bonusNote = ref('');
 const bonusError = ref('');

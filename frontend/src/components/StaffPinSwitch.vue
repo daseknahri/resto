@@ -20,7 +20,6 @@
       aria-modal="true"
       :aria-label="t('pinSwitch.title')"
       @click.self="close"
-      @keydown.esc="close"
     >
       <div class="max-h-[calc(100dvh-1.5rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-700/60 bg-slate-900 p-4 shadow-xl">
         <div class="flex items-start justify-between gap-3">
@@ -125,7 +124,7 @@ const toast = useToastStore();
 
 const visible = ref(false);
 const dialogRef = ref(null);
-useFocusTrap(dialogRef, visible);
+useFocusTrap(dialogRef, visible, { onEscape: () => close() });
 const loading = ref(false);
 const loadError = ref(false);
 const candidates = ref([]);

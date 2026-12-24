@@ -9,7 +9,6 @@
         role="dialog"
         aria-modal="true"
         :aria-label="t('kitchen.eightySixTitle')"
-        @keydown.esc="emit('close')"
       >
         <!-- Backdrop -->
         <div class="absolute inset-0 bg-slate-950/70 backdrop-blur-sm" @click="emit('close')" />
@@ -125,7 +124,7 @@ const props = defineProps({
 });
 
 const dialogRef = ref(null);
-useFocusTrap(dialogRef, () => props.open);
+useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
 
 const emit = defineEmits(['close', 'toggle']);
 </script>

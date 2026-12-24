@@ -1219,7 +1219,6 @@
       v-if="releaseRideConfirmOpen"
       class="fixed inset-0 z-[2000] flex items-end justify-center bg-black/60 p-3 backdrop-blur-sm sm:items-center"
       @click.self="releaseRideConfirmOpen = false"
-      @keydown.esc="releaseRideConfirmOpen = false"
     >
       <div
         ref="releaseRideDialogRef"
@@ -1532,7 +1531,7 @@ useWakeLock({
 const loadingRides = ref(false);
 const releaseRideConfirmOpen = ref(false);
 const releaseRideDialogRef = ref(null);
-useFocusTrap(releaseRideDialogRef, releaseRideConfirmOpen); // D-8: Tab focus-trap
+useFocusTrap(releaseRideDialogRef, releaseRideConfirmOpen, { onEscape: () => { releaseRideConfirmOpen.value = false; } }); // D-8: Tab focus-trap
 
 // ── Package handover code (inline on ride completion) ─────────────────────────
 const packageCodeInput = ref('');

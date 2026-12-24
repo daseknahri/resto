@@ -54,8 +54,7 @@ describe("WaiterTableQRModal", () => {
 
   it("emits close on Escape keydown", async () => {
     const w = mountModal({ qrDataUrl: "data:image/png;base64,abc123", qrTableLabel: "Table 5" });
-    const backdrop = w.findAll("div").find((d) => d.classes().includes("backdrop-blur-sm"));
-    await backdrop.trigger("keydown.esc");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); // heavy30-A: trap-level Escape
     expect(w.emitted("close")).toBeTruthy();
   });
 });

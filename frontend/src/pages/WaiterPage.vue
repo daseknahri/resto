@@ -780,9 +780,9 @@
         v-if="transferModal"
         class="fixed inset-0 z-[4100] flex items-end justify-center p-4 bg-black/70 sm:items-center"
         @click.self="closeTransfer"
-        @keydown.esc="closeTransfer"
       >
         <div
+          ref="transferDialogRef"
           role="dialog"
           aria-modal="true"
           :aria-label="t('waiterPage.transferTitle')"
@@ -851,9 +851,9 @@
         v-if="mergeModal"
         class="fixed inset-0 z-[4100] flex items-end justify-center p-4 bg-black/70 sm:items-center"
         @click.self="closeMerge"
-        @keydown.esc="closeMerge"
       >
         <div
+          ref="mergeDialogRef"
           role="dialog"
           aria-modal="true"
           :aria-label="t('waiterPage.mergeTitle')"
@@ -908,9 +908,9 @@
         v-if="overflowOrder"
         class="fixed inset-0 z-[4150] flex items-end justify-center bg-black/60 p-3 backdrop-blur-sm"
         @click.self="overflowOrder = null"
-        @keydown.esc="overflowOrder = null"
       >
         <div
+          ref="overflowDialogRef"
           class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-2 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
@@ -957,9 +957,9 @@
         v-if="voidSheet"
         class="fixed inset-0 z-[4200] flex items-end justify-center bg-black/60 p-3 backdrop-blur-sm sm:items-center"
         @click.self="voidSheet = null"
-        @keydown.esc="voidSheet = null"
       >
         <div
+          ref="voidDialogRef"
           class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
@@ -1023,9 +1023,9 @@
         v-if="compSheet"
         class="fixed inset-0 z-[4200] flex items-end justify-center bg-black/60 p-3 backdrop-blur-sm sm:items-center"
         @click.self="compSheet = null"
-        @keydown.esc="compSheet = null"
       >
         <div
+          ref="compDialogRef"
           class="ui-panel max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto p-4"
           role="dialog"
           aria-modal="true"
@@ -2294,6 +2294,20 @@ watch(settleChooser, async (val) => {
 useFocusTrap(settleDialogRef, settleChooser, {
   onEscape: () => { if (!settleBusy.value) settleChooser.value = null; },
 });
+
+// Heavy30-A: transfer/merge/overflow/void/comp sheets were backdrop-
+// Escape only (no Tab trap, no focus return, Escape dead with focus
+// outside). Same stack-aware trap; close semantics unchanged.
+const transferDialogRef = ref(null);
+const mergeDialogRef = ref(null);
+const overflowDialogRef = ref(null);
+const voidDialogRef = ref(null);
+const compDialogRef = ref(null);
+useFocusTrap(transferDialogRef, transferModal, { onEscape: () => closeTransfer() });
+useFocusTrap(mergeDialogRef, mergeModal, { onEscape: () => closeMerge() });
+useFocusTrap(overflowDialogRef, overflowOrder, { onEscape: () => { overflowOrder.value = null; } });
+useFocusTrap(voidDialogRef, voidSheet, { onEscape: () => { voidSheet.value = null; } });
+useFocusTrap(compDialogRef, compSheet, { onEscape: () => { compSheet.value = null; } });
 
 const printBill = () => { window.print(); };
 const billDateTime = (iso) => {

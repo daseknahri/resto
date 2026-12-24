@@ -4,11 +4,11 @@
     <Transition name="ui-fade">
       <div
         v-if="open"
+        ref="dialogRef"
         class="fixed inset-0 z-[2200] flex items-end justify-center"
         role="dialog"
         aria-modal="true"
         :aria-label="t('ownerOrders.filterSheetTitle')"
-        @keydown.esc="emit('close')"
       >
         <!-- Backdrop -->
         <div class="absolute inset-0 bg-slate-950/70 backdrop-blur-sm" @click="emit('close')" />
@@ -134,11 +134,13 @@
 // component only renders the drawer body and asks the parent to apply
 // mutations via emits; it never touches order fetch/poll/status-mutation
 // logic.
+import { ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const { t } = useI18n();
 
-defineProps({
+const props = defineProps({
   /** Whether the sheet is open. */
   open: { type: Boolean, default: false },
   /** Currently selected date-filter value ('all' | 'today' | 'yesterday' | 'week' | 'custom'). */
@@ -170,4 +172,9 @@ const emit = defineEmits([
   'set-fulfillment-type',
   'set-payment-status',
 ]);
+
+// Heavy30-A: aria-modal sheet had backdrop-Escape only — Tab walked the
+// orders list behind it and Escape was dead with focus outside.
+const dialogRef = ref(null);
+useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
 </script>

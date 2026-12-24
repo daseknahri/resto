@@ -5,7 +5,6 @@
       v-if="open"
       class="fixed inset-0 z-[2000] flex items-end justify-center bg-black/60 p-3 backdrop-blur-sm sm:items-center"
       @click.self="emit('close')"
-      @keydown.esc="emit('close')"
     >
       <div
         ref="dialogRef"
@@ -307,5 +306,5 @@ onBeforeUnmount(() => { if (proofPhotoPreview.value) URL.revokeObjectURL(proofPh
 
 // D-8: Tab focus-trap + open/return focus handling (shared helper), keyed on `open`.
 const dialogRef = ref(null);
-useFocusTrap(dialogRef, () => props.open);
+useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
 </script>

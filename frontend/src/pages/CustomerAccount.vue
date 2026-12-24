@@ -1007,6 +1007,7 @@
           <Teleport to="body">
             <div
               v-if="walletReceipt"
+              ref="walletReceiptDialogRef"
               class="fixed inset-0 z-[60] flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
               role="dialog"
               aria-modal="true"
@@ -1323,6 +1324,7 @@
       <Transition name="ui-fade">
         <div
           v-if="receiptOrder"
+          ref="receiptDialogRef"
           class="fixed inset-0 z-[200] flex items-end justify-center bg-slate-950/80 backdrop-blur-sm sm:items-center print:bg-white print:backdrop-blur-none"
           role="dialog"
           aria-modal="true"
@@ -1409,6 +1411,7 @@ import { safeExternalUrl } from '../lib/escape';
 import { boundIdempotencyKey } from '../lib/idempotency';
 import { useCustomerPush } from '../composables/useCustomerPush';
 import { useConfirmModal } from '../composables/useConfirmModal';
+import { useFocusTrap } from '../composables/useFocusTrap';
 import { useReorder } from '../composables/useReorder';
 import { FOOD, SHOPS, PHARMACY, RIDES, COURIER } from '../lib/verticals';
 import { groupWalletTransactionsByDate } from '../lib/walletHistory';
@@ -2747,6 +2750,13 @@ const walletTransactionGroups = computed(() =>
 
 // Receipt / detail sheet — the tapped transaction (or null when closed).
 const walletReceipt = ref(null);
+
+// Heavy30-A: both receipt sheets were aria-modal with no trap/Escape —
+// Tab walked the account page behind them, focus never returned.
+const walletReceiptDialogRef = ref(null);
+const receiptDialogRef = ref(null);
+useFocusTrap(walletReceiptDialogRef, walletReceipt, { onEscape: () => { walletReceipt.value = null; } });
+useFocusTrap(receiptDialogRef, receiptOrder, { onEscape: () => { receiptOrder.value = null; } });
 const openWalletReceipt = (tx) => { walletReceipt.value = tx; };
 
 const formatDateTime = (iso) => {
