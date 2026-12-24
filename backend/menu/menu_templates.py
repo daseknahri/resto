@@ -1721,6 +1721,49 @@ TEMPLATES = {
             },
         ],
     },
+    # Heavy29 C Magic Stic R1: hygiene/cleaning B2B shop shape.
+    # DEMO catalogue only — every row is marked DEMO, priced
+    # on-request (no invented prices presented as the owner's),
+    # pack-ordered, stock decremented at owner confirmation.
+    # Clearable in one click (POST /api/owner/demo-catalogue/clear/)
+    # when the real catalogue arrives.
+    "hygiene_b2b": {
+        "label": "Hygiene & cleaning (B2B demo)",
+        "business_type": "other",
+        "demo": True,
+        "theme": {
+            "primary_color": "#0E7490",
+            "secondary_color": "#22D3EE",
+            "menu_theme": "light",
+            "menu_card_layout": "card",
+        },
+        "super_category": "Catalogue",
+        "categories": [
+            {
+                "name": "DEMO Cleaning products",
+                "dishes": [
+                    {"name": "DEMO All-purpose cleaner 1L", "price": "0", "description": "Demo row - replace with the real product, brand and price.", "price_visibility": "on_request", "is_demo": True, "stock_on_confirmation": True, "pack_min_qty": 12, "pack_step_qty": 12, "attributes": {"unit": "carton x12"}},
+                    {"name": "DEMO Dish soap 750ml", "price": "0", "description": "Demo row - replace with the real product, brand and price.", "price_visibility": "on_request", "is_demo": True, "stock_on_confirmation": True, "pack_min_qty": 12, "pack_step_qty": 12, "attributes": {"unit": "carton x12"}},
+                    {"name": "DEMO Bleach 1L", "price": "0", "description": "Demo row - replace with the real product, brand and price.", "price_visibility": "on_request", "is_demo": True, "stock_on_confirmation": True, "pack_min_qty": 12, "pack_step_qty": 12, "attributes": {"unit": "carton x12"}},
+                ],
+            },
+            {
+                "name": "DEMO Paper & hygiene",
+                "dishes": [
+                    {"name": "DEMO Paper towels (2 rolls)", "price": "0", "description": "Demo row - replace with the real product, brand and price.", "price_visibility": "on_request", "is_demo": True, "stock_on_confirmation": True, "pack_min_qty": 10, "pack_step_qty": 10, "attributes": {"unit": "pack x10"}},
+                    {"name": "DEMO Toilet paper (8 rolls)", "price": "0", "description": "Demo row - replace with the real product, brand and price.", "price_visibility": "on_request", "is_demo": True, "stock_on_confirmation": True, "pack_min_qty": 8, "pack_step_qty": 8, "attributes": {"unit": "pack x8"}},
+                    {"name": "DEMO Trash bags 50L (20 pcs)", "price": "0", "description": "Demo row - replace with the real product, brand and price.", "price_visibility": "on_request", "is_demo": True, "stock_on_confirmation": True, "pack_min_qty": 20, "pack_step_qty": 20, "attributes": {"unit": "carton x20"}},
+                ],
+            },
+            {
+                "name": "DEMO Tools & gloves",
+                "dishes": [
+                    {"name": "DEMO Disposable gloves (100 pcs)", "price": "0", "description": "Demo row - replace with the real product, brand and price.", "price_visibility": "on_request", "is_demo": True, "stock_on_confirmation": True, "pack_min_qty": 10, "pack_step_qty": 10, "attributes": {"unit": "box x10"}},
+                    {"name": "DEMO Microfiber cloths (5 pcs)", "price": "0", "description": "Demo row - replace with the real product, brand and price.", "price_visibility": "on_request", "is_demo": True, "stock_on_confirmation": True, "pack_min_qty": 12, "pack_step_qty": 12, "attributes": {"unit": "pack x12"}},
+                ],
+            },
+        ],
+    },
 }
 
 
@@ -1735,5 +1778,6 @@ def template_summaries():
             "theme": tpl["theme"],
             "categories": [c["name"] for c in tpl["categories"]],
             "dish_count": sum(len(c["dishes"]) for c in tpl["categories"]),
+            "demo": bool(tpl.get("demo")),
         })
     return out

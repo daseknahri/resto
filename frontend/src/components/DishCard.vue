@@ -52,7 +52,8 @@
         >{{ formatPrice(dish.price) }}</span>
         <span v-if="dish.is_combo" class="rounded-full border border-violet-500/40 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300">{{ t('combos.badge') }}</span>
         <span v-if="isWeight" class="rounded-full border border-teal-500/40 bg-teal-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-teal-300">{{ t('menu.perKg') }}</span>
-        <span v-if="isQuote" class="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('menu.quoteRequest') }}</span>
+        <span v-if="dish.is_demo" class="rounded-full border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">{{ t('menu.demoBadge') }}</span>
+        <span v-if="isQuote" class="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('menu.priceOnRequest') }}</span>
         <span v-if="galleryCount > 1" class="rounded-full border border-slate-700/50 px-1.5 py-0.5 text-[10px] text-slate-400">{{ galleryCount }} {{ t('menu.photos') }}</span>
         <span
           v-for="tag in (dish.tags || []).slice(0, 2)"
@@ -227,7 +228,8 @@
         <p v-if="dish.attributes?.brand || dish.attributes?.unit" class="text-[11px] text-slate-500">{{ [dish.attributes?.brand, dish.attributes?.unit].filter(Boolean).join(' · ') }}</p>
         <div v-if="isWeight || isQuote || galleryCount > 1" class="flex flex-wrap gap-1.5">
           <span v-if="isWeight" class="rounded-full border border-teal-500/40 bg-teal-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-teal-300">{{ t('menu.perKg') }}</span>
-          <span v-if="isQuote" class="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('menu.quoteRequest') }}</span>
+          <span v-if="dish.is_demo" class="rounded-full border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">{{ t('menu.demoBadge') }}</span>
+        <span v-if="isQuote" class="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('menu.priceOnRequest') }}</span>
           <span v-if="galleryCount > 1" class="rounded-full border border-slate-700/50 px-1.5 py-0.5 text-[10px] text-slate-400">{{ galleryCount }} {{ t('menu.photos') }}</span>
         </div>
         <p v-if="dish.description" class="line-clamp-2 text-[13px] text-slate-400" :title="dish.description">{{ dish.description }}</p>
@@ -350,7 +352,7 @@ import { useI18n } from '../composables/useI18n'
 import { withImageFallback } from '../lib/images'
 import { useCartStore } from '../stores/cart'
 import { useToastStore } from '../stores/toast'
-import { formatWeightQty, galleryImages, isQuoteMode, isWeightMode, weightLineFields } from '../lib/shopCatalog'
+import { formatWeightQty, galleryImages, isPriceOnRequest, isQuoteMode, isWeightMode, packLineFields, weightLineFields } from '../lib/shopCatalog'
 
 const props = defineProps({
   dish:         { type: Object,  required: true },
@@ -388,7 +390,7 @@ const tagBadgeClass = (tag) =>
 const isSoldOut          = computed(() => props.dish.is_available === false || props.dish.combo_unavailable === true)
 const isScheduleUnavailable = computed(() => props.dish.is_schedule_available === false)
 
-const isQuote = computed(() => isQuoteMode(props.dish))
+const isQuote = computed(() => isQuoteMode(props.dish) || isPriceOnRequest(props.dish))
 const isWeight = computed(() => isWeightMode(props.dish))
 const galleryCount = computed(() => galleryImages(props.dish).length)
 
@@ -445,6 +447,8 @@ const handleAdd = () => {
     qty:              1,
     // Heavy28 C: weight dishes seed/merge as kg, never 1 piece at per-kg price.
     ...(weightLineFields(props.dish) || {}),
+    // Heavy29 C R1: pack dishes seed at pack minimum with pack step.
+    ...(packLineFields(props.dish) || {}),
     note:             '',
     option_ids:       [],
     option_labels:    [],

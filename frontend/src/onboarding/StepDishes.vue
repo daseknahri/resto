@@ -30,6 +30,13 @@
       </div>
     </div>
 
+    <div v-if="dishes.some((d) => d.is_demo)" class="rounded-2xl border border-cyan-500/30 bg-cyan-500/8 p-4" role="status">
+      <p class="text-sm font-semibold text-cyan-200">{{ t("stepDishes.demoCatalogueTitle") }}</p>
+      <p class="mt-0.5 text-xs text-cyan-100/80">{{ t("stepDishes.demoCatalogueHint") }}</p>
+      <button type="button" class="mt-2 rounded-full border border-cyan-500/40 px-3 py-1.5 text-xs font-semibold text-cyan-200" @click="clearDemoCatalogue">
+        {{ t("stepDishes.clearDemoCatalogue") }}
+      </button>
+    </div>
     <div v-if="duplicateCodes.length" class="rounded-2xl border border-amber-500/30 bg-amber-500/8 p-4" role="status">
       <p class="text-sm font-semibold text-amber-200">{{ t("stepDishes.duplicateCodesTitle") }}</p>
       <p class="mt-0.5 text-xs text-amber-100/80">{{ t("stepDishes.duplicateCodesHint") }}</p>
@@ -558,6 +565,26 @@
                     </select>
                     <p v-if="editingDish.selling_mode === 'quote' || editingDish.selling_mode === 'service'" class="text-[11px] text-amber-300">{{ t("stepDishes.sellingModeQuoteHint") }}</p>
                   </div>
+                  <div class="space-y-1">
+                    <p class="text-[11px] text-slate-400">{{ t("stepDishes.priceVisibility") }}</p>
+                    <select v-model="editingDish.price_visibility" class="ui-input border-slate-700" :aria-label="t('stepDishes.priceVisibility')">
+                      <option value="public">{{ t("stepDishes.pricePublic") }}</option>
+                      <option value="on_request">{{ t("stepDishes.priceOnRequest") }}</option>
+                    </select>
+                  </div>
+                  <div class="space-y-1">
+                    <p class="text-[11px] text-slate-400">{{ t("stepDishes.packMinQty") }}</p>
+                    <input v-model.number="editingDish.pack_min_qty" type="number" min="1" step="1" class="ui-input border-slate-700" :aria-label="t('stepDishes.packMinQty')" placeholder="12" />
+                  </div>
+                  <div class="space-y-1">
+                    <p class="text-[11px] text-slate-400">{{ t("stepDishes.packStepQty") }}</p>
+                    <input v-model.number="editingDish.pack_step_qty" type="number" min="1" step="1" class="ui-input border-slate-700" :aria-label="t('stepDishes.packStepQty')" placeholder="6" />
+                  </div>
+                  <label class="flex items-center gap-2 text-xs text-slate-300 select-none">
+                    <input v-model="editingDish.stock_on_confirmation" type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
+                    {{ t("stepDishes.stockOnConfirmation") }}
+                  </label>
+                  <p v-if="editingDish.is_demo" class="text-[11px] text-cyan-300">{{ t("stepDishes.demoRowHint") }}</p>
                   <div v-if="editingDish.selling_mode === 'weight'" class="space-y-1">
                     <p class="text-[11px] text-slate-400">{{ t("stepDishes.unitStep") }}</p>
                     <input v-model.number="editingDish.unit_step" type="number" min="0.001" step="0.001" class="ui-input border-slate-700" :aria-label="t('stepDishes.unitStep')" placeholder="0.250" />
@@ -1622,6 +1649,15 @@ const loadFailed = ref(false); // A3-38: load failed — local list kept, retry 
 const dishSearch = ref("");
 // Heavy28 C: duplicate SKU/barcode report (non-blocking owner surface).
 const duplicateCodes = computed(() => findDuplicateCodes(dishes));
+// Heavy29 C R1: one-click clear of seeded demo rows only.
+const clearDemoCatalogue = async () => {
+  try {
+    await api.post("/owner/demo-catalogue/clear/");
+    for (let i = dishes.length - 1; i >= 0; i -= 1) {
+      if (dishes[i].is_demo) dishes.splice(i, 1);
+    }
+  } catch { /* owner can retry; demo rows stay marked */ }
+};
 const unassignedOnly = ref(false); // A3-39: show orphan dishes with no category
 const toast = useToastStore();
 const { confirm } = useConfirmModal();
@@ -2127,6 +2163,9 @@ const normalizeOption = (option = {}) => ({
   name: option.name || "",
   name_i18n: option.name_i18n && typeof option.name_i18n === "object" ? { ...option.name_i18n } : {},
   price_delta: Number(option.price_delta || 0),
+  price_absolute: option.price_absolute != null && option.price_absolute !== "" ? Number(option.price_absolute) : null,
+  brand: option.brand || "",
+  unit_label: option.unit_label || "",
   is_required: option.is_required === true,
   max_select: Math.max(1, Number(option.max_select) || 1),
   position: Number(option.position || 0),
@@ -2144,6 +2183,9 @@ const normalizeGroupOption = (opt = {}) => ({
   name: opt.name || "",
   name_i18n: opt.name_i18n && typeof opt.name_i18n === "object" ? { ...opt.name_i18n } : {},
   price_delta: Number(opt.price_delta || 0),
+  price_absolute: opt.price_absolute != null && opt.price_absolute !== "" ? Number(opt.price_absolute) : null,
+  brand: opt.brand || "",
+  unit_label: opt.unit_label || "",
   position: Number(opt.position || 0),
   sku: opt.sku || "",
   barcode: opt.barcode || "",
@@ -2212,6 +2254,12 @@ const normalize = (dish = {}) => ({
   unit_step: dish.unit_step != null ? Number(dish.unit_step) : null,
   min_qty: dish.min_qty != null ? Number(dish.min_qty) : null,
   weight_tolerance_pct: dish.weight_tolerance_pct != null ? Number(dish.weight_tolerance_pct) : null,
+  // Heavy29 C R1
+  price_visibility: dish.price_visibility || "public",
+  pack_min_qty: dish.pack_min_qty != null ? Number(dish.pack_min_qty) : null,
+  pack_step_qty: dish.pack_step_qty != null ? Number(dish.pack_step_qty) : null,
+  stock_on_confirmation: dish.stock_on_confirmation === true,
+  is_demo: dish.is_demo === true,
   combo_components: normalizeComboComponents(dish.combo_components),
 });
 

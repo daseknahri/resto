@@ -56,7 +56,7 @@ def _tenant(tenant_id=1):
 class TemplateDataTests(SimpleTestCase):
     """Pure validation of the template definitions (no view, no DB)."""
 
-    VALID_BUSINESS_TYPES = {"restaurant", "cafe", "bakery", "grocery", "retail", "pharmacy"}
+    VALID_BUSINESS_TYPES = {"restaurant", "cafe", "bakery", "grocery", "retail", "pharmacy", "other"}  # heavy29 C hygiene_b2b
     THEME_KEYS = {"primary_color", "secondary_color", "menu_theme", "menu_card_layout"}
 
     def test_expected_templates_exist(self):
@@ -72,7 +72,7 @@ class TemplateDataTests(SimpleTestCase):
                 "patisserie_fine", "viennoiserie", "bakery_traditional",
                 "epicerie_fine", "organic_market", "convenience_store",
                 "fashion_boutique", "electronics_store", "home_decor",
-                "parapharmacie", "herbalist",
+                "parapharmacie", "herbalist", "hygiene_b2b",
             },
         )
 
@@ -148,7 +148,7 @@ class ApplyTemplateViewTests(SimpleTestCase):
                 "patisserie_fine", "viennoiserie", "bakery_traditional",
                 "epicerie_fine", "organic_market", "convenience_store",
                 "fashion_boutique", "electronics_store", "home_decor",
-                "parapharmacie", "herbalist",
+                "parapharmacie", "herbalist", "hygiene_b2b",
             },
         )
 

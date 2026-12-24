@@ -25,6 +25,58 @@ def is_quote_mode(dish) -> bool:
     return selling_mode_of(dish) in ("quote", "service")
 
 
+def is_price_on_request(dish) -> bool:
+    """Heavy29 C R1: B2B price visibility — on-request = quote path."""
+    return str(getattr(dish, "price_visibility", "") or "").strip().lower() == "on_request"
+
+
+def _pack_knob(raw, label):
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError(f"{label} must be a positive whole number.")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be a positive whole number.") from None
+    if value != raw and str(raw).strip() not in (str(value), f"{value}.0"):
+        # Reject fractional legacy knobs (2.5 packs is unsellable).
+        try:
+            if Decimal(str(raw)) != value:
+                raise ValueError(f"{label} must be a positive whole number.")
+        except InvalidOperation:
+            raise ValueError(f"{label} must be a positive whole number.") from None
+    if value <= 0 or value > 9999:
+        raise ValueError(f"{label} must be a positive whole number.")
+    return value
+
+
+def validate_pack_qty(dish, qty) -> int:
+    """Heavy29 C R1: pack minimum/step for piece-mode products.
+
+    No knobs = legacy any-qty. A minimum that is not a step multiple
+    is unreachable, so legacy bad knobs refuse instead of selling an
+    off-step qty the cart could never snap to.
+    """
+    step = _pack_knob(getattr(dish, "pack_step_qty", None), "pack_step_qty") or 1
+    minimum = _pack_knob(getattr(dish, "pack_min_qty", None), "pack_min_qty")
+    if minimum is not None and minimum % step != 0:
+        raise ValueError("pack_min_qty must be a multiple of pack_step_qty.")
+    if isinstance(qty, bool):
+        raise ValueError("Quantity must be a whole number.")
+    try:
+        qty_int = int(qty)
+    except (TypeError, ValueError):
+        raise ValueError("Quantity must be a whole number.") from None
+    if qty_int <= 0:
+        raise ValueError("Quantity must be a positive whole number.")
+    if minimum is not None and qty_int < minimum:
+        raise ValueError(f"Minimum quantity is {minimum}.")
+    if qty_int % step != 0:
+        raise ValueError(f"Quantity must be in steps of {step}.")
+    return qty_int
+
+
 def parse_qty_decimal(raw) -> Decimal:
     if isinstance(raw, bool) or raw is None:
         raise ValueError("qty_decimal must be a number.")
@@ -139,6 +191,11 @@ def price_shop_line(dish, unit_price, *, qty, qty_decimal_raw) -> dict:
     qty stays 1. Quote/service: never priced. Piece: qty_decimal refused.
     """
     mode = selling_mode_of(dish)
+    if is_price_on_request(dish):
+        raise ShopLineError(
+            "This product is priced on request and cannot be ordered "
+            "at a fixed price.",
+            "price_on_request")
     if mode in ("quote", "service"):
         raise ShopLineError(
             "This product is quote-only and cannot be ordered at a fixed price.",
@@ -155,12 +212,18 @@ def price_shop_line(dish, unit_price, *, qty, qty_decimal_raw) -> dict:
         return {"qty": 1, "qty_decimal": qty_decimal,
                 "subtotal": est["estimated"],
                 "estimated_low": est["low"], "estimated_high": est["high"],
-                "unit_label": "kg", "selling_mode": mode}
+                "unit_label": "kg", "selling_mode": mode,
+                "stock_deferred": bool(getattr(dish, "stock_on_confirmation", False))}
     if qty_decimal_raw is not None:
         raise ShopLineError(
             "qty_decimal is only for by-weight products.",
             "qty_decimal_not_weight")
+    try:
+        qty = validate_pack_qty(dish, qty)
+    except ValueError as exc:
+        raise ShopLineError(str(exc), "invalid_pack_qty") from None
     return {"qty": qty, "qty_decimal": None,
             "subtotal": price * qty,
             "estimated_low": None, "estimated_high": None,
-            "unit_label": "", "selling_mode": mode}
+            "unit_label": "", "selling_mode": mode,
+            "stock_deferred": bool(getattr(dish, "stock_on_confirmation", False))}

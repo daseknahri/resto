@@ -131,8 +131,12 @@ export function stepLineQty(line, direction) {
     return { qty: 1, qty_decimal: next };
   }
   const qty = Number(line?.qty) || 1;
-  if (direction < 0 && qty <= 1) return null;
-  return { qty: Math.min(99, Math.max(1, qty + direction)), qty_decimal: null };
+  // Heavy29 C R1: pack lines step by pack_step_qty, floor pack_min_qty.
+  const packStep = Number(line?.pack_step_qty) > 0 ? Number(line.pack_step_qty) : 1;
+  const packMin = Number(line?.pack_min_qty) > 0 ? Number(line.pack_min_qty) : 1;
+  if (direction < 0 && qty <= packMin) return null;
+  return { qty: Math.min(999, Math.max(packMin, qty + direction * packStep)),
+    qty_decimal: null };
 }
 
 /** Move a gallery photo one slot; never wraps, never mutates. */
@@ -152,9 +156,13 @@ export function dishMatchesSearch(dish, query) {
     dish?.name, dish?.description, dish?.slug,
     dish?.attributes?.sku, dish?.attributes?.barcode, dish?.attributes?.brand,
   ];
-  for (const opt of dish?.options || []) values.push(opt?.sku, opt?.barcode, opt?.name);
+  for (const opt of dish?.options || []) {
+    values.push(opt?.sku, opt?.barcode, opt?.name, opt?.brand, opt?.unit_label);
+  }
   for (const grp of dish?.option_groups || []) {
-    for (const opt of grp?.options || []) values.push(opt?.sku, opt?.barcode, opt?.name);
+    for (const opt of grp?.options || []) {
+      values.push(opt?.sku, opt?.barcode, opt?.name, opt?.brand, opt?.unit_label);
+    }
   }
   return values.filter(Boolean).some((v) => String(v).toLowerCase().includes(q));
 }
@@ -223,8 +231,73 @@ export function variantHasData(option) {
     || Number(option.max_select || 1) !== 1
     || String(option.sku || "").trim()
     || String(option.barcode || "").trim()
+    || (option.price_absolute != null && option.price_absolute !== "")
+    || String(option.brand || "").trim()
+    || String(option.unit_label || "").trim()
     || String(option.image_url || "").trim()
     || (option.stock_qty != null && option.stock_qty !== "")
     || option.is_available === false,
   );
+}
+
+/** Heavy29 C R1: price on request = quote path, never cart-priced. */
+export function isPriceOnRequest(dish) {
+  return String(dish?.price_visibility || "").trim().toLowerCase() === "on_request";
+}
+
+/**
+ * Heavy29 C R1: absolute variant price replaces the base; other
+ * options add their delta (mirrors backend price_line_options).
+ */
+export function variantUnitPrice(basePrice, options) {
+  const opts = options || [];
+  const absolute = opts.find(
+    (o) => o?.price_absolute != null && o.price_absolute !== "");
+  let unit = absolute ? Number(absolute.price_absolute) || 0
+    : Number(basePrice) || 0;
+  for (const opt of opts) {
+    if (opt?.price_absolute == null || opt.price_absolute === "") {
+      unit += Number(opt?.price_delta) || 0;
+    }
+  }
+  return Math.round(unit * 100) / 100;
+}
+
+/** Display price of one variant: absolute (full) or delta (extra). */
+export function optionDisplayPrice(option) {
+  if (option?.price_absolute != null && option.price_absolute !== "") {
+    return { amount: Number(option.price_absolute) || 0, absolute: true };
+  }
+  return { amount: Number(option?.price_delta) || 0, absolute: false };
+}
+
+export function packStepOf(dish) {
+  return Number(dish?.pack_step_qty) > 0 ? Number(dish.pack_step_qty) : 1;
+}
+
+export function packMinOf(dish) {
+  return Number(dish?.pack_min_qty) > 0 ? Number(dish.pack_min_qty) : packStepOf(dish);
+}
+
+export function hasPackRules(dish) {
+  return Number(dish?.pack_step_qty) > 1 || Number(dish?.pack_min_qty) > 1;
+}
+
+/** Snap a piece qty to pack min/step (backend refuses off-step). */
+export function snapPackQty(dish, qty) {
+  const step = packStepOf(dish);
+  const minimum = packMinOf(dish);
+  const raw = Number(qty) > 0 ? Number(qty) : minimum;
+  const snapped = Math.round(raw / step) * step;
+  return Math.min(999, Math.max(minimum, snapped));
+}
+
+/** Seed fields for a pack cart line, or null when no pack rules. */
+export function packLineFields(dish) {
+  if (!hasPackRules(dish) || isWeightMode(dish)) return null;
+  return {
+    qty: snapPackQty(dish, packMinOf(dish)),
+    pack_min_qty: packMinOf(dish),
+    pack_step_qty: packStepOf(dish),
+  };
 }

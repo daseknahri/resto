@@ -4257,6 +4257,24 @@ class PlaceOrderView(APIView):
                      "code": "qty_decimal_not_weight", "dish_slug": dish.slug},
                     status=status.HTTP_400_BAD_REQUEST)
             else:
+                # Heavy29 C R1: on-request never cart-priced; pack
+                # min/step enforced server-side (cart snap is UX only).
+                from menu.shop_pricing import (
+                    is_price_on_request as _is_on_req3,
+                    validate_pack_qty as _val_pack3,
+                )
+                if _is_on_req3(dish):
+                    return Response(
+                        {"detail": "This product is priced on request.",
+                         "code": "price_on_request", "dish_slug": dish.slug},
+                        status=status.HTTP_400_BAD_REQUEST)
+                try:
+                    qty = _val_pack3(dish, qty)
+                except ValueError as _pack_err3:
+                    return Response(
+                        {"detail": str(_pack_err3),
+                         "code": "invalid_pack_qty", "dish_slug": dish.slug},
+                        status=status.HTTP_400_BAD_REQUEST)
                 subtotal = unit_price * qty
             _food_subtotal += subtotal
             # Build combo snapshot (per-unit qty, not pre-multiplied)
@@ -4308,6 +4326,8 @@ class PlaceOrderView(APIView):
                 "selling_mode": _selling_mode,
                 "estimated_low": _est_low,
                 "estimated_high": _est_high,
+                "stock_deferred": bool(
+                    getattr(dish, "stock_on_confirmation", False)),
             })
 
         # Collect dishes that track stock so we can decrement inside the transaction.
@@ -7952,6 +7972,7 @@ class StaffAppendOrderItemsView(APIView):
                 "selling_mode": _append_line["selling_mode"],
                 "estimated_low": _append_line["estimated_low"],
                 "estimated_high": _append_line["estimated_high"],
+                "stock_deferred": _append_line.get("stock_deferred", False),
             })
             _pk_to_slug[dish.pk] = dish.slug
             if dish.stock_qty is not None and _append_qty_decimal is None:
@@ -8293,7 +8314,12 @@ class StaffVoidOrderItemView(APIView):
             # For combo items, also restock each component (component.qty × item.qty).
             from django.db.models import F as _F
             _void_slugs_to_restock = []
-            if item.dish_slug:
+            # Heavy29 C R1: a deferred line voided before confirmation
+            # was never decremented — restocking would invent stock.
+            _void_deferred_pending = bool(
+                getattr(item, "stock_deferred", False)
+                and getattr(order, "deferred_stock_decremented_at", None) is None)
+            if item.dish_slug and not _void_deferred_pending:
                 _void_slugs_to_restock.append((item.dish_slug, item.qty))
             # Build component restock list from snapshot (component qty per unit × item.qty)
             _void_component_pks: dict = {}  # pk → qty
@@ -8350,7 +8376,8 @@ class StaffVoidOrderItemView(APIView):
                 _restock_ingredients(_void_ing_qty)
             # Heavy24 A: return this line's variant stock too.
             from menu.order_service import restock_variant_stock as _restock_variants
-            _restock_variants([(item.options, item.qty)])
+            if not _void_deferred_pending:
+                _restock_variants([(item.options, item.qty)])
 
             # Recompute order totals from non-voided items.
             # select_for_update() locks the order row so concurrent void calls on
@@ -13804,8 +13831,15 @@ def _restock_cancelled_order(order) -> None:
         by_component_pk: dict = {}
         # LOG-03: voided items were ALREADY restocked at void time
         # (StaffVoidOrderItemView) — re-processing them here would double-restock.
+        _deferred_pending = (
+            getattr(order, "deferred_stock_decremented_at", None) is None)
         for it in order.items.filter(is_voided=False):
-            if it.dish_slug:
+            # Heavy29 C R1: deferred lines cancelled before
+            # confirmation never decremented — do not restock them
+            # (ingredients below still return: they deplete at
+            # placement regardless).
+            if it.dish_slug and not (
+                    _deferred_pending and getattr(it, "stock_deferred", False)):
                 by_slug[it.dish_slug] = by_slug.get(it.dish_slug, 0) + int(it.qty or 0)
             # Combo component restock from the placement snapshot
             if it.combo_components:
@@ -13818,6 +13852,7 @@ def _restock_cancelled_order(order) -> None:
         _variant_lines = [
             (it.options, it.qty)
             for it in order.items.filter(is_voided=False)
+            if not (_deferred_pending and getattr(it, "stock_deferred", False))
         ]
         if not by_slug and not by_component_pk:
             # Variant-only restock: never enter the dish-lock block below
@@ -14489,6 +14524,26 @@ class OwnerOrderStatusUpdateView(APIView):
                     if new_status == Order.Status.CANCELLED and not _cancel_reason:
                         _cancel_reason = Order.CancelReason.CONFIRMATION_FAILED
 
+                # Heavy29 C R1: confirmation is when deferred stock
+                # decrements. Shortage without stock_override flags
+                # the order and refuses the confirm (never silent
+                # negative); override decrements clamped at 0.
+                if new_status == Order.Status.CONFIRMED:
+                    from menu.order_service import (
+                        decrement_deferred_stock as _dec_deferred,
+                    )
+                    _shortages = _dec_deferred(
+                        order,
+                        override=request.data.get("stock_override") is True)
+                    if _shortages and request.data.get("stock_override") is not True:
+                        return Response(
+                            {"detail": "Stock is short for this order. "
+                                       "Confirm with stock_override to "
+                                       "proceed anyway.",
+                             "code": "stock_shortage",
+                             "stock_shortage": _shortages},
+                            status=status.HTTP_409_CONFLICT)
+
                 order.status = new_status
                 order.status_updated_at = timezone.now()
 
@@ -14922,6 +14977,14 @@ class OwnerOrderBulkStatusView(APIView):
                 # the waiter's at-table confirmation (21 Dec P1).
                 if getattr(order, "confirm_state", "none") == \
                         Order.ConfirmState.PENDING_CONFIRM:
+                    continue
+                # Heavy29 C R1: bulk confirm decrements deferred
+                # stock; a shortage order is skipped (flagged), never
+                # silently confirmed into negative stock.
+                from menu.order_service import (
+                    decrement_deferred_stock as _bulk_dec_deferred,
+                )
+                if _bulk_dec_deferred(order):
                     continue
                 order.status = Order.Status.CONFIRMED
                 order.status_updated_at = now
@@ -20837,6 +20900,14 @@ class ApplyTemplateView(APIView):
                             price=price,
                             position=Dish.objects.filter(category=category).count(),
                             is_published=False,  # sample dish: draft, see category note
+                            # Heavy29 C R1 demo/shop template fields.
+                            attributes=d.get("attributes") or {},
+                            price_visibility=d.get("price_visibility", "public"),
+                            pack_min_qty=d.get("pack_min_qty"),
+                            pack_step_qty=d.get("pack_step_qty"),
+                            stock_on_confirmation=bool(
+                                d.get("stock_on_confirmation")),
+                            is_demo=bool(d.get("is_demo")),
                         )
                         created_dishes += 1
 
@@ -20864,6 +20935,36 @@ class ApplyTemplateView(APIView):
             # owner to review/edit, then publish them deliberately.
             "sample_content_draft": bool(with_content),
         })
+
+
+class ClearDemoCatalogueView(APIView):
+    """POST /api/owner/demo-catalogue/clear/ — delete demo rows only.
+
+    Heavy29 C R1: the seeded demo catalogue (is_demo dishes) is
+    clearable in one click when the real catalogue arrives. Real
+    dishes are never touched; combo-protected demo rows are skipped
+    and reported instead of 500ing.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        if not _can_edit_menu(request):
+            return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        from django.db.models import ProtectedError as _ProtectedError
+        deleted = 0
+        skipped = []
+        for dish in Dish.objects.filter(is_demo=True).order_by("id"):
+            try:
+                dish.delete()
+                deleted += 1
+            except _ProtectedError:
+                skipped.append(dish.slug)
+        if deleted:
+            tenant = getattr(request, "tenant", None)
+            if tenant is not None:
+                _bust_menu_cache(getattr(tenant, "slug", str(getattr(tenant, "id", "0"))))
+        return Response({"deleted": deleted, "skipped": skipped})
 
 
 def _make_unique_slug(name: str, model_class, max_length: int = 200) -> str:

@@ -112,7 +112,7 @@
                 </div>
                 <span v-if="!variantAvailable(opt)" class="shrink-0 text-[11px] font-semibold text-red-300">{{ t('menu.soldOut') }}</span>
                 <span v-else-if="opt.is_required" class="ui-chip-strong shrink-0">{{ t('dishPage.required') }}</span>
-                <span v-if="Number(opt.price_delta) > 0" class="shrink-0 tabular-nums text-xs font-semibold text-[var(--color-secondary)]">+{{ formatPrice(opt.price_delta) }}</span>
+                <span v-if="optionDisplayPrice(opt).amount > 0" class="shrink-0 tabular-nums text-xs font-semibold text-[var(--color-secondary)]">{{ optionDisplayPrice(opt).absolute ? '' : '+' }}{{ formatPrice(optionDisplayPrice(opt).amount) }}</span>
               </label>
             </li>
           </ul>
@@ -179,8 +179,10 @@ import { useFocusTrap } from '../composables/useFocusTrap';
 import { useCartStore } from '../stores/cart';
 import { useToastStore } from '../stores/toast';
 import {
-  firstAvailableOption, formatWeightQty, isQuoteMode, isWeightMode, nextWeightQty,
-  snapWeightQty, variantAvailable, weightMinOf, weightStepOf,
+  firstAvailableOption, formatWeightQty, isPriceOnRequest, isQuoteMode,
+  isWeightMode, nextWeightQty, optionDisplayPrice, packLineFields,
+  packMinOf, packStepOf, snapPackQty, snapWeightQty, variantAvailable,
+  variantUnitPrice, weightMinOf, weightStepOf,
 } from '../lib/shopCatalog';
 
 const props = defineProps({
@@ -324,11 +326,14 @@ const selectedOptionObjects = computed(() => {
 
 const selectedOptionNote = computed(() => {
   if (!selectedOptionObjects.value.length) return '';
-  const bits = selectedOptionObjects.value.map((opt) => `${opt.name} (+${formatPrice(opt.price_delta)})`);
+  const bits = selectedOptionObjects.value.map((opt) => {
+    const p = optionDisplayPrice(opt);
+    return `${opt.name} (${p.absolute ? '' : '+'}${formatPrice(p.amount)})`;
+  });
   return `${t('dishPage.options')}: ${bits.join(', ')}`;
 });
 
-const unitOptionTotal = computed(() => selectedOptionObjects.value.reduce((s, o) => s + Number(o.price_delta || 0), 0));
+// Heavy29 C R1: absolute variant price replaces base (see variantUnitPrice).
 // Use effective_price (happy-hour discounted base) when active — mirrors DishPage so the quick-add
 // sheet charges the SAME discounted price the card shows. Option deltas are never discounted.
 const dishBasePrice = computed(() => {
@@ -336,7 +341,8 @@ const dishBasePrice = computed(() => {
   if (d?.happy_hour && Number(d.effective_price) < Number(d.price)) return Number(d.effective_price);
   return Number(d?.price) || 0;
 });
-const unitPriceWithOptions = computed(() => dishBasePrice.value + unitOptionTotal.value);
+const unitPriceWithOptions = computed(() =>
+  variantUnitPrice(dishBasePrice.value, selectedOptionObjects.value));
 // Heavy26 C fractional picker: weight dishes step in kg from min_qty.
 const isWeightDish = computed(() => isWeightMode(props.dish));
 const weightQty = ref(snapWeightQty(props.dish,
@@ -345,7 +351,8 @@ const qtyLabel = computed(() => (isWeightDish.value
   ? `${formatWeightQty(weightQty.value)} kg` : String(qty.value)));
 const stepQty = (direction) => {
   if (isWeightDish.value) weightQty.value = nextWeightQty(props.dish, weightQty.value, direction);
-  else qty.value = direction < 0 ? Math.max(1, qty.value - 1) : Math.min(99, qty.value + 1);
+  else qty.value = snapPackQty(props.dish,
+    qty.value + direction * packStepOf(props.dish)) || packMinOf(props.dish);
 };
 const totalWithOptions = computed(() => unitPriceWithOptions.value
   * (isWeightDish.value ? weightQty.value : (qty.value || 1)));
@@ -360,7 +367,7 @@ const hasRequiredMissing = computed(() => hasUngroupedRequiredMissing.value || h
 const hasDeadRequiredGroup = computed(() =>
   (props.dish.option_groups || []).some((g) =>
     g.min_select > 0 && !(g.options || []).some((o) => variantAvailable(o))));
-const isQuoteDish = computed(() => isQuoteMode(props.dish));
+const isQuoteDish = computed(() => isQuoteMode(props.dish) || isPriceOnRequest(props.dish));
 
 const add = () => {
   // Heavy28 C: quote/service is request-only — never cart-priced here.
@@ -380,7 +387,11 @@ const add = () => {
     name: props.dish.name,
     price: Number(unitPriceWithOptions.value),
     currency: props.dish.currency || props.currency,
-    qty: isWeightDish.value ? 1 : (qty.value > 0 ? qty.value : 1),
+    qty: isWeightDish.value ? 1 : snapPackQty(props.dish, qty.value),
+    ...(packLineFields(props.dish) ? {
+      pack_min_qty: packMinOf(props.dish),
+      pack_step_qty: packStepOf(props.dish),
+    } : {}),
     ...(isWeightDish.value ? {
       selling_mode: 'weight',
       qty_decimal: weightQty.value,

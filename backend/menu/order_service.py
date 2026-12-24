@@ -305,13 +305,14 @@ def resolve_available_dishes(slugs, *, now_local=None):
     # Heavy24 A: quote/service products are request-only (devis / service
     # intake via WhatsApp) -- they must never enter fixed-price checkout,
     # where a 0/placeholder price would silently become the charged total.
-    from menu.shop_pricing import is_quote_mode
+    from menu.shop_pricing import is_price_on_request, is_quote_mode
     return {
         slug: d
         for slug, d in resolved.items()
         if not _combo_component_unavailable(d)
         and not _dish_schedule_closed(d, now_local)
         and not is_quote_mode(d)
+        and not is_price_on_request(d)
     }
 
 
@@ -451,14 +452,33 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
                 "option_id": opt.id,
             }
 
-    unit_price = base_unit_price
+    # Heavy29 C R1: an absolute variant price REPLACES the base (the
+    # displayed price is the paid price, no delta maths); other
+    # options still add their delta. Two absolutes are ambiguous.
+    _absolutes = [o for o in bound_options
+                  if getattr(o, "price_absolute", None) is not None]
+    if len(_absolutes) > 1:
+        return None, None, {
+            "detail": f"'{dish.name}' has more than one absolute-priced "
+                      "variant selected.",
+            "code": "multiple_absolute_variant_prices",
+            "dish_slug": dish.slug,
+        }
+    unit_price = (Decimal(str(_absolutes[0].price_absolute))
+                  if _absolutes else base_unit_price)
     option_snapshots = []
     for opt in bound_options:
-        unit_price += Decimal(str(opt.price_delta))
+        if getattr(opt, "price_absolute", None) is None:
+            unit_price += Decimal(str(opt.price_delta))
         option_snapshots.append({
             "id": opt.id, "name": opt.name, "price_delta": str(opt.price_delta),
+            "price_absolute": (str(opt.price_absolute)
+                               if getattr(opt, "price_absolute", None) is not None
+                               else None),
             "sku": getattr(opt, "sku", "") or "",
             "barcode": getattr(opt, "barcode", "") or "",
+            "brand": getattr(opt, "brand", "") or "",
+            "unit_label": getattr(opt, "unit_label", "") or "",
         })
     return unit_price, option_snapshots, None
 
@@ -531,8 +551,17 @@ def deplete_stock(locked_dishes, stock_updates, pk_to_slug, comp_stock_agg, comp
     # stock 5 both passed (oversell) and stock ended at 2. The need
     # per dish is direct lines + component need combined, validated
     # once and decremented once.
+    # Heavy29 C R1: stock_on_confirmation dishes are NOT decremented
+    # (nor refused) at placement — decrement_deferred_stock runs at
+    # owner confirmation. Combo components keep placement behaviour.
+    _deferred_pks = {
+        _pk for _pk, _ in stock_updates
+        if getattr(locked_dishes.get(_pk), "stock_on_confirmation", False)
+    }
     _direct_agg = {}
     for _pk, _ordered in stock_updates:
+        if _pk in _deferred_pks:
+            continue
         _direct_agg[_pk] = _direct_agg.get(_pk, 0) + _ordered
     _combined = dict(_direct_agg)
     for _cpk, _cqty in comp_stock_agg.items():
@@ -583,6 +612,14 @@ def deplete_stock(locked_dishes, stock_updates, pk_to_slug, comp_stock_agg, comp
             for o in DishOption.objects.select_for_update()
             .filter(pk__in=sorted(_v_agg)).order_by("pk")
         }
+        # Deferred variants (parent stock_on_confirmation) wait for
+        # owner confirmation like their dish.
+        _deferred_variant_pks = set(
+            DishOption.objects.filter(
+                pk__in=sorted(_v_agg), dish__stock_on_confirmation=True,
+            ).values_list("pk", flat=True))
+        _v_agg = {k: v for k, v in _v_agg.items()
+                  if k not in _deferred_variant_pks}
         for _vpk, _vqty in sorted(_v_agg.items()):
             _vo = _locked_variants.get(_vpk)
             if _vo is not None and _vo.stock_qty is not None and _vo.stock_qty < _vqty:
@@ -905,3 +942,120 @@ def checkout_replay_mismatch(existing, fingerprint, *, customer_id=None,
         if _idem_norm_text(existing_fulfillment) !=                 _idem_norm_text(fulfillment_type):
             return True
     return False
+
+
+def plan_deferred_decrement(items, dish_stock, variant_stock):
+    """Heavy29 C R1 pure plan for confirmation-time stock decrement.
+
+    ``items``: order lines (stock_deferred snapshot decides).
+    ``dish_stock``: {slug: stock_qty|None}, ``variant_stock``:
+    {option_id: stock_qty|None}. Returns clamped updates (never
+    negative) + shortage flags for lines exceeding finite stock.
+    """
+    dish_need = {}
+    variant_need = {}
+    names = {}
+    for it in items or []:
+        if not getattr(it, "stock_deferred", False):
+            continue
+        if getattr(it, "is_voided", False):
+            continue
+        if getattr(it, "qty_decimal", None) is not None:
+            continue  # weighed-kg stock stays deferred (owner decision)
+        qty = int(getattr(it, "qty", 0) or 0)
+        if qty <= 0:
+            continue
+        slug = getattr(it, "dish_slug", "") or ""
+        if slug:
+            dish_need[slug] = dish_need.get(slug, 0) + qty
+            names[slug] = getattr(it, "dish_name", "") or slug
+        for snap in getattr(it, "options", None) or []:
+            oid = snap.get("id") if isinstance(snap, dict) else None
+            if isinstance(oid, int) and oid > 0:
+                variant_need[oid] = variant_need.get(oid, 0) + qty
+    shortages = []
+    dish_updates = {}
+    for slug, need in sorted(dish_need.items()):
+        available = dish_stock.get(slug)
+        if available is None:
+            continue
+        if need > available:
+            shortages.append({"slug": slug, "name": names.get(slug, slug),
+                              "needed": need, "available": available})
+        dish_updates[slug] = max(0, available - need)
+    variant_updates = {}
+    for oid, need in sorted(variant_need.items()):
+        available = variant_stock.get(oid)
+        if available is None:
+            continue
+        if need > available:
+            shortages.append({"option_id": oid, "needed": need,
+                              "available": available})
+        variant_updates[oid] = max(0, available - need)
+    return {"dish_updates": dish_updates,
+            "variant_updates": variant_updates, "shortages": shortages}
+
+
+def decrement_deferred_stock(order, override=False):
+    """Decrement stock_on_confirmation lines once, at confirmation.
+
+    Returns the shortage list. With shortages and no override,
+    NOTHING is decremented and the flag is stored on the order for
+    the owner UI; the caller refuses/skips the confirmation. With
+    override (or no shortage) stock is clamped at 0 (never silent
+    negative — the shortage stays recorded) and the idempotency
+    timestamp is stamped, so a re-confirm never double-decrements.
+    Caller holds the order row lock inside its transaction.
+    """
+    from django.utils import timezone as _tz
+    from menu.models import Dish, DishOption, Order
+
+    if getattr(order, "deferred_stock_decremented_at", None) is not None:
+        return list(getattr(order, "stock_shortage", None) or [])
+    items = list(order.items.filter(is_voided=False, stock_deferred=True))
+    if not items:
+        return []
+    slugs = sorted({it.dish_slug for it in items if it.dish_slug})
+    locked = {
+        d.slug: d
+        for d in Dish.objects.select_for_update().filter(slug__in=slugs)
+    }
+    option_ids = sorted({
+        snap["id"] for it in items for snap in (it.options or [])
+        if isinstance(snap, dict) and isinstance(snap.get("id"), int)
+    })
+    locked_variants = {
+        o.pk: o
+        for o in DishOption.objects.select_for_update()
+        .filter(pk__in=option_ids).order_by("pk")
+    }
+    plan = plan_deferred_decrement(
+        items,
+        dish_stock={s: (locked[s].stock_qty if s in locked else None)
+                    for s in slugs},
+        variant_stock={oid: (locked_variants[oid].stock_qty
+                             if oid in locked_variants else None)
+                       for oid in option_ids},
+    )
+    shortages = plan["shortages"]
+    if shortages and not override:
+        Order.objects.filter(pk=order.pk).update(stock_shortage=shortages)
+        order.stock_shortage = shortages
+        return shortages
+    for slug, new_qty in plan["dish_updates"].items():
+        dish = locked.get(slug)
+        if dish is None:
+            continue
+        fields = {"stock_qty": new_qty}
+        if new_qty == 0:
+            fields["is_available"] = False
+            fields["stock_auto_zeroed"] = True
+        Dish.objects.filter(pk=dish.pk).update(**fields)
+    for oid, new_qty in plan["variant_updates"].items():
+        DishOption.objects.filter(pk=oid).update(stock_qty=new_qty)
+    now = _tz.now()
+    Order.objects.filter(pk=order.pk).update(
+        deferred_stock_decremented_at=now, stock_shortage=shortages)
+    order.deferred_stock_decremented_at = now
+    order.stock_shortage = shortages
+    return shortages
