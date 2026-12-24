@@ -352,6 +352,11 @@ class PublicSignupView(APIView):
         requested_slug = slugify(raw_slug)[:50].strip("-")
         business_type = (_txt("business_type") or "restaurant").strip().lower()
         if business_type not in {c for c, _ in Profile.BusinessType.choices}:
+            # Next37 A fresh: an unknown type ("pharmacyy") silently
+            # provisioned a restaurant capability set. A missing type
+            # still defaults; a supplied unknown type is a field error.
+            errors.setdefault(
+                "business_type", "Choose a valid business type.")
             business_type = "restaurant"
 
         if len(restaurant_name) < 2:
