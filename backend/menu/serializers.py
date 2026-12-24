@@ -670,6 +670,14 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             "barcode": 64,
             "brand": 80,
             "unit": 40,
+            # Heavy36 C: pharmacy/parapharmacy owner fields (expiry,
+            # lot, age, medicine flags). Stored shapes match store-B
+            # pharmacy_guard reads: ISO date, digits, "true" flags.
+            "regulated_medicine": 8,
+            "prescription_only": 8,
+            "expiry_date": 10,
+            "lot_number": 64,
+            "min_age": 3,
         }
         cleaned = {}
         for key, raw in value.items():
@@ -695,6 +703,32 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
                     f"attributes['{key}'] must be {max_len} characters or fewer."
                 )
             cleaned[key] = text
+        # Heavy36 C: normalise/validate the guardrail attributes so a
+        # stored value can never be ambiguous at order time.
+        for flag in ("regulated_medicine", "prescription_only"):
+            if flag in cleaned:
+                if cleaned[flag].lower() in ("true", "1", "yes", "oui"):
+                    cleaned[flag] = "true"
+                elif cleaned[flag].lower() in ("false", "0", "no", "non"):
+                    del cleaned[flag]
+                else:
+                    raise serializers.ValidationError(
+                        f"attributes['{flag}'] must be true or false.")
+        if "expiry_date" in cleaned:
+            from datetime import date as _date
+            try:
+                _date.fromisoformat(cleaned["expiry_date"])
+            except ValueError:
+                raise serializers.ValidationError(
+                    "attributes['expiry_date'] must be an ISO date "
+                    "(YYYY-MM-DD).")
+        if "min_age" in cleaned:
+            age = cleaned["min_age"]
+            if not age.isdigit() or not 0 <= int(age) <= 99:
+                raise serializers.ValidationError(
+                    "attributes['min_age'] must be a whole number "
+                    "between 0 and 99.")
+            cleaned["min_age"] = str(int(age))
         return cleaned
 
     def validate_gallery_urls(self, value):

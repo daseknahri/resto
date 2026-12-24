@@ -386,6 +386,7 @@ const add = () => {
     key: `${props.dish.slug}::${optionSig}::${noteSig}`,
     slug: props.dish.slug,
     name: props.dish.name,
+    image_url: selectedOptionObjects.value.find((o) => o.image_url)?.image_url || props.dish.image_url || '',
     price: Number(unitPriceWithOptions.value),
     currency: props.dish.currency || props.currency,
     qty: isWeightDish.value ? 1 : snapPackQty(props.dish, qty.value),

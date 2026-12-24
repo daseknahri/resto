@@ -353,6 +353,7 @@ const addDishQuick = (dish) => {
     key:              `${dish.slug}::${optionSig}`,
     slug:             dish.slug,
     name:             dish.name,
+    image_url:        requiredOptions.find((opt) => opt.image_url)?.image_url || dish.image_url || '',
     price:            Number(unitPrice),
     currency:         dish.currency,
     qty:              1,

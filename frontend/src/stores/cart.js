@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { TABLE_CONTEXT_TTL_MS, CART_TTL_MS, isStaleTimestamp } from "../lib/dailyReadiness";
+import { safeImageUrl } from "../lib/shopCatalog";
 
 const clampQty = (value) => {
   const parsed = Number(value);
@@ -85,6 +86,9 @@ const normalizeCartItem = (item) => ({
   key: normalizedLineKey(item),
   slug: String(item?.slug || "").trim(),
   name: String(item?.name || "").trim() || "Item",
+  // Heavy36 C: cart thumbnail (variant photo when the add site had
+  // one, else the product cover). Unsafe URLs never persist.
+  image_url: safeImageUrl(item?.image_url),
   price: isQuoteItem(item) ? 0 : Number(item?.price || 0),
   price_visibility: String(item?.price_visibility || "").trim().toLowerCase() === "on_request"
     ? "on_request" : "public",
@@ -508,6 +512,7 @@ export const useCartStore = defineStore("cart", {
             existing.qty + normalized.qty);
         }
         if (normalized.note) existing.note = normalized.note;
+        if (normalized.image_url) existing.image_url = normalized.image_url;
         if (normalized.option_ids.length) existing.option_ids = normalized.option_ids;
         if (normalized.option_labels.length) existing.option_labels = normalized.option_labels;
         existing.price = normalized.price;
@@ -602,6 +607,7 @@ export const useCartStore = defineStore("cart", {
           target.qty = clampLineQty(normalized, target.qty + normalized.qty);
         }
         target.note = normalized.note;
+        if (normalized.image_url) target.image_url = normalized.image_url;
         target.option_ids = normalized.option_ids;
         target.option_labels = normalized.option_labels;
         target.price = normalized.price;
