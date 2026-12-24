@@ -758,7 +758,12 @@ def _idem_norm_coord(value) -> str:
         return f"bad:{value!r}"
     if not coord.is_finite():
         return f"bad:{value!r}"
-    return str(coord.quantize(Decimal("0.000001")))
+    try:
+        return str(coord.quantize(Decimal("0.000001")))
+    except Exception:
+        # Next40 B fresh: a huge-exponent coord ("1e999") is finite
+        # but quantize raised InvalidOperation, crashing checkout.
+        return f"bad:{value!r}"
 
 
 def _idem_norm_token(value) -> str:
@@ -791,6 +796,18 @@ def _idem_norm_schedule(value) -> str:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=_dt_timezone.utc)
     return parsed.astimezone(_dt_timezone.utc).isoformat()
+
+
+def _idem_norm_bool(value):
+    # Next40 B carried: guest_cod/promo_opt_out fingerprinted
+    # "true"/"1"/1 as True while checkout is `is True` only, so a
+    # same-key replay with a garbage bool returned the first order.
+    # Only a real True is on; garbage is distinct from on and off.
+    if value is True:
+        return True
+    if value is None or value is False:
+        return False
+    return f"bad:{value!r}"
 
 
 def checkout_idempotency_fingerprint(data, *, customer_id=None,
@@ -838,8 +855,13 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             })
         else:
             option_ids = f"bad:{_raw_options!r}"
+        # Next40 B fresh: a falsy garbage slug (0/False/[]/{}) fell
+        # through to dish_slug and collapsed onto the clean entry.
+        _slug_raw = entry.get("slug")
+        if _slug_raw is None or _slug_raw == "":
+            _slug_raw = entry.get("dish_slug")
         items.append([
-            _idem_norm_text(entry.get("slug") or entry.get("dish_slug")),
+            _idem_norm_text(_slug_raw),
             _idem_norm_int(entry.get("qty"), 1),
             option_ids,
             _idem_norm_text(entry.get("note")),
@@ -865,7 +887,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "delivery_address": _idem_norm_text(data.get("delivery_address")),
         "scheduled_for": _idem_norm_schedule(data.get("scheduled_for")),
         "payment_method": _idem_norm_text(data.get("payment_method")),
-        "guest_cod": data.get("guest_cod") in (True, "true", "1", 1),
+        "guest_cod": _idem_norm_bool(data.get("guest_cod")),
         # Next15 B: only a real True is wallet-on; "false"/1/list
         # fingerprint as off (and are refused at checkout).
         "use_wallet": data.get("use_wallet") is True,
@@ -889,7 +911,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
         "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),
         "locale": _idem_norm_text(data.get("locale")),
-        "promo_opt_out": data.get("promo_opt_out") in (True, "true", "1", 1),
+        "promo_opt_out": _idem_norm_bool(data.get("promo_opt_out")),
         "fired_course": (
             _idem_norm_int(data.get("fired_course"), 0)
             if data.get("fired_course") is not None else None),
