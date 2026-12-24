@@ -154,6 +154,14 @@ REST_FRAMEWORK = {
         "mfa_disable": "10/hour",
     },
     "EXCEPTION_HANDLER": "config.exceptions.exception_handler",
+    # Heavy31-D: no door takes a top-level list/string/number JSON
+    # body; ObjectJSONParser refuses one with a clean 400 instead of
+    # crashing request.data.get (500) inside the handler.
+    "DEFAULT_PARSER_CLASSES": [
+        "config.parsers.ObjectJSONParser",
+        "rest_framework.parsers.FormParser",
+        "rest_framework.parsers.MultiPartParser",
+    ],
     # RISK SCHEMA-1: drf-spectacular replaces the legacy (deprecated) DRF
     # `generateschema`/CoreAPI schema generation.
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",

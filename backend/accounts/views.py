@@ -18,7 +18,9 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import status
 from rest_framework.negotiation import BaseContentNegotiation
-from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.parsers import FormParser, MultiPartParser
+
+from config.parsers import ObjectJSONParser
 from rest_framework.permissions import SAFE_METHODS, AllowAny, IsAuthenticated
 from rest_framework.renderers import StaticHTMLRenderer
 
@@ -141,6 +143,26 @@ def _strict_text_value(data, key, limit):
             {"detail": f"{key} must be a string.", "code": f"bad_{key}"},
             status=status.HTTP_400_BAD_REQUEST)
     return raw.strip()[:limit], None
+
+
+def _bad_text_field(request, *fields):
+    """Heavy31-D: optional text lanes (note/reference/idempotency_key
+    and friends) must be text when supplied. str()-coercing a list
+    stored "['x']" as the audited ledger note / dedup key, and the
+    lanes that did refuse only did so after a recipient/customer/
+    tenant lookup -- garbage text probed existence first. Returns a
+    bad_<field> 400 Response, or None when every field is text/absent.
+    Call before any lookup or mutation (auth/licence gates that
+    already ran first still run first)."""
+    data = request.data if isinstance(request.data, dict) else {}
+    for field in fields:
+        raw = data.get(field)
+        if raw is not None and not isinstance(raw, str):
+            return Response(
+                {"detail": f"{field} must be text.",
+                 "code": f"bad_{field}"},
+                status=status.HTTP_400_BAD_REQUEST)
+    return None
 
 
 def _strict_code_text(data, *keys):
@@ -3654,6 +3676,11 @@ class CustomerWalletTransferView(APIView):
             return Response({"detail": "Not authenticated."}, status=status.HTTP_401_UNAUTHORIZED)
         customer_id = _customer.id
 
+        _bad = _bad_text_field(
+            request, "recipient_phone", "note", "idempotency_key")
+        if _bad is not None:
+            return _bad
+
         from accounts.wallet_service import (
             transfer_between_customers,
             InsufficientFunds,
@@ -3682,12 +3709,6 @@ class CustomerWalletTransferView(APIView):
         except Customer.MultipleObjectsReturned:
             return Response({"detail": "Ambiguous recipient."}, status=status.HTTP_400_BAD_REQUEST)
 
-        for _field in ("note", "idempotency_key"):
-            _raw_text = request.data.get(_field)
-            if _raw_text is not None and not isinstance(_raw_text, str):
-                return Response(
-                    {"detail": f"{_field} must be text."},
-                    status=status.HTTP_400_BAD_REQUEST)
         note = str(request.data.get("note") or "").strip()[:200]
         raw_idem = str(request.data.get("idempotency_key") or "").strip() or None
         # Heavy30 B: canonicalise the amount BEFORE the no-key
@@ -3772,6 +3793,9 @@ class AdminWalletBonusView(APIView):
             MAX_SINGLE_MONEY_CREDIT, wallet_real_money_enabled)
         from .models import WalletTransaction
 
+        _bad = _bad_text_field(request, "note", "idempotency_key")
+        if _bad is not None:
+            return _bad
         # Licence gate (21 Dec 2026): bonus minting is money-IN; this
         # bulk path bypasses credit_wallet, so refuse here while OFF.
         if not wallet_real_money_enabled():
@@ -3798,12 +3822,6 @@ class AdminWalletBonusView(APIView):
         # customer 1, all_customers="false" credited EVERY verified
         # customer, a list note landed in the ledger as "['x']".
         # Strict types before any query (digit-string ids still parse).
-        for _field in ("note", "idempotency_key"):
-            _val = request.data.get(_field)
-            if _val is not None and not isinstance(_val, str):
-                return Response(
-                    {"detail": f"{_field} must be text."},
-                    status=status.HTTP_400_BAD_REQUEST)
         if ("all_customers" in request.data
                 and not isinstance(request.data.get("all_customers"), bool)):
             return Response(
@@ -4064,6 +4082,11 @@ class AdminFundTenantView(APIView):
         from accounts.wallet_service import credit_tenant_float, WalletError
         from tenancy.models import Tenant
 
+        _bad = _bad_text_field(
+            request, "note", "reference", "idempotency_key")
+        if _bad is not None:
+            return _bad
+
         # Next15 A fresh: int() truncated tenant_id (1.9/True
         # funded tenant 1) and str() coerced list note/reference
         # into the ledger. Strict id + text before any credit.
@@ -4072,13 +4095,6 @@ class AdminFundTenantView(APIView):
         tenant_id = _strict_positive_id(request.data.get("tenant_id"))
         if tenant_id is None:
             return Response({"detail": "Invalid tenant_id."}, status=status.HTTP_400_BAD_REQUEST)
-        for _field in ("note", "reference", "idempotency_key"):
-            _raw_text = request.data.get(_field)
-            if _raw_text is not None and not isinstance(_raw_text, str):
-                return Response(
-                    {"detail": f"{_field} must be text."},
-                    status=status.HTTP_400_BAD_REQUEST)
-
         note = str(request.data.get("note") or "Platform funding").strip()[:200]
         # Heavy30 B: truncating the reference before fingerprinting
         # aliased references differing only past the cut.
@@ -4237,6 +4253,11 @@ class AdminCashTopupView(APIView):
         )
 
         user = getattr(request, "user", None)
+        _bad = _bad_text_field(
+            request, "currency", "receipt_reference", "received_at",
+            "note", "idempotency_key")
+        if _bad is not None:
+            return _bad
         customer_id, err = _resolve_settlement_customer(
             request.data.get("tenant_id"), request.data.get("customer_id")
         )
@@ -4259,13 +4280,6 @@ class AdminCashTopupView(APIView):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount must be between 0 and 100000."}, status=status.HTTP_400_BAD_REQUEST)
-        for _field in ("currency", "receipt_reference", "received_at",
-                       "note", "idempotency_key"):
-            _raw_text = request.data.get(_field)
-            if _raw_text is not None and not isinstance(_raw_text, str):
-                return Response(
-                    {"detail": f"{_field} must be text."},
-                    status=status.HTTP_400_BAD_REQUEST)
         currency = str(request.data.get("currency") or "MAD").strip().upper()
         if currency != "MAD":
             return Response({"detail": "Only MAD is supported for settlement."}, status=status.HTTP_400_BAD_REQUEST)
@@ -4404,6 +4418,10 @@ class AdminSettleCommissionView(APIView):
         )
 
         user = getattr(request, "user", None)
+        _bad = _bad_text_field(
+            request, "reference", "note", "idempotency_key")
+        if _bad is not None:
+            return _bad
         customer_id, err = _resolve_settlement_customer(
             request.data.get("tenant_id"), request.data.get("customer_id")
         )
@@ -4427,12 +4445,6 @@ class AdminSettleCommissionView(APIView):
                 return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
             if amount <= _Dec("0"):
                 return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
-        for _field in ("reference", "note", "idempotency_key"):
-            _raw_text = request.data.get(_field)
-            if _raw_text is not None and not isinstance(_raw_text, str):
-                return Response(
-                    {"detail": f"{_field} must be text."},
-                    status=status.HTTP_400_BAD_REQUEST)
         reference = str(request.data.get("reference") or "").strip()
         if len(reference) > 100:
             return Response(
@@ -4529,6 +4541,9 @@ class AdminTenantCustomerLinkView(APIView):
         from tenancy.models import Tenant
         from accounts.models import Customer as _Customer, TenantCustomerLink as _Link
 
+        _bad = _bad_text_field(request, "note")
+        if _bad is not None:
+            return _bad
         try:
             tenant = Tenant.objects.get(pk=tenant_id)
         except Tenant.DoesNotExist:
@@ -4540,10 +4555,6 @@ class AdminTenantCustomerLinkView(APIView):
         customer_id = _strict_positive_id(request.data.get("customer_id"))
         if customer_id is None:
             return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
-        _raw_note = request.data.get("note")
-        if _raw_note is not None and not isinstance(_raw_note, str):
-            return Response({"detail": "note must be text."},
-                            status=status.HTTP_400_BAD_REQUEST)
         try:
             customer = _Customer.objects.get(pk=customer_id)
         except _Customer.DoesNotExist:
@@ -5102,6 +5113,9 @@ class AdminCustomerCreditView(APIView):
         )
         from accounts.models import WalletTransaction
 
+        _bad = _bad_text_field(request, "note", "idempotency_key")
+        if _bad is not None:
+            return _bad
         try:
             from accounts.wallet_service import parse_cent_exact_amount
 
@@ -5291,6 +5305,9 @@ class AdminWalletVoucherView(APIView):
             MAX_SINGLE_MONEY_CREDIT, wallet_real_money_enabled)
         from .models import WalletVoucher
 
+        _bad = _bad_text_field(request, "note", "idempotency_key")
+        if _bad is not None:
+            return _bad
         # Licence gate (21 Dec 2026): minting bearer vouchers while
         # wallet money is OFF creates stranded promises. Refuse.
         if not wallet_real_money_enabled():
@@ -5313,12 +5330,6 @@ class AdminWalletVoucherView(APIView):
 
         # Heavy28 B: garbage count coerced into a real mint
         # (count="abc" -> 1, 2.9 -> 2, True -> 1, 0/51 clamped).
-        for _field in ("note", "idempotency_key"):
-            _val = request.data.get(_field)
-            if _val is not None and not isinstance(_val, str):
-                return Response(
-                    {"detail": f"{_field} must be text."},
-                    status=status.HTTP_400_BAD_REQUEST)
         note = str(request.data.get("note") or "").strip()[:200]
 
         _raw_count = request.data.get("count")
@@ -13246,7 +13257,7 @@ class DriverJobStatusUpdateView(APIView):
     permission_classes = [IsCustomer]
     throttle_classes = [DriverStatusUpdateThrottle]
     # Accept multipart so drivers can attach a proof photo (leave-at-door fallback).
-    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    parser_classes = [MultiPartParser, FormParser, ObjectJSONParser]
 
     def patch(self, request, job_id, *args, **kwargs):
         from datetime import timedelta as _td
@@ -14475,7 +14486,17 @@ class DeliveryRatingView(APIView):
 
         slug = (request.query_params.get("restaurant") or "").strip().lower()
         order_number = (order_number or "").strip().upper()
-        role = str(request.data.get("role") or "").strip()
+        # Heavy31-D: role was str()-coerced and an unknown/list role
+        # was only refused after tenant + job + score lookup, so a
+        # garbage role probed job existence first. Refuse bad_role
+        # before any lookup. (Note lane: next39-C.)
+        _raw_role = request.data.get("role")
+        role = _raw_role.strip() if isinstance(_raw_role, str) else ""
+        if role not in ("customer", "driver", "restaurant"):
+            return Response(
+                {"detail": "role must be customer, driver, or restaurant.",
+                 "code": "bad_role"},
+                status=status.HTTP_400_BAD_REQUEST)
 
         tenant = None
         if slug:

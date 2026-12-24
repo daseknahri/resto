@@ -34,6 +34,24 @@ def _csv_safe(value) -> str:
     return s
 
 
+def _bad_text_field(request, *fields):
+    """Heavy31-D: optional text lanes (note/reason/idempotency_key
+    and friends) must be text when supplied -- str()-coercing a list
+    stored "['x']" as the audited note/dedup key, and a list note
+    crashed .strip() (500) on the clock-in / customer-notes doors.
+    Returns a bad_<field> 400 Response, or None. Call after the
+    manual staff gate, before any lookup or mutation."""
+    data = request.data if isinstance(request.data, dict) else {}
+    for field in fields:
+        raw = data.get(field)
+        if raw is not None and not isinstance(raw, str):
+            return Response(
+                {"detail": f"{field} must be text.",
+                 "code": f"bad_{field}"},
+                status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
 def _order_item_payload(i) -> dict:
     """One order line for staff/owner payloads (Heavy28 C).
 
@@ -10144,6 +10162,9 @@ class StaffClockInView(APIView):
         # required manage_orders, so a cook could never satisfy the gate.
         if not (_can_edit_tenant_order(request) or _can_kitchen(request)):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        _bad = _bad_text_field(request, "note")
+        if _bad is not None:
+            return _bad
 
         from menu.models import Shift as _Shift
         from django.utils import timezone as _tz
@@ -10295,6 +10316,10 @@ class StaffOrderPaymentView(APIView):
             )
 
         # ── Parse body ────────────────────────────────────────────────────────
+        _bad = _bad_text_field(
+            request, "method", "note", "idempotency_key")
+        if _bad is not None:
+            return _bad
         method = str(request.data.get("method") or "").strip().lower()
         if method not in {"wallet", "cash", "card"}:
             return Response(
@@ -12698,6 +12723,9 @@ class OwnerCustomerRatingView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        _bad = _bad_text_field(request, "note")
+        if _bad is not None:
+            return _bad
         order = Order.objects.select_related("customer").filter(id=order_id).first()
         if order is None:
             return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -19774,6 +19802,9 @@ class OwnerCustomerNotesView(APIView):
     permission_classes = [IsTenantOwnerAccessDenied]
 
     def patch(self, request, customer_id, *args, **kwargs):
+        _bad = _bad_text_field(request, "notes")
+        if _bad is not None:
+            return _bad
         # Only annotate customers who have actually ordered at this restaurant — the same
         # ordered-here gate the sibling wallet endpoints use (OwnerWalletTopupView /
         # History / ResolveToken). We're already routed into this restaurant's schema, so
@@ -21826,6 +21857,10 @@ class OwnerWalletChargeView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        _bad = _bad_text_field(
+            request, "order_number", "note", "idempotency_key", "token")
+        if _bad is not None:
+            return _bad
         from decimal import Decimal as _Dec, InvalidOperation
         from django.core import signing
         from accounts.models import Customer
@@ -22603,6 +22638,9 @@ class OwnerWalletTopupView(APIView):
             MAX_SINGLE_MONEY_CREDIT,
         )
 
+        _bad = _bad_text_field(request, "note", "idempotency_key")
+        if _bad is not None:
+            return _bad
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
@@ -23889,7 +23927,7 @@ class DrawerOpenView(APIView):
         _note_raw = request.data.get("note")
         if _note_raw is not None and not isinstance(_note_raw, str):
             return Response(
-                {"detail": "note must be text."},
+                {"detail": "note must be text.", "code": "bad_note"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         note = str(_note_raw or "").strip()[:300]
@@ -23981,6 +24019,10 @@ class DrawerTransactionView(APIView):
     permission_classes = [IsTenantOwner]
 
     def post(self, request, *args, **kwargs):
+        _bad = _bad_text_field(
+            request, "kind", "reason", "idempotency_key")
+        if _bad is not None:
+            return _bad
         # Next29 B carried: reserved-prefix block (see append lane).
         _raw_idem = str(request.data.get("idempotency_key") or "")
         if _raw_idem and _raw_idem.strip().lower().startswith((
@@ -24190,7 +24232,7 @@ class DrawerCloseView(APIView):
         _note_raw = request.data.get("note")
         if _note_raw is not None and not isinstance(_note_raw, str):
             return Response(
-                {"detail": "note must be text."},
+                {"detail": "note must be text.", "code": "bad_note"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         note = str(_note_raw or "").strip()[:300]
@@ -24851,6 +24893,10 @@ class OwnerSharedWalletView(APIView):
             WalletRealMoneyDisabled,
             server_idempotency_fingerprint,
         )
+        _bad = _bad_text_field(
+            request, "reference", "note", "idempotency_key")
+        if _bad is not None:
+            return _bad
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=400)
@@ -24865,11 +24911,6 @@ class OwnerSharedWalletView(APIView):
             customer_id = int(_raw_cid)
         except (TypeError, ValueError):
             return Response({"detail": "customer_id and amount are required."}, status=400)
-        for _field in ("reference", "note", "idempotency_key"):
-            _raw_text = request.data.get(_field)
-            if _raw_text is not None and not isinstance(_raw_text, str):
-                return Response(
-                    {"detail": f"{_field} must be text."}, status=400)
         _reference = str(request.data.get("reference") or "")
         if len(_reference) > 160:
             return Response(
@@ -24924,6 +24965,10 @@ class OwnerSharedWalletReverseView(APIView):
     def post(self, request, *args, **kwargs):
         from accounts import shared_wallet as sw
         from accounts.wallet_service import WalletError, WalletRealMoneyDisabled
+        _bad = _bad_text_field(
+            request, "topup_group_key", "note", "idempotency_key")
+        if _bad is not None:
+            return _bad
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=400)

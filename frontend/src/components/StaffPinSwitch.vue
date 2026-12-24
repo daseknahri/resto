@@ -113,6 +113,7 @@ import { ref } from "vue";
 import { useRouter } from "vue-router";
 import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
+import { clearPrivateCaches } from "../lib/staleCache";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
 import { useFocusTrap } from "../composables/useFocusTrap";
@@ -182,6 +183,12 @@ const submit = async () => {
   error.value = "";
   try {
     const res = await api.post("/staff/pin-switch/", { staff_id: selected.value.id, pin: pin.value });
+    // Heavy31-D: the signed-in staffer just changed in place on a
+    // shared tablet -- the previous user's owner.* caches (guest
+    // phone/email, staff, billing) must not carry over. Sign-out
+    // already purges (heavy30-D); a PIN switch never signs out.
+    // Only on success: a failed switch keeps the same user.
+    clearPrivateCaches();
     pin.value = "";
     visible.value = false;
     await session.fetchSession(true);
