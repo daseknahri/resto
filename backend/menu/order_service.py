@@ -800,6 +800,17 @@ def resolve_order_branch(*, table_slug=None, branch_slug=None):
     return None
 
 
+def _idem_bad_repr(value) -> str:
+    # Next42 B carried: bad-lane formatting repr()d the garbage, so a
+    # >4300-digit int in a text/money/token/container lane crashed
+    # the fingerprint (computed before the replay try-block, a 500)
+    # exactly like the next41 int lanes. Never repr blindly.
+    try:
+        return repr(value)
+    except Exception:
+        return f"{type(value).__name__}:huge"
+
+
 def _idem_norm_int(value, default=0):
     # Next36 B fresh: int() truncated a float lane (qty 1.9 -> 1,
     # redeem 0.9 -> 0) and bool read as the default, so a replay
@@ -882,12 +893,12 @@ def _idem_norm_course(value):
     if value is None:
         return None
     if isinstance(value, int) and not isinstance(value, bool):
-        return value
+        return value if abs(value) <= 10 ** 15 else f"bad:{_idem_bad_repr(value)}"
     if isinstance(value, str):
         _raw = value.strip()
         if len(_raw) <= 18 and re.fullmatch(r"[+-]?\d+", _raw):
             return int(_raw)
-    return f"bad:{value!r}"
+    return f"bad:{_idem_bad_repr(value)}"
 
 
 def _idem_bad_lane_hash(value) -> int:
@@ -910,15 +921,15 @@ def _idem_norm_money(value) -> str:
         return "0.00"
     if isinstance(value, bool) or not isinstance(
             value, (int, float, str, Decimal)):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     try:
         amount = Decimal(str(value).strip())
         if not amount.is_finite() or amount != amount.quantize(
                 Decimal("0.01")):
-            return f"bad:{value!r}"
+            return f"bad:{_idem_bad_repr(value)}"
         return str(amount.quantize(Decimal("0.01")))
     except Exception:
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
 
 
 def _idem_norm_text(value) -> str:
@@ -930,8 +941,21 @@ def _idem_norm_text(value) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     return re.sub(r"\s+", " ", value).strip().lower()
+
+
+def _idem_norm_code(value) -> str:
+    # Next43 B fresh: promo_code fingerprinted through the generic
+    # text norm, which collapses internal whitespace runs, while
+    # checkout's strict_promo_code preserves them -- "SAVE  10" /
+    # "SAVE\t10" replayed the "SAVE 10" order. Strip+upper only,
+    # exactly the checkout normalisation.
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{_idem_bad_repr(value)}"
+    return value.strip().upper()
 
 
 def _idem_norm_slug(value) -> str:
@@ -944,8 +968,31 @@ def _idem_norm_slug(value) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     return value.strip()
+
+
+def _idem_norm_url(value) -> str:
+    # Next42 B fresh: delivery_location_url lower-cased through the
+    # generic text norm while checkout stores it verbatim and URL
+    # paths/queries are case-sensitive -- a case-changed map pin
+    # replayed the first order. Scheme/host respellings still match.
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{_idem_bad_repr(value)}"
+    raw = value.strip()
+    if not raw:
+        return ""
+    from urllib.parse import urlsplit, urlunsplit
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return raw
+    if not parts.scheme or not parts.netloc:
+        return raw
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(),
+                       parts.path, parts.query, parts.fragment))
 
 
 def _idem_norm_phone(value) -> str:
@@ -955,7 +1002,7 @@ def _idem_norm_phone(value) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     # Next41 B fresh: letter garbage digit-stripped onto missing
     # ("abc" -> "") or the clean phone ("+212612345678x"), while
     # checkout refuses it -- a same-key replay returned the first
@@ -963,9 +1010,27 @@ def _idem_norm_phone(value) -> str:
     if not re.fullmatch(r"[0-9+\-\s()]+", value.strip()) or (
             value.strip().count("+") > 1
             or ("+" in value.strip() and not value.strip().startswith("+"))):
-        return f"bad:{value!r}"
-    digits = re.sub(r"\D", "", value)
-    return digits[-9:] if len(digits) >= 9 else digits
+        return f"bad:{_idem_bad_repr(value)}"
+    # Next43 B carried: last-9-digits collapsed country codes, so a
+    # same-key replay with +33 instead of +212 (same national
+    # digits) returned the first order. Canonicalise to full
+    # international digits: Moroccan trunk/bare/country respellings
+    # of one number still match, another country code does not.
+    raw = value.strip()
+    digits = re.sub(r"\D", "", raw)
+    if digits in ("0", "00"):
+        return digits
+    if raw.startswith("+"):
+        return digits
+    if digits.startswith("00"):
+        return digits[2:]
+    if digits.startswith("0"):
+        return "212" + digits[1:]
+    if digits.startswith("212") and len(digits) == 12:
+        return digits
+    if len(digits) == 9:
+        return "212" + digits
+    return digits
 
 
 def _idem_norm_coord(value) -> str:
@@ -978,22 +1043,21 @@ def _idem_norm_coord(value) -> str:
         return ""
     if isinstance(value, bool) or not isinstance(
             value, (int, float, str, Decimal)):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     try:
         coord = Decimal(str(value).strip())
     except Exception:
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     if not coord.is_finite():
-        # Next38 B: non-finite coord fingerprinted distinctly,
-        # never collapsed onto "inf"/"".
-        return f"bad:{value!r}"
+        # Next38 B + next42 B: non-finite coord distinct, huge-safe.
+        return f"bad:{_idem_bad_repr(value)}"
     try:
         # Heavy30 B: quantize("1e999") raised InvalidOperation out
         # of the fingerprint -- a 500 before the serializer could
         # refuse the coordinate. Fingerprint it distinctly.
         return str(coord.quantize(Decimal("0.000001")))
     except Exception:
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
 
 
 def _idem_norm_token(value) -> str:
@@ -1004,7 +1068,7 @@ def _idem_norm_token(value) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     raw = value.strip()
     return hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw else ""
 
@@ -1015,7 +1079,7 @@ def _idem_norm_schedule(value) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
-        return f"bad:{value!r}"
+        return f"bad:{_idem_bad_repr(value)}"
     raw = value.strip()
     if not raw:
         return ""
@@ -1037,7 +1101,7 @@ def _idem_norm_bool(value):
         return True
     if value is None or value is False:
         return False
-    return f"bad:{value!r}"
+    return f"bad:{_idem_bad_repr(value)}"
 
 
 def checkout_idempotency_fingerprint(data, *, customer_id=None,
@@ -1060,14 +1124,13 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
     items = []
     _raw_items = data.get("items")
     if _raw_items is not None and not isinstance(_raw_items, (list, tuple)):
-        # Heavy30 B + next38 B: items=5 crashed / items="ab" read as
-        # char entries / a dict as its keys in the fingerprint before
-        # the serializer could 400 it. Fingerprint it distinctly.
-        items.append(["bad-items", repr(_raw_items)])
+        # Heavy30 B + next38/42 B: non-list items fingerprint
+        # distinctly, huge-int-safe repr.
+        items.append(["bad-items", _idem_bad_repr(_raw_items)])
         _raw_items = []
     for entry in _raw_items or []:
         if not isinstance(entry, dict):
-            items.append([f"bad:{entry!r}"])
+            items.append([f"bad:{_idem_bad_repr(entry)}"])
             continue
         _raw_options = entry.get("option_ids")
         if _raw_options is None:
@@ -1091,12 +1154,9 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             option_ids,
             _idem_norm_text(entry.get("note")),
             _idem_norm_int(entry.get("seat"), 0),
-            # Heavy30 B: bind the weight lane. Course union
-            # (heavy30 + next39 B): a clean digit-string respelling
-            # ("2", accepted by the serializer IntegerField, like
-            # every other int lane) matches course 2; true garbage
-            # (True/1.0/list/dict/non-digit) fingerprints distinctly
-            # instead of collapsing onto missing/clean.
+            # Heavy30 B weight lane + course union (heavy30 +
+            # next39 B): digit-string respelling matches its int,
+            # true garbage fingerprints distinctly (huge-safe).
             _idem_norm_qty_decimal(entry.get("qty_decimal")),
             _idem_norm_course(entry.get("course")),
         ])
@@ -1126,7 +1186,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "use_wallet": data.get("use_wallet") is True,
         "tip_amount": _idem_norm_money(data.get("tip_amount")),
         # Next37 B carried: numeric promo fingerprinted as digit code.
-        "promo_code": _idem_norm_text(data.get("promo_code")).upper(),
+        "promo_code": _idem_norm_code(data.get("promo_code")),
         "redeem_points": _idem_norm_int(data.get("redeem_points"), 0),
         # next7-B: dropoff / attribution fields the first fingerprint
         # missed -- same key with a moved pin, a different landmark or
@@ -1139,7 +1199,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "delivery_floor": _idem_norm_text(data.get("delivery_floor")),
         "delivery_instructions": _idem_norm_text(
             data.get("delivery_instructions")),
-        "delivery_location_url": _idem_norm_text(
+        "delivery_location_url": _idem_norm_url(
             data.get("delivery_location_url")),
         "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
         "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),

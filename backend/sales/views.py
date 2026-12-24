@@ -395,7 +395,8 @@ def _coerce_i18n_dict(value, *, field_name: str, max_length: int):
     return cleaned
 
 
-def _validate_settings_import_payload(categories_payload, table_links_payload):
+def _validate_settings_import_payload(categories_payload, table_links_payload,
+                                      profile_payload=None):
     """Next14 A fresh: reject coerced types before the import wipes
     the menu. bool("false") published hidden categories/dishes,
     activated table links and made optional extras required;
@@ -405,11 +406,54 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
     first). Export-shaped payloads (real bools/ints/text, money as
     decimal strings) pass unchanged."""
     from decimal import Decimal, InvalidOperation
+    from urllib.parse import urlparse
 
     def _text(row, field, where):
         value = row.get(field)
         if value is not None and not isinstance(value, str):
             raise ValueError(f"{where}.{field} must be text.")
+
+    def _bounded_text(row, field, where, max_length, *, strip=False):
+        # Next42 A fresh: overlong text was silently truncated at
+        # create (name[:150] etc.) after the wipe. Refuse instead;
+        # exact model bounds still pass.
+        value = row.get(field)
+        if value is None:
+            return
+        text = value.strip() if strip else value
+        if len(text) > max_length:
+            raise ValueError(
+                f"{where}.{field} must be {max_length} characters or fewer.")
+
+    def _slug(row, field, where, max_length):
+        # Next42 A carried: slug garbage ("!!!", "a b", overlong) was
+        # silently rewritten to the fallback/truncated slug. Export
+        # carries slugify output; anything else refuses pre-wipe.
+        value = row.get(field)
+        if value is None or not value.strip():
+            return
+        slug = value.strip()
+        if len(slug) > max_length or not re.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", slug):
+            raise ValueError(f"{where}.{field} must be a valid slug.")
+
+    def _image_url(row, where):
+        # Next42 A carried: image_url scheme was not swept -- a
+        # javascript:/data:/protocol-relative URL was stored verbatim
+        # and rendered as an <img> src. Blank, a local /media/ path,
+        # or an absolute http(s) URL only.
+        value = row.get("image_url")
+        if value is None or not value.strip():
+            return
+        url = value.strip()
+        if len(url) > 2000 or any(
+                ch.isspace() or ord(ch) < 32 for ch in url):
+            raise ValueError(f"{where}.image_url must be a valid URL.")
+        if url.startswith("/media/") and ".." not in url.split("/"):
+            return
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"{where}.image_url must be a valid URL.")
 
     def _bool(row, field, where):
         if field in row and not isinstance(row[field], bool):
@@ -456,6 +500,44 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
         if amount != amount.quantize(Decimal("0.01")):
             raise ValueError(f"{where}.{field} must have at most 2 decimals.")
 
+    # Next43 A carried: unknown profile keys were silently ignored by
+    # the serializer lane (a typo'd key imported as a no-op profile
+    # update, after the menu wipe). Refuse pre-wipe; the read-only
+    # keys an export carries are serializer fields and pass.
+    if profile_payload is not None:
+        if not isinstance(profile_payload, dict):
+            raise ValueError("'profile' must be an object.")
+        _known_profile_keys = set(ProfileSerializer().fields)
+        _unknown_profile_keys = sorted(
+            str(key)[:80] for key in profile_payload
+            if key not in _known_profile_keys)
+        if _unknown_profile_keys:
+            raise ValueError(
+                "'profile' has unknown keys: "
+                + ", ".join(_unknown_profile_keys) + ".")
+
+    def _claim_slug(row, name_field, fallback_name, fallback_slug,
+                    where, max_length, used):
+        # Next43 A carried: duplicate slugs were silently uniquified
+        # at create (mains -> mains-2) after the wipe, so imported
+        # URLs differed from the payload with no refusal. Claim the
+        # effective slug (explicit, else derived from the name/label
+        # exactly as the import derives it); a repeat refuses.
+        raw_slug = row.get("slug")
+        raw_name = row.get(name_field)
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        source = (raw_slug.strip()
+                  if isinstance(raw_slug, str) and raw_slug.strip()
+                  else (name or fallback_name))
+        base = slugify(source) or fallback_slug
+        base = base[:max_length].strip("-") or fallback_slug
+        if base in used:
+            raise ValueError(
+                f"{where}.slug is duplicated in the import payload.")
+        used.add(base)
+
+    _category_slugs_seen: set[str] = set()
+    _dish_slugs_seen: set[str] = set()
     for index, raw_category in enumerate(categories_payload or []):
         where = f"categories[{index}]"
         if not isinstance(raw_category, dict):
@@ -463,6 +545,13 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
         for field in ("name", "slug", "description", "image_url",
                       "super_category"):
             _text(raw_category, field, where)
+        _bounded_text(raw_category, "name", where, 150, strip=True)
+        _bounded_text(raw_category, "description", where, 1000)
+        _slug(raw_category, "slug", where, 160)
+        _claim_slug(raw_category, "name", f"Category {index + 1}",
+                    "category", where, 160, _category_slugs_seen)
+        _slug(raw_category, "super_category", where, 160)
+        _image_url(raw_category, where)
         _bool(raw_category, "is_published", where)
         _int(raw_category, "position", where)
         _coerce_i18n_dict(raw_category.get("name_i18n"),
@@ -484,6 +573,13 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
             for field in ("name", "slug", "description", "image_url",
                           "currency"):
                 _text(raw_dish, field, dwhere)
+            _bounded_text(raw_dish, "name", dwhere, 200, strip=True)
+            _bounded_text(raw_dish, "description", dwhere, 1500)
+            _slug(raw_dish, "slug", dwhere, 210)
+            _claim_slug(raw_dish, "name",
+                        f"Dish {index + 1}-{dish_index + 1}", "dish",
+                        dwhere, 210, _dish_slugs_seen)
+            _image_url(raw_dish, dwhere)
             # Next41 A fresh: a garbage currency ("MAD!"/"M") was
             # stored truncated to 8 chars; export carries a
             # 3-letter code (blank keeps the USD default).
@@ -511,6 +607,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
                 if not isinstance(raw_option, dict):
                     raise ValueError(f"{owhere} must be an object.")
                 _text(raw_option, "name", owhere)
+                _bounded_text(raw_option, "name", owhere, 150, strip=True)
                 _bool(raw_option, "is_required", owhere)
                 _int(raw_option, "max_select", owhere)
                 _money(raw_option, "price_delta", owhere,
@@ -518,12 +615,17 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
                 _coerce_i18n_dict(raw_option.get("name_i18n"),
                                   field_name=f"{owhere}.name_i18n",
                                   max_length=150)
+    _table_slugs_seen: set[str] = set()
     for index, raw_table in enumerate(table_links_payload or []):
         where = f"table_links[{index}]"
         if not isinstance(raw_table, dict):
             raise ValueError(f"{where} must be an object.")
         for field in ("label", "slug"):
             _text(raw_table, field, where)
+        _bounded_text(raw_table, "label", where, 40, strip=True)
+        _slug(raw_table, "slug", where, 55)
+        _claim_slug(raw_table, "label", f"Table {index + 1}", "table",
+                    where, 55, _table_slugs_seen)
         _bool(raw_table, "is_active", where)
         _int(raw_table, "position", where)
 
@@ -540,7 +642,8 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
     if profile_payload is not None and not isinstance(profile_payload, dict):
         raise ValueError("'profile' must be an object.")
     # Next14 A fresh: strict-validate before any delete/create below.
-    _validate_settings_import_payload(categories_payload, table_links_payload)
+    _validate_settings_import_payload(categories_payload, table_links_payload,
+                                      profile_payload)
 
     summary = {
         "profile_updated": False,
