@@ -383,7 +383,11 @@ def _coerce_i18n_dict(value, *, field_name: str, max_length: int):
         locale = str(raw_locale or "").strip().lower().replace("_", "-")
         if not locale or not _I18N_LOCALE_RE.match(locale):
             raise ValueError(f"'{field_name}' locale must be like 'en', 'fr', or 'ar'.")
-        text = str(raw_text or "").strip()
+        # Next40 A fresh: a non-string i18n text str()-coerced to
+        # "['x']" and was stored as the translated name.
+        if raw_text is not None and not isinstance(raw_text, str):
+            raise ValueError(f"'{field_name}' values must be text.")
+        text = (raw_text or "").strip()
         if not text:
             continue
         cleaned[locale] = text[:max_length]
@@ -449,7 +453,11 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
         _coerce_i18n_dict(raw_category.get("description_i18n"),
                           field_name=f"{where}.description_i18n",
                           max_length=1000)
-        dishes = raw_category.get("dishes") or []
+        # Next40 A fresh: dishes=False/0/"" read as [] via `or []`,
+        # so the wipe imported an empty category instead of refusing.
+        dishes = raw_category.get("dishes")
+        if dishes is None:
+            dishes = []
         if not isinstance(dishes, list):
             raise ValueError(f"{where}.dishes must be a list.")
         for dish_index, raw_dish in enumerate(dishes):
@@ -468,7 +476,9 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
             _coerce_i18n_dict(raw_dish.get("description_i18n"),
                               field_name=f"{dwhere}.description_i18n",
                               max_length=1500)
-            options = raw_dish.get("options") or []
+            options = raw_dish.get("options")
+            if options is None:
+                options = []
             if not isinstance(options, list):
                 raise ValueError(f"{dwhere}.options must be a list.")
             for option_index, raw_option in enumerate(options):
@@ -1839,10 +1849,24 @@ class AdminTenantSettingsImportView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     def post(self, request, tenant_id):
-        body = request.data if isinstance(request.data, dict) else {}
-        mode = str(body.get("mode", "replace") or "replace").strip().lower()
+        # Next40 A carried+fresh: a non-object body was read as {}
+        # and dropped silently, and a falsy garbage mode
+        # (False/0/"") defaulted to the destructive "replace"
+        # import. Refuse both before any tenant lookup or wipe;
+        # only a missing mode keeps the replace default.
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object.",
+                 "code": "bad_body"},
+                status=status.HTTP_400_BAD_REQUEST)
+        body = request.data
+        _mode_raw = body.get("mode", "replace")
+        mode = _mode_raw.strip().lower() if isinstance(_mode_raw, str) else ""
         if mode not in {"replace", "dry_run"}:
-            return Response({"detail": "Unsupported mode. Use replace or dry_run."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"detail": "Unsupported mode. Use replace or dry_run.",
+                 "code": "bad_mode"},
+                status=status.HTTP_400_BAD_REQUEST)
 
         payload = body.get("payload")
         if payload is None:
