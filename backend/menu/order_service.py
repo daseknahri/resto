@@ -349,6 +349,10 @@ def resolve_available_dishes(slugs, *, now_local=None):
     # intake via WhatsApp) -- they must never enter fixed-price checkout,
     # where a 0/placeholder price would silently become the charged total.
     from menu.shop_pricing import is_price_on_request, is_quote_mode
+    # Store B: medicines / expired / age-restricted products drop
+    # out of orderable resolution exactly like quote-only products
+    # (law 17-04: no online medicine sale/delivery, any tenant).
+    from menu.pharmacy_guard import product_block_reason
     return {
         slug: d
         for slug, d in resolved.items()
@@ -356,6 +360,7 @@ def resolve_available_dishes(slugs, *, now_local=None):
         and not _dish_schedule_closed(d, now_local)
         and not is_quote_mode(d)
         and not is_price_on_request(d)
+        and not product_block_reason(d)
     }
 
 

@@ -2526,6 +2526,17 @@ const mapOrderApiError = (err, fallback) => {
   if (code === 'delivery_out_of_range') {
     return t('cartPage.deliveryOutOfRangeError');
   }
+  // Store B pharmacy guardrails: medicines / expired / age-restricted
+  // products are refused server-side on every online channel.
+  if (code === 'medicine_not_sold_online') {
+    return t('cartPage.medicineNotSoldOnline');
+  }
+  if (code === 'product_expired' || code === 'product_expiry_unverified') {
+    return t('cartPage.productExpiredOnline');
+  }
+  if (code === 'age_restricted_online') {
+    return t('cartPage.ageRestrictedOnline');
+  }
   if (code === 'delivery_fee_unconfigured') {
     // Legacy tenant never priced delivery: backend refused delivery-only.
     if (fulfillmentType.value === 'delivery') fulfillmentType.value = 'pickup';
