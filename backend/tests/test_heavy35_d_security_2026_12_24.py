@@ -90,12 +90,20 @@ class PhoneKeyCanonicalTests(SimpleTestCase):
                 calls.append(kw)
                 return self
 
-        for raw in ("²", "٤٢", "9" * 30, "2147483648"):
+        for raw in ("\xb2", "\u0664\u0662", "9" * 30):
             with self.subTest(raw=raw):
                 calls.clear()
                 _filter_by_reference(QS(), raw, id_field="category_id",
                                      slug_field="category__slug")
                 self.assertEqual(calls, [{"category__slug": raw}])
+        calls.clear()
+        # Heavy36 union pin flip: ids are BigAutoField, so a clean
+        # ASCII bigint reference (2147483648) reads as an id, not a
+        # slug (next55-B _reference_id); garbage above still slugs.
+        calls.clear()
+        _filter_by_reference(QS(), "2147483648", id_field="category_id",
+                             slug_field="category__slug")
+        self.assertEqual(calls, [{"category_id": 2147483648}])
         calls.clear()
         _filter_by_reference(QS(), "42", id_field="category_id",
                              slug_field="category__slug")
