@@ -598,11 +598,32 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         # `tags` feeds the public marketplace filter (a list comprehension over it), so a
         # non-list scalar would 500 the listing. Reject non-lists at the write and normalize
         # entries to trimmed, capped, non-empty strings.
+        # Next56 A fresh: entries were str()-coerced (123 -> "123",
+        # True -> "True", {"x": 1} -> "{'x': 1}") and truncated at
+        # 50 chars, with no bound on the tag count -- garbage stored
+        # verbatim into the public filter. Real strings within
+        # bounds only; blank entries still drop.
         if value in (None, ""):
             return []
         if not isinstance(value, list):
             raise serializers.ValidationError("Tags must be a list.", code="tags_invalid")
-        return [str(t).strip()[:50] for t in value if str(t).strip()]
+        if len(value) > 50:
+            raise serializers.ValidationError(
+                "At most 50 tags are allowed.", code="tags_invalid")
+        cleaned = []
+        for entry in value:
+            if not isinstance(entry, str):
+                raise serializers.ValidationError(
+                    "Tags must be strings.", code="tags_invalid")
+            entry = entry.strip()
+            if not entry:
+                continue
+            if len(entry) > 50:
+                raise serializers.ValidationError(
+                    "Each tag must be 50 characters or fewer.",
+                    code="tags_invalid")
+            cleaned.append(entry)
+        return cleaned
 
     def _validate_fiscal_text(self, value, max_length, label):
         # Heavy37-D: fiscal text silently truncated at the column
