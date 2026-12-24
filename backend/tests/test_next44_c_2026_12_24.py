@@ -88,7 +88,10 @@ class Next44CTests(TransactionTestCase):
                 self.assertEqual(resp.data.get("code"), code)
         resp = self._post(["not", "object"])
         self.assertEqual(resp.status_code, 400, resp.data)
-        self.assertEqual(resp.data.get("code"), "bad_body")
+        # Heavy34 union: heavy31-D object-only parser refuses a
+        # non-object body globally as invalid_body before the
+        # handler (bad_body was the next-chain view-level code).
+        self.assertEqual(resp.data.get("code"), "invalid_body")
         self.assertEqual(WalletTransaction.objects.count(), 0)
         self.sender.refresh_from_db()
         self.assertEqual(self.sender.wallet_balance, Decimal("100.00"))

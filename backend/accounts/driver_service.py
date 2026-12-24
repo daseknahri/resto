@@ -419,7 +419,7 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
     reference = str(reference or "").strip()
     if len(reference) > 120:
         raise WalletError("payout reference must be 120 characters or fewer")
-    if len(str(note or "")) > 200:
+    if len(str(note or "").strip()) > 200:
         raise WalletError("payout note must be 200 characters or fewer")
     currency = str(currency or "MAD").strip().upper()
     if len(currency) > 8:

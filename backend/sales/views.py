@@ -888,10 +888,25 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         "name", "name_i18n", "slug", "description",
         "description_i18n", "price", "currency", "image_url",
         "position", "is_published", "options",
+        # Heavy34 union: heavy33-C export v3 shop fields are known
+        # keys (validated by _settings_shop_dish_values/groups);
+        # next44-A unknown-key refusal still catches typos.
+        "allergens", "attributes", "availability_schedule",
+        "cost_price", "gallery_urls", "is_available", "is_demo",
+        "low_stock_threshold", "min_qty", "option_groups",
+        "pack_min_qty", "pack_step_qty", "price_visibility",
+        "selling_mode", "stock_auto_zeroed",
+        "stock_on_confirmation", "stock_qty",
+        "tags", "unit_step", "weight_tolerance_pct",
     }
     _option_keys = {
         "name", "name_i18n", "price_delta", "is_required",
         "max_select",
+        # Heavy34 union: heavy33-C variant export keys (validated
+        # by _settings_shop_option_values).
+        "barcode", "brand", "group", "image_url", "is_available",
+        "position", "price_absolute", "sku", "stock_qty",
+        "unit_label",
     }
     _table_keys = {"label", "slug", "position", "is_active"}
 

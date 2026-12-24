@@ -3707,6 +3707,15 @@ class CustomerWalletTransferView(APIView):
             return Response({"detail": "Not authenticated."}, status=status.HTTP_401_UNAUTHORIZED)
         customer_id = _customer.id
 
+        # Heavy34 union: this door's non-object code is bad_body
+        # (next44 C); _bad_text_field's invalid_body (heavy31 D)
+        # governs the other doors. Dict check first, still after
+        # the P2P gate + auth above.
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object.",
+                 "code": "bad_body"},
+                status=status.HTTP_400_BAD_REQUEST)
         _bad = _bad_text_field(
             request, "recipient_phone", "note", "idempotency_key")
         if _bad is not None:
@@ -3724,11 +3733,6 @@ class CustomerWalletTransferView(APIView):
         # str()-coerced and truncated (note at 200, the namespaced
         # key at 120 -- a collision lane). Strict after the P2P gate
         # above: while OFF, clean and garbage alike stop at 403.
-        if not isinstance(request.data, dict):
-            return Response(
-                {"detail": "Request body must be an object.",
-                 "code": "bad_body"},
-                status=status.HTTP_400_BAD_REQUEST)
         _raw_recipient = request.data.get("recipient_phone")
         if _raw_recipient is not None and not isinstance(
                 _raw_recipient, str):

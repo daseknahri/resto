@@ -47,7 +47,9 @@ class Next46ATests(TransactionTestCase):
         return summary, error, patches
 
     def test_bad_version_refused_before_wipe(self):
-        for version in (999, 3, 0, -1, "2", True, 2.0, [2], None):
+        # Heavy34 union: version 3 is the current export version
+        # (heavy33-C shop fields); 4+ is the future-format refusal.
+        for version in (999, 4, 0, -1, "2", True, 2.0, [2], None):
             with self.subTest(version=version):
                 summary, error, patches = self._import(
                     {"version": version, "categories": []})

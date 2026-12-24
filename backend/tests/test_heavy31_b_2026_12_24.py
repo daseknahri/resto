@@ -198,10 +198,13 @@ class BoolLaneFingerprintPinTests(Heavy31BBase):
         self.assertEqual(
             fp({**base, "guest_cod": None}, source="marketplace"),
             mkt_off)
+        # Heavy34 union (next49 B): the marketplace lane reads
+        # every non-accepted spelling as no COD intent, so garbage
+        # canonicalises to off there (direct stays distinct above).
         for spelling in ("True", "yes", 2, ["true"]):
             changed = fp({**base, "guest_cod": spelling},
                          source="marketplace")
-            self.assertNotEqual(changed, mkt_off, spelling)
+            self.assertEqual(changed, mkt_off, spelling)
             self.assertNotEqual(changed, mkt_on, spelling)
         self.assertEqual(
             fp({**base, "promo_opt_out": True}, source="marketplace"),
