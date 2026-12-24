@@ -756,6 +756,19 @@ def _idem_norm_text(value) -> str:
     return re.sub(r"\s+", " ", value).strip().lower()
 
 
+def _idem_norm_code(value) -> str:
+    # Next43 B fresh: promo_code fingerprinted through the generic
+    # text norm, which collapses internal whitespace runs, while
+    # checkout's strict_promo_code preserves them -- "SAVE  10" /
+    # "SAVE\t10" replayed the "SAVE 10" order. Strip+upper only,
+    # exactly the checkout normalisation.
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{_idem_bad_repr(value)}"
+    return value.strip().upper()
+
+
 def _idem_norm_slug(value) -> str:
     # Next41 B fresh: item/branch slugs fingerprinted lower-cased
     # while checkout resolves them exact-case (slug="TAGINE" is
@@ -809,8 +822,26 @@ def _idem_norm_phone(value) -> str:
             value.strip().count("+") > 1
             or ("+" in value.strip() and not value.strip().startswith("+"))):
         return f"bad:{_idem_bad_repr(value)}"
-    digits = re.sub(r"\D", "", value)
-    return digits[-9:] if len(digits) >= 9 else digits
+    # Next43 B carried: last-9-digits collapsed country codes, so a
+    # same-key replay with +33 instead of +212 (same national
+    # digits) returned the first order. Canonicalise to full
+    # international digits: Moroccan trunk/bare/country respellings
+    # of one number still match, another country code does not.
+    raw = value.strip()
+    digits = re.sub(r"\D", "", raw)
+    if digits in ("0", "00"):
+        return digits
+    if raw.startswith("+"):
+        return digits
+    if digits.startswith("00"):
+        return digits[2:]
+    if digits.startswith("0"):
+        return "212" + digits[1:]
+    if digits.startswith("212") and len(digits) == 12:
+        return digits
+    if len(digits) == 9:
+        return "212" + digits
+    return digits
 
 
 def _idem_norm_coord(value) -> str:
@@ -966,7 +997,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "use_wallet": data.get("use_wallet") is True,
         "tip_amount": _idem_norm_money(data.get("tip_amount")),
         # Next37 B carried: numeric promo fingerprinted as digit code.
-        "promo_code": _idem_norm_text(data.get("promo_code")).upper(),
+        "promo_code": _idem_norm_code(data.get("promo_code")),
         "redeem_points": _idem_norm_int(data.get("redeem_points"), 0),
         # next7-B: dropoff / attribution fields the first fingerprint
         # missed -- same key with a moved pin, a different landmark or
