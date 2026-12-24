@@ -669,10 +669,25 @@ def _idem_norm_int(value, default=0):
         if value.is_integer():
             return int(value)
         return -1_000_000 - _idem_bad_lane_hash(value)
+    # Next39 B fresh: a garbage string ("abc", "1.5") fell back to
+    # the lane default, so qty="abc" fingerprinted as qty=1 and a
+    # same-key replay returned the first order. Only a clean digit
+    # string (or int / integral float above) matches its int.
+    if value is None or value == "":
+        return default
+    if isinstance(value, str):
+        _raw = value.strip()
+        if not re.fullmatch(r"[+-]?\d+", _raw):
+            return -1_000_000 - _idem_bad_lane_hash(value)
+        return int(_raw)
+    if isinstance(value, Decimal):
+        if value == value.to_integral_value():
+            return int(value)
+        return -1_000_000 - _idem_bad_lane_hash(value)
     try:
         return int(value)
     except (TypeError, ValueError):
-        return default
+        return -1_000_000 - _idem_bad_lane_hash(value)
 
 
 def _idem_bad_lane_hash(value) -> int:
@@ -813,9 +828,13 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         if _raw_options is None:
             option_ids = []
         elif isinstance(_raw_options, (list, tuple)):
+            # Next39 B: keep the garbage sentinel (<= -1_000_000) so
+            # option_ids=[3, "x"] does not collapse onto [3]; clean
+            # negative ids stay filtered as before.
             option_ids = sorted({
                 _idem_norm_int(o, -1) for o in _raw_options
                 if _idem_norm_int(o, -1) >= 0
+                or _idem_norm_int(o, -1) <= -1_000_000
             })
         else:
             option_ids = f"bad:{_raw_options!r}"
@@ -825,8 +844,12 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             option_ids,
             _idem_norm_text(entry.get("note")),
             _idem_norm_int(entry.get("seat"), 0),
+            # Next39 B fresh: course "1"/True/1.0/list collapsed
+            # onto missing (None); garbage fingerprints distinctly.
             entry.get("course") if isinstance(entry.get("course"), int)
-            and not isinstance(entry.get("course"), bool) else None,
+            and not isinstance(entry.get("course"), bool)
+            else (None if entry.get("course") is None
+                  else f"bad:{entry.get('course')!r}"),
         ])
     items.sort(key=lambda row: json.dumps(row, sort_keys=True))
     canonical = {
