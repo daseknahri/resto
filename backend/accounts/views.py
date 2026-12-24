@@ -5356,9 +5356,6 @@ class AdminWalletVoucherView(APIView):
             MAX_SINGLE_MONEY_CREDIT, wallet_real_money_enabled)
         from .models import WalletVoucher
 
-        _bad = _bad_text_field(request, "note", "idempotency_key")
-        if _bad is not None:
-            return _bad
         # Licence gate (21 Dec 2026): minting bearer vouchers while
         # wallet money is OFF creates stranded promises. Refuse.
         if not wallet_real_money_enabled():

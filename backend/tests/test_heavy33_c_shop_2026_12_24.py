@@ -147,7 +147,7 @@ class SettingsImportShopFieldsTests(SimpleTestCase):
             patch("sales.views.DishOption"),
             patch("sales.views.Dish"),
             patch("sales.views.Category"),
-            patch("sales.views.OptionGroup", create=True),
+            patch("sales.views.OptionGroup"),
         ]
         mocks = [p.start() for p in patches]
         for p in patches:

@@ -152,17 +152,21 @@ class BonusCreditVoucherTests(Heavy27BBase):
         self.assertEqual(resp.status_code, 400, resp.data)
         before = WalletVoucher.objects.filter(
             amount__in=[Decimal("20.00"), Decimal("21.00")]).count()
+        # Next43 C strict-after-gate supersedes the heavy27 bounded-hash
+        # lane for voucher mint: an overlong idempotency_key refuses
+        # bad_idempotency_key instead of minting under a hashed key.
         for amount, tail in (("20.00", "a"), ("21.00", "b")):
             resp = self._post(admin, "/api/admin/wallet/vouchers/", {
                 "amount": amount, "count": 1,
                 "idempotency_key": "v" * 140 + "-" + tail},
                 AdminWalletVoucherView)
-            self.assertIn(resp.status_code, (200, 201), resp.data)
-            self.assertFalse(resp.data.get("idempotent_replay"), resp.data)
+            self.assertEqual(resp.status_code, 400, resp.data)
+            self.assertEqual(resp.data.get("code"),
+                             "bad_idempotency_key", resp.data)
         self.assertEqual(
             WalletVoucher.objects.filter(
                 amount__in=[Decimal("20.00"), Decimal("21.00")]).count(),
-            before + 2)
+            before)
         self.assertTrue(all(
             len(k) <= 128 for k in VoucherBatch.objects.values_list(
                 "idempotency_key", flat=True)))
