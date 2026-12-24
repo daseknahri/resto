@@ -818,7 +818,20 @@ def _idem_norm_int(value, default=0):
         if value.is_integer():
             return int(value)
         return -1_000_000 - _idem_bad_lane_hash(value)
-    if isinstance(value, str) and len(value.strip()) > 18:
+    # Next39 B fresh: a garbage string ("abc", "1.5", "1_0")
+    # must not fall back to the lane default or int()-coerce;
+    # only a clean digit string (or int / integral float /
+    # Decimal) matches its int. Heavy30 B: an overlong digit
+    # string (>18 chars) sentinels instead of building a huge
+    # int for the fingerprint.
+    if isinstance(value, str):
+        _raw = value.strip()
+        if len(_raw) > 18 or not re.fullmatch(r"[+-]?\d+", _raw):
+            return -1_000_000 - _idem_bad_lane_hash(value)
+        return int(_raw)
+    if isinstance(value, Decimal):
+        if value == value.to_integral_value():
+            return int(value)
         return -1_000_000 - _idem_bad_lane_hash(value)
     try:
         return int(value)
@@ -1003,8 +1016,12 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             option_ids,
             _idem_norm_text(entry.get("note")),
             _idem_norm_int(entry.get("seat"), 0),
-            # Heavy30 B: bind the weight lane; course respelling
-            # ("2", accepted by the serializer) matches course 2.
+            # Heavy30 B: bind the weight lane. Course union
+            # (heavy30 + next39 B): a clean digit-string respelling
+            # ("2", accepted by the serializer IntegerField, like
+            # every other int lane) matches course 2; true garbage
+            # (True/1.0/list/dict/non-digit) fingerprints distinctly
+            # instead of collapsing onto missing/clean.
             _idem_norm_qty_decimal(entry.get("qty_decimal")),
             _idem_norm_int(entry.get("course"), -1)
             if entry.get("course") is not None else None,
