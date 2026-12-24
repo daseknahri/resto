@@ -3102,20 +3102,25 @@ class OrderHandoffView(APIView):
             # total with the tolerance band named in the message.
             from menu.shop_pricing import (
                 estimate_weight_line as _est_wl,
+                is_price_on_request as _is_on_request,
                 is_quote_mode as _is_quote,
                 is_weight_mode as _is_weight,
+                quote_request_line as _quote_line,
                 validate_weight_qty as _val_wq,
             )
-            if _is_quote(dish):
+            # Heavy31 C: price-on-request is quote-only here too - it
+            # used to fall through to the priced branch, leaking the
+            # stored price into the message, total and delivery
+            # minimum check.
+            if _is_quote(dish) or _is_on_request(dish):
                 quote_lines += 1
                 if currency is None:
                     currency = dish.currency or "USD"
-                line = f"- {qty} x {dish.name} (quote request)"
-                if option_snapshots:
-                    line += f" | {L['options']}: {', '.join(snap['name'] for snap in option_snapshots)}"
-                if item.get("note"):
-                    line += f" | {L['note']}: {item['note']}"
-                lines.append(line)
+                lines.append(_quote_line(
+                    dish, qty, option_snapshots,
+                    options_label=L["options"],
+                    note=item.get("note") or "",
+                    note_label=L["note"]))
                 continue
             if _is_weight(dish):
                 try:
@@ -3346,6 +3351,7 @@ class CheckoutIntentView(OrderHandoffView):
                 return Response(line_err, status=status.HTTP_400_BAD_REQUEST)
             from menu.shop_pricing import (
                 estimate_weight_line as _est_wl2,
+                is_price_on_request as _is_on_request2,
                 is_quote_mode as _is_quote2,
                 is_weight_mode as _is_weight2,
                 validate_weight_qty as _val_wq2,
@@ -3354,6 +3360,13 @@ class CheckoutIntentView(OrderHandoffView):
                 return Response(
                     {"detail": "Quote/service products are request-only.",
                      "code": "quote_request_only", "dish_slug": dish.slug},
+                    status=status.HTTP_400_BAD_REQUEST)
+            # Heavy31 C: on-request must not be priced into the
+            # intent total either (stored-price leak).
+            if _is_on_request2(dish):
+                return Response(
+                    {"detail": "This product is priced on request.",
+                     "code": "price_on_request", "dish_slug": dish.slug},
                     status=status.HTTP_400_BAD_REQUEST)
             if _is_weight2(dish):
                 try:
@@ -15056,6 +15069,11 @@ class OwnerOrderBulkStatusView(APIView):
         now = timezone.now()
         handler_id = getattr(request.user, "id", None)
         tenant = getattr(request, "tenant", None)
+        # Heavy31 C: explicit bulk stock override (same owner
+        # decision as the single-confirm stock_override); shortage
+        # skips are named in the response so the UI can offer it.
+        _bulk_stock_override = request.data.get("stock_override") is True
+        stock_shortage_order_ids = []
 
         # OPS-3: wrap the fetch + bulk_update in an atomic block with
         # select_for_update() so a concurrent cancel or status advance on
@@ -15094,7 +15112,10 @@ class OwnerOrderBulkStatusView(APIView):
                 from menu.order_service import (
                     decrement_deferred_stock as _bulk_dec_deferred,
                 )
-                if _bulk_dec_deferred(order):
+                _bulk_shortages = _bulk_dec_deferred(
+                    order, override=_bulk_stock_override)
+                if _bulk_shortages and not _bulk_stock_override:
+                    stock_shortage_order_ids.append(order.id)
                     continue
                 order.status = Order.Status.CONFIRMED
                 order.status_updated_at = now
@@ -15183,7 +15204,10 @@ class OwnerOrderBulkStatusView(APIView):
                 except Exception:
                     pass
         skipped = len(order_ids) - updated_count
-        return Response({"updated": updated_count, "skipped": skipped})
+        return Response({
+            "updated": updated_count, "skipped": skipped,
+            "stock_shortage_order_ids": stock_shortage_order_ids,
+        })
 
 
 def _broadcast_order_change(order):

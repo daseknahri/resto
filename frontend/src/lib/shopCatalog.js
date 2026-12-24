@@ -189,7 +189,9 @@ export function findDuplicateCodes(dishes) {
       const key = `${field}:${code}`;
       if (!seen.has(key)) seen.set(key, { field, code, sources: [] });
       const entry = seen.get(key);
-      if (!entry.sources.includes(source)) entry.sources.push(source);
+      // Heavy31 C: rows, not labels - same-named rows sharing a
+      // code are a real duplicate (mirrors backend shop_codes).
+      entry.sources.push(source);
     }
   };
   for (const dish of dishes || []) {

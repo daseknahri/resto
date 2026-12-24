@@ -124,10 +124,10 @@
               <span class="flex-1 text-sm font-medium" :class="variantAvailable(opt) ? '' : 'line-through opacity-60'">{{ opt.name }}</span>
               <span v-if="!variantAvailable(opt)" class="shrink-0 text-[11px] font-semibold text-red-300">{{ t('menu.soldOut') }}</span>
               <span
-                v-if="Number(opt.price_delta)"
+                v-if="optionDisplayPrice(opt).amount"
                 class="shrink-0 text-xs tabular-nums"
                 :class="isOptionSelected(grp.id, opt.id) ? 'text-[var(--color-secondary)]' : 'text-slate-400'"
-              >{{ Number(opt.price_delta) > 0 ? '+' : '' }}{{ fmtPrice(opt.price_delta) }}</span>
+              >{{ optionDisplayPrice(opt).absolute ? '' : '+' }}{{ fmtPrice(optionDisplayPrice(opt).amount) }}</span>
             </button>
           </div>
         </div>
@@ -184,7 +184,7 @@
 import { ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
 import { useFocusTrap } from '../composables/useFocusTrap';
-import { formatWeightQty, isWeightMode, variantAvailable } from '../lib/shopCatalog';
+import { formatWeightQty, isWeightMode, optionDisplayPrice, variantAvailable } from '../lib/shopCatalog';
 
 const { t } = useI18n();
 // Free-form owner tags have no i18n key: fall back to the raw tag, never the key.
