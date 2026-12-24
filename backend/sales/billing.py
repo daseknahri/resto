@@ -305,10 +305,11 @@ def _get_or_create_invoice_for_period(
     )
     _amount_invalid = _invoice_amount_invalid(invoice)
     _period_invalid = _invoice_period_invalid(invoice)
+    _due_invalid = _invoice_due_date_invalid(invoice)
     if not _created and invoice.status not in (
             SubscriptionInvoice.Status.PAID,
             SubscriptionInvoice.Status.VOID) \
-            and (_amount_invalid or _period_invalid):
+            and (_amount_invalid or _period_invalid or _due_invalid):
         # Next34 A carried: an amount-invalid row at the EXACT
         # anchored period_start blocked its own period forever --
         # get_or_create returns the drift row (unique tenant+
@@ -325,11 +326,17 @@ def _get_or_create_invoice_for_period(
         # outside the healed period normalises to period_start
         # (the heal-period door rule), and an also-invalid amount
         # heals to the plan price in the same conditional update.
+        # Next36 A carried: a due-INVALID exact-start row (valid
+        # period/amount, due_date outside the period) stayed
+        # stored-due-invalid until the manual heal door, so raw
+        # due_date still drove the admin due lists (hidden a year
+        # out / surfaced before the period). It heals in place too,
+        # including alongside an amount heal.
         _new_period_end = (
             add_one_month(period_start, anchor_day)
             if _period_invalid else invoice.period_end)
         _new_due = invoice.due_date
-        if _period_invalid and not (
+        if (_period_invalid or _due_invalid) and not (
                 isinstance(_new_due, date)
                 and period_start <= _new_due <= _new_period_end):
             _new_due = period_start
@@ -340,7 +347,7 @@ def _get_or_create_invoice_for_period(
         _new_plan = plan if _amount_invalid else invoice.plan
         _note = (
             "Period healed by catch-up: exact-start drift"
-            if _period_invalid else
+            if (_period_invalid or _due_invalid) else
             "Amount healed by catch-up: exact-start drift")
         _payment_note = (
             f"{invoice.payment_note} | {_note}"
@@ -348,6 +355,7 @@ def _get_or_create_invoice_for_period(
         _flipped = SubscriptionInvoice.objects.filter(
             pk=invoice.pk, status=invoice.status,
             amount=invoice.amount, period_end=invoice.period_end,
+            due_date=invoice.due_date,
         ).update(
             amount=_new_amount, currency=_currency, plan=_new_plan,
             period_end=_new_period_end, due_date=_new_due,
@@ -356,7 +364,7 @@ def _get_or_create_invoice_for_period(
             AdminAuditLog.objects.create(
                 action=(
                     "subscription_invoice_period_healed"
-                    if _period_invalid else
+                    if (_period_invalid or _due_invalid) else
                     "subscription_invoice_amount_healed"),
                 actor=None,
                 tenant_id=tenant.id,

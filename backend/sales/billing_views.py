@@ -1263,24 +1263,29 @@ class AdminHealInvoiceAmountView(APIView):
 
     def post(self, request, invoice_id):
         _data = request.data or {}
-        for _field in ("reason", "amount"):
-            _val = _data.get(_field)
-            if _val is not None and not isinstance(_val, (str, int, float)):
-                return Response(
-                    {"detail": f"{_field} must be text."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if isinstance(_val, bool):
-                return Response(
-                    {"detail": f"{_field} must be text."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+        # Next36 A fresh: reason shared amount's numeric allowance,
+        # so reason=123 str()-coerced to "123" and passed the
+        # required-reason gate, bypassing the service strict reason.
+        _reason = _data.get("reason")
+        if _reason is not None and not isinstance(_reason, str):
+            return Response(
+                {"detail": "reason must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        _amount = _data.get("amount")
+        if _amount is not None and (
+                isinstance(_amount, bool)
+                or not isinstance(_amount, (str, int, float))):
+            return Response(
+                {"detail": "amount must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             invoice = heal_invoice_amount(
                 invoice_id,
                 actor=request.user,
-                amount=_data.get("amount"),
-                reason=str(_data.get("reason") or ""),
+                amount=_amount,
+                reason=_reason or "",
                 request=request,
             )
         except ValueError as exc:
