@@ -1838,7 +1838,9 @@ def _analytics_value_has_pii(value) -> bool:
     digits = "".join(c for c in text if c.isdigit())
     run = longest = 0
     for c in text:
-        run = run + 1 if c.isdigit() or c in "+- " else 0
+        # Heavy33-D: dotted/parenthesised phones (06.12.34.56.78)
+        # broke the run at every separator and were stored.
+        run = run + 1 if c.isdigit() or c in "+-.() " else 0
         longest = max(longest, run)
     return len(digits) >= 9 and longest >= 9
 
@@ -1866,6 +1868,14 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
         slug = _analytics_slug(value, 64)
         return hashlib.sha256(slug.encode("utf-8")).hexdigest() if slug else ""
 
+    def validate_category_slug(self, value):
+        # Heavy33-D: a phone-shaped slug was stored verbatim in
+        # owner-visible analytics; same slug guard as source.
+        return _analytics_slug(value, 160)
+
+    def validate_dish_slug(self, value):
+        return _analytics_slug(value, 210)
+
     def validate_path(self, value):
         # Heavy24-D privacy: store the pathname only -- a query string
         # can carry phone/token/email (order-status ?t=, find-my-order
@@ -1878,20 +1888,36 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
         raw = str(value or "").split("?", 1)[0].split("#", 1)[0][:320]
         segments = []
         for seg in raw.split("/"):
-            digits = "".join(c for c in seg if c.isdigit())
+            # Heavy33-D: percent-encoded PII (owner%40example.com,
+            # 06%2012...) dodged every shape check below; judge the
+            # decoded segment, keep the original when it is clean.
+            from urllib.parse import unquote as _unquote
+
+            decoded = _unquote(seg)
+            digits = "".join(c for c in decoded if c.isdigit())
             is_uuid = bool(_re.fullmatch(
                 r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-                r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", seg))
-            is_phone = len(digits) >= 9 and len(digits) >= len(seg) - 2
+                r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", decoded))
+            # Dotted/parenthesised/spaced phones are digit+separator
+            # shapes, not near-all-digit strings.
+            is_phone = len(digits) >= 9 and bool(
+                _re.fullmatch(r"[+()\-.\s\d]+", decoded))
+            _chunks = _re.split(r"[-_]", decoded)
             is_token = (
-                len(seg) >= 24
-                and bool(_re.fullmatch(r"[A-Za-z0-9_-]+", seg))
-                and any(c.isdigit() for c in seg)
-                and (any(c.isupper() for c in seg) or "_" in seg
-                     or seg.count("-") <= 2)
+                len(decoded) >= 24
+                and bool(_re.fullmatch(r"[A-Za-z0-9_-]+", decoded))
+                and any(c.isdigit() for c in decoded)
+                and any(c.isalpha() for c in decoded)
+                and (any(c.isupper() for c in decoded) or "_" in decoded
+                     or decoded.count("-") <= 2
+                     # Hyphenated token with a long mixed chunk;
+                     # ordinary dish slugs have short word chunks.
+                     or any(len(c) >= 12 and any(ch.isdigit() for ch in c)
+                            and any(ch.isalpha() for ch in c)
+                            for c in _chunks))
             )
             segments.append("_" if (is_uuid or is_phone or is_token
-                                    or "@" in seg) else seg)
+                                    or "@" in decoded) else seg)
         return "/".join(segments)[:320]
 
     def validate_metadata(self, value):
@@ -1976,9 +2002,15 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         event_type = attrs.get("event_type")
-        if event_type == "category_view" and not attrs.get("category_slug"):
+        # Heavy33-D: a supplied-but-dropped phone-shaped slug must
+        # not invalidate the whole event; only a missing slug does.
+        _initial = self.initial_data if isinstance(
+            getattr(self, "initial_data", None), dict) else {}
+        if event_type == "category_view" and not attrs.get("category_slug") \
+                and not _initial.get("category_slug"):
             raise serializers.ValidationError({"category_slug": "category_slug is required for category_view"})
-        if event_type == "dish_view" and not attrs.get("dish_slug"):
+        if event_type == "dish_view" and not attrs.get("dish_slug") \
+                and not _initial.get("dish_slug"):
             raise serializers.ValidationError({"dish_slug": "dish_slug is required for dish_view"})
         return attrs
 
@@ -21336,11 +21368,21 @@ class OwnerWalletResolveTokenView(APIView):
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Next42 C fresh: a non-string token str()-coerced into the
-        # signature check and a non-object body crashed on .get.
-        _guard = _wallet_text_guard(request.data, ("token",))
-        if _guard is not None:
-            return _guard
+        # Heavy33-D: direct-call non-object body crashed .data.get
+        # and a list token was str()-coerced into the signature
+        # check; refuse like the charge sibling (next41-C).
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object.",
+                 "code": "invalid_body"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_token = request.data.get("token")
+        if _raw_token is not None and not isinstance(_raw_token, str):
+            return Response(
+                {"detail": "token must be a string.",
+                 "code": "bad_token"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         token = str(request.data.get("token") or "").strip()
         if not token:
             return Response({"detail": "token is required.", "code": "missing_token"}, status=status.HTTP_400_BAD_REQUEST)

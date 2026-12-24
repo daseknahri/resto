@@ -1,6 +1,9 @@
 import { defineStore } from "pinia";
 import api from "../lib/api";
-import { clearTrackingTokens } from "../lib/trackingToken";
+import {
+  clearCustomerPiiStorage,
+  clearTrackingTokens,
+} from "../lib/trackingToken";
 
 export const useCustomerStore = defineStore("customer", {
   state: () => ({
@@ -63,7 +66,10 @@ export const useCustomerStore = defineStore("customer", {
         // ignore
       }
       // Heavy30-D: drop guest tracking bearer tokens on logout.
+      // Heavy33-D: and the cart store's persisted name/phone/
+      // recent-orders (address + lat/lng) PII.
       clearTrackingTokens();
+      clearCustomerPiiStorage();
       this.customer = null;
     },
   },
