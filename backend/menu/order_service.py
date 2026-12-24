@@ -769,6 +769,22 @@ def _idem_norm_code(value) -> str:
     return value.strip().upper()
 
 
+def _idem_norm_choice(value, *, absorb_case=False) -> str:
+    # Next44 B carried: fulfillment_type / locale fingerprinted
+    # through the generic text norm (lower-case + whitespace
+    # collapse) while direct checkout's ChoiceFields are exact --
+    # "PICKUP" / "EN" are refused there, yet a same-key replay
+    # merged onto the clean order. Strip only; case is part of the
+    # lane. The marketplace lane lower-cases fulfillment_type
+    # before use, so it absorbs case there (absorb_case).
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{_idem_bad_repr(value)}"
+    raw = value.strip()
+    return raw.lower() if absorb_case else raw
+
+
 def _idem_norm_slug(value) -> str:
     # Next41 B fresh: item/branch slugs fingerprinted lower-cased
     # while checkout resolves them exact-case (slug="TAGINE" is
@@ -983,7 +999,9 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "customer_id": customer_id or None,
         "restaurant": _idem_norm_text(data.get("restaurant")),
         "items": items,
-        "fulfillment_type": _idem_norm_text(data.get("fulfillment_type")),
+        "fulfillment_type": _idem_norm_choice(
+            data.get("fulfillment_type"),
+            absorb_case=(source == "marketplace")),
         "table_slug": _idem_norm_text(data.get("table_slug")),
         "branch": _idem_norm_slug(data.get("branch")),
         "customer_name": _idem_norm_text(data.get("customer_name")),
@@ -1014,7 +1032,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             data.get("delivery_location_url")),
         "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
         "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),
-        "locale": _idem_norm_text(data.get("locale")),
+        "locale": _idem_norm_choice(data.get("locale")),
         "promo_opt_out": _idem_norm_bool(data.get("promo_opt_out")),
         "fired_course": (
             _idem_norm_int(data.get("fired_course"), 0)
