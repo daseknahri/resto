@@ -3109,10 +3109,20 @@ class ReorderResolveView(OrderHandoffView):
             lines = list(ser.validated_data)
         else:
             slugs_in = request.data.get("slugs")
-            pool = request.data.get("option_ids") or []
+            pool = request.data.get("option_ids")
             if not isinstance(slugs_in, list) or not slugs_in:
                 return Response({"detail": "Provide items or slugs.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
-            pool_ids = [int(o) for o in pool if str(o).isdigit()]
+            # Next54 B carried: the pool int()ed any isdigit() entry
+            # and silently dropped the rest (a string read char by
+            # char, a >4300-digit id crashed int() as a 500,
+            # Arabic-Indic digits parsed onto a real option).
+            # Strict ids, same bound as the items serializer.
+            if pool is None:
+                pool = []
+            pool_ids = _strict_bulk_ids(pool) \
+                if isinstance(pool, list) and len(pool) <= 50 else None
+            if pool_ids is None:
+                return Response({"detail": "Invalid items.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
             lines = [{"slug": str(s), "option_ids": list(pool_ids)} for s in slugs_in if str(s).strip()]
 
         if not lines:
@@ -17150,12 +17160,30 @@ class OwnerSectionDetailView(APIView):
         # Gap 15 Dec: id lists must be lists BEFORE any mutation — a
         # string iterated char-by-char ("123" -> tables 1,2,3) and an
         # int/dict 500'd after the name/color save had already landed.
+        _strict_ids = {}
         for _id_field in ("table_ids", "server_user_ids"):
-            if _id_field in request.data and not isinstance(request.data.get(_id_field), list):
+            if _id_field not in request.data:
+                continue
+            _raw_ids = request.data.get(_id_field)
+            if not isinstance(_raw_ids, list):
                 return Response(
                     {"detail": f"{_id_field} must be a list.", "code": "invalid_ids"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # Next54 B carried: garbage entries were silently
+            # dropped and the full-set replace then CLEARED the
+            # membership they meant to keep; a >4300-digit id
+            # crashed int(), Arabic-Indic digits parsed onto a
+            # real table/user, >500 truncated. Refuse before any
+            # mutation; empty list still clears intentionally.
+            _parsed = _strict_bulk_ids(_raw_ids) \
+                if len(_raw_ids) <= 500 else None
+            if _parsed is None or any(i > 2147483647 for i in _parsed):
+                return Response(
+                    {"detail": f"{_id_field} must be a list of integers.", "code": "invalid_ids"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            _strict_ids[_id_field] = _parsed
 
         fields = []
         if "name" in request.data:
@@ -17181,14 +17209,14 @@ class OwnerSectionDetailView(APIView):
 
         # Replace table membership when provided (full set).
         if "table_ids" in request.data:
-            ids = [int(i) for i in (request.data.get("table_ids") or []) if str(i).isdigit() and int(i) <= 2147483647][:500]
+            ids = _strict_ids["table_ids"]
             TableLink.objects.filter(section_id=section.id).exclude(id__in=ids).update(section=None)
             if ids:
                 TableLink.objects.filter(id__in=ids).update(section=section)
 
         # Replace waiter assignments when provided (full set).
         if "server_user_ids" in request.data:
-            ids = [int(i) for i in (request.data.get("server_user_ids") or []) if str(i).isdigit() and int(i) <= 2147483647][:500]
+            ids = _strict_ids["server_user_ids"]
             # SECURITY (OPS-5-C): whitelist — only accept user_ids that are members
             # of this tenant.  Foreign user_ids are silently dropped so an attacker
             # cannot inject a cross-tenant user into SectionServer (which feeds
