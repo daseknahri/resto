@@ -74,6 +74,14 @@ SIGNUP_PLANS = {"basic": "starter", "starter": "starter", "menu_whatsapp": "star
                 "pro": "pro", "full_pos": "pro"}
 
 logger = logging.getLogger(__name__)
+
+
+def _dict_body(request):
+    """Next38 A fresh: a non-object JSON body (list/string/number)
+    crashed ``data.get`` -- a 500 on the public signup door and on
+    every admin billing door below. Only an object body proceeds."""
+    data = getattr(request, "data", None)
+    return data if isinstance(data, dict) else None
 _SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,48}[a-z0-9])?$")
 
 
@@ -315,10 +323,22 @@ class PublicSignupView(APIView):
     throttle_classes = [PublicSignupThrottle]
 
     def post(self, request):
-        data = request.data or {}
-        if str(data.get("hp") or "").strip():
+        data = _dict_body(request)
+        if data is None:
             return Response({"detail": "Invalid submission."}, status=status.HTTP_400_BAD_REQUEST)
-        if not _verify_captcha(str(data.get("captcha_token") or ""), request):
+        # Next38 A carried: hp=0/False str()-coerced to an empty
+        # honeypot and passed; a list captcha token was stringified
+        # into the verifier. Both fields are text or refused.
+        _hp = data.get("hp")
+        if _hp is not None and (not isinstance(_hp, str) or _hp.strip()):
+            return Response({"detail": "Invalid submission."}, status=status.HTTP_400_BAD_REQUEST)
+        _captcha = data.get("captcha_token")
+        if _captcha is not None and not isinstance(_captcha, str):
+            return Response(
+                {"detail": "Captcha verification failed.", "code": "captcha_failed"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not _verify_captcha(_captcha or "", request):
             return Response(
                 {"detail": "Captcha verification failed.", "code": "captcha_failed"},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -1110,7 +1130,12 @@ class AdminRecordCashView(APIView):
     def post(self, request, invoice_id):
         # Next11 A fresh: str() coerced a list/dict note into the
         # ledger + audit ("['x']"). Text fields must be text.
-        _data = request.data or {}
+        _data = _dict_body(request)
+        if _data is None:
+            return Response(
+                {"detail": "Request body must be an object."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         for _field in ("note", "method"):
             if _data.get(_field) is not None and not isinstance(_data.get(_field), str):
                 return Response(
@@ -1143,7 +1168,13 @@ class AdminVoidInvoiceView(APIView):
     def post(self, request, invoice_id):
         # Next11 A fresh: reason=["x"] passed the required-reason
         # audit gate as "['x']". The reason must be text.
-        _reason = (request.data or {}).get("reason")
+        _body = _dict_body(request)
+        if _body is None:
+            return Response(
+                {"detail": "Request body must be an object."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        _reason = _body.get("reason")
         if _reason is not None and not isinstance(_reason, str):
             return Response(
                 {"detail": "reason must be text."},
@@ -1170,7 +1201,13 @@ class AdminReversePaymentView(APIView):
     permission_classes = [IsAuthenticated, IsPlatformAdmin]
 
     def post(self, request, invoice_id):
-        _reason = (request.data or {}).get("reason")
+        _body = _dict_body(request)
+        if _body is None:
+            return Response(
+                {"detail": "Request body must be an object."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        _reason = _body.get("reason")
         if _reason is not None and not isinstance(_reason, str):
             return Response(
                 {"detail": "reason must be text."},
@@ -1198,7 +1235,13 @@ class AdminReissueInvoiceView(APIView):
     permission_classes = [IsAuthenticated, IsPlatformAdmin]
 
     def post(self, request, invoice_id):
-        _reason = (request.data or {}).get("reason")
+        _body = _dict_body(request)
+        if _body is None:
+            return Response(
+                {"detail": "Request body must be an object."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        _reason = _body.get("reason")
         if _reason is not None and not isinstance(_reason, str):
             return Response(
                 {"detail": "reason must be text."},
@@ -1226,7 +1269,12 @@ class AdminHealInvoicePeriodView(APIView):
     permission_classes = [IsAuthenticated, IsPlatformAdmin]
 
     def post(self, request, invoice_id):
-        _data = request.data or {}
+        _data = _dict_body(request)
+        if _data is None:
+            return Response(
+                {"detail": "Request body must be an object."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         for _field in ("reason", "period_end"):
             if _data.get(_field) is not None and not isinstance(
                     _data.get(_field), str):
@@ -1258,7 +1306,12 @@ class AdminHealInvoiceAmountView(APIView):
     permission_classes = [IsAuthenticated, IsPlatformAdmin]
 
     def post(self, request, invoice_id):
-        _data = request.data or {}
+        _data = _dict_body(request)
+        if _data is None:
+            return Response(
+                {"detail": "Request body must be an object."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         # Next36 A fresh: reason shared amount's numeric allowance,
         # so reason=123 str()-coerced to "123" and passed the
         # required-reason gate, bypassing the service strict reason.
