@@ -1519,7 +1519,12 @@ class CustomerGoogleAuthView(APIView):
     throttle_classes = [CustomerGoogleAuthThrottle]
 
     def post(self, request):
-        credential = (request.data.get("credential") or "").strip()
+        # Next34 C carried: a non-string credential crashed .strip()
+        # (500); it is a missing credential, judged below.
+        credential, _cred_err = _strict_text_value(
+            request.data, "credential", 10000)
+        if _cred_err:
+            return _cred_err
         if not credential:
             return Response({"detail": "Google credential is required."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -2411,8 +2416,16 @@ class OwnerStaffListCreateView(APIView):
     def post(self, request, *args, **kwargs):
         tenant = getattr(request, "tenant", None)
 
-        name = (request.data.get("name") or "").strip()
-        email = (request.data.get("email") or "").strip().lower()
+        # Next34 C carried: non-string staff name/email crashed
+        # .strip() (500) instead of the required-field refusal.
+        name, _name_err = _strict_text_value(request.data, "name", 200)
+        if _name_err:
+            return _name_err
+        email, _email_err = _strict_text_value(
+            request.data, "email", 254)
+        if _email_err:
+            return _email_err
+        email = email.lower()
 
         if not name or len(name) < 2:
             return Response({"detail": "Name must be at least 2 characters.", "code": "name_required"}, status=status.HTTP_400_BAD_REQUEST)
@@ -14615,7 +14628,12 @@ class CustomerLinkReferralView(APIView):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
         customer = request.user
 
-        code = (request.data.get("code") or "").strip().upper()
+        # Next34 C carried: a non-string referral code crashed
+        # .strip() (500); refuse as bad_code.
+        code, _code_err = _strict_text_value(request.data, "code", 64)
+        if _code_err:
+            return _code_err
+        code = code.upper()
         if not code:
             return Response({"detail": "code is required."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -17355,12 +17373,19 @@ class AdminDeliveryJobActionView(APIView):
                 DeliveryActionError as _DAErrA,
                 manual_assign_delivery_job as _manual_assign,
             )
+            # Next34 C fresh: the strict-text error was swallowed
+            # ([0] or ""), silently dropping a malformed override
+            # reason instead of refusing the assign.
+            _override_text, _override_err = _strict_text_value(
+                request.data, "override_reason", 300)
+            if _override_err:
+                return _override_err
             try:
                 job, _prev_driver_id = _manual_assign(
                     job_id, request.data.get("driver_id"),
                     actor_user_id=getattr(request.user, "id", None),
                     actor_role="admin",
-                    override_reason=_strict_text_value(request.data, "override_reason", 300)[0] or "",
+                    override_reason=_override_text or "",
                 )
             except _DAErrA as _e:
                 return Response(
