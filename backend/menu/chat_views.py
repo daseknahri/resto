@@ -45,7 +45,25 @@ class StaffChatView(APIView):
         return Response({"results": [_serialize(m) for m in msgs]})
 
     def post(self, request):
-        body = str(request.data.get("body") or "").strip()[:1000]
+        # Heavy37-D: a list/dict/number body str()-coerced into a
+        # stored + broadcast staff message ("['x']"), an overlong
+        # message silently truncated at the column bound, and a
+        # direct-call non-object body crashed .get (500). Text
+        # only, refuse overlong, nothing stored on refusal.
+        if not isinstance(getattr(request, "data", None), dict):
+            return Response(
+                {"detail": "Request body must be a JSON object.",
+                 "code": "invalid_body"}, status=400)
+        raw_body = request.data.get("body")
+        if raw_body is not None and not isinstance(raw_body, str):
+            return Response(
+                {"detail": "body must be text.", "code": "bad_body"},
+                status=400)
+        body = (raw_body or "").strip()
+        if len(body) > 1000:
+            return Response(
+                {"detail": "Message must be at most 1000 characters.",
+                 "code": "body_too_long"}, status=400)
         if not body:
             return Response({"detail": "Message is empty.", "code": "empty"}, status=400)
         user = request.user

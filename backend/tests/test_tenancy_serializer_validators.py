@@ -163,10 +163,11 @@ class ValidateReceiptMessageTests(SimpleTestCase):
     def test_whitespace_stripped(self):
         self.assertEqual(_s().validate_receipt_message("  hi  "), "hi")
 
-    def test_truncated_to_300(self):
-        long_msg = "a" * 400
-        result = _s().validate_receipt_message(long_msg)
-        self.assertEqual(len(result), 300)
+    def test_overlong_refuses_not_truncates(self):
+        # Heavy37-D pin flip: silent truncation aliased fiscal
+        # text differing only past the cut; refuse instead.
+        with self.assertRaises(ValidationError):
+            _s().validate_receipt_message("a" * 400)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

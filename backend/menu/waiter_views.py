@@ -71,6 +71,12 @@ class WaiterCallCreateView(APIView):
     throttle_classes = [WaiterCallThrottle]
 
     def post(self, request):
+        # Heavy37-D: direct-call non-object body crashed .get
+        # (500) before the text-lane guard below.
+        if not isinstance(getattr(request, "data", None), dict):
+            return Response(
+                {"detail": "Request body must be a JSON object.",
+                 "code": "invalid_body"}, status=400)
         # Heavy31-D: list table/note str()-coerced into the stored
         # call note / slug probe. Text lanes refuse bad_<field>.
         for _field in ("table", "table_slug", "note"):
@@ -80,7 +86,14 @@ class WaiterCallCreateView(APIView):
                     {"detail": f"{_field} must be text.",
                      "code": f"bad_{_field}"}, status=400)
         table_slug = str(request.data.get("table") or request.data.get("table_slug") or "").strip()
-        note = str(request.data.get("note") or "").strip()[:200]
+        # Heavy37-D: overlong note silently truncated at the
+        # column bound -- the stored/broadcast reason differed
+        # from what the customer sent. Refuse before any lookup.
+        note = str(request.data.get("note") or "").strip()
+        if len(note) > 200:
+            return Response(
+                {"detail": "note must be at most 200 characters.",
+                 "code": "bad_note"}, status=400)
         if not table_slug:
             return Response({"detail": "A table is required.", "code": "table_required"}, status=400)
 
