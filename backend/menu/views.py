@@ -22744,18 +22744,20 @@ class DrawerOpenView(APIView):
     permission_classes = [IsTenantOwner]
 
     def post(self, request, *args, **kwargs):
-        # Next41 C carried: drawer-open note str()-coerced garbage into
-        # the session note. Refuse bad_<key> before any lookup/mutation.
+        # Next41 C carried: drawer-open note str()-coerced garbage
+        # into the session note ("['x']" stored). Refuse bad_note
+        # before any lookup/mutation; a numeric note still coerces
+        # (pinned next9: note=123 opens, does not 500).
         if not isinstance(request.data, dict):
             return Response({"detail": "Request body must be an object."},
                             status=status.HTTP_400_BAD_REQUEST)
-        for _field in ("note",):
-            _raw_text = request.data.get(_field)
-            if _raw_text is not None and not isinstance(_raw_text, str):
-                return Response(
-                    {"detail": f"{_field} must be a string.",
-                     "code": f"bad_{_field}"},
-                    status=status.HTTP_400_BAD_REQUEST)
+        _note_raw = request.data.get("note")
+        if _note_raw is not None and not isinstance(
+                _note_raw, (str, int, float)) or isinstance(
+                _note_raw, bool):
+            return Response({"detail": "note must be a string.",
+                             "code": "bad_note"},
+                            status=status.HTTP_400_BAD_REQUEST)
         opening_float_raw = request.data.get("opening_float", "0")
         try:
             # Next9 B: bool became 1.00 and sub-cent floats rounded
