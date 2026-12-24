@@ -665,8 +665,17 @@ def _idem_norm_int(value, default=0):
     # floats / digit strings keep matching their int spelling.
     if isinstance(value, bool) or isinstance(value, (list, tuple, dict)):
         return -1_000_000 - _idem_bad_lane_hash(value)
+    # Next41 B fresh: int lanes crashed the fingerprint (computed
+    # before the replay try-block, so a 500) -- Decimal
+    # NaN/Infinity raised in to_integral_value/int(), a
+    # >4300-digit qty string raised in int(), a huge int raised
+    # in json.dumps. Anything beyond a sane lane bound is
+    # garbage-distinct; clean qty/seat/course/option/redeem
+    # values are far inside it.
+    if isinstance(value, int) and abs(value) > 10 ** 15:
+        return -1_000_000 - _idem_bad_lane_hash(value)
     if isinstance(value, float):
-        if value.is_integer():
+        if value.is_integer() and abs(value) <= 10 ** 15:
             return int(value)
         return -1_000_000 - _idem_bad_lane_hash(value)
     # Next39 B fresh: a garbage string ("abc", "1.5") fell back to
@@ -677,11 +686,13 @@ def _idem_norm_int(value, default=0):
         return default
     if isinstance(value, str):
         _raw = value.strip()
-        if not re.fullmatch(r"[+-]?\d+", _raw):
+        if not re.fullmatch(r"[+-]?\d+", _raw) or len(
+                _raw.lstrip("+-")) > 15:
             return -1_000_000 - _idem_bad_lane_hash(value)
         return int(_raw)
     if isinstance(value, Decimal):
-        if value == value.to_integral_value():
+        if (value.is_finite() and abs(value) <= 10 ** 15
+                and value == value.to_integral_value()):
             return int(value)
         return -1_000_000 - _idem_bad_lane_hash(value)
     try:
@@ -691,8 +702,13 @@ def _idem_norm_int(value, default=0):
 
 
 def _idem_bad_lane_hash(value) -> int:
+    try:
+        raw = repr(value)
+    except Exception:
+        # Next41 B fresh: repr() of a >4300-digit int raises.
+        raw = f"{type(value).__name__}:huge"
     return int(hashlib.sha256(
-        repr(value).encode("utf-8")).hexdigest()[:8], 16)
+        raw.encode("utf-8", "surrogatepass")).hexdigest()[:8], 16)
 
 
 def _idem_norm_money(value) -> str:
@@ -729,6 +745,20 @@ def _idem_norm_text(value) -> str:
     return re.sub(r"\s+", " ", value).strip().lower()
 
 
+def _idem_norm_slug(value) -> str:
+    # Next41 B fresh: item/branch slugs fingerprinted lower-cased
+    # while checkout resolves them exact-case (slug="TAGINE" is
+    # items_unavailable, branch="MAIN" branch_unavailable), so a
+    # case-changed replay returned the first order. Strip only;
+    # case is part of the lane. (table_slug stays lower-cased:
+    # its serializer lower-cases before lookup.)
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{value!r}"
+    return value.strip()
+
+
 def _idem_norm_phone(value) -> str:
     # Next38 B carried: str() collapsed a numeric phone (612345678)
     # and a list phone onto the clean digit string, so a same-key
@@ -736,6 +766,14 @@ def _idem_norm_phone(value) -> str:
     if value is None or value == "":
         return ""
     if not isinstance(value, str):
+        return f"bad:{value!r}"
+    # Next41 B fresh: letter garbage digit-stripped onto missing
+    # ("abc" -> "") or the clean phone ("+212612345678x"), while
+    # checkout refuses it -- a same-key replay returned the first
+    # order. Only the serializer's phone alphabet respells clean.
+    if not re.fullmatch(r"[0-9+\-\s()]+", value.strip()) or (
+            value.strip().count("+") > 1
+            or ("+" in value.strip() and not value.strip().startswith("+"))):
         return f"bad:{value!r}"
     digits = re.sub(r"\D", "", value)
     return digits[-9:] if len(digits) >= 9 else digits
@@ -861,7 +899,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         if _slug_raw is None or _slug_raw == "":
             _slug_raw = entry.get("dish_slug")
         items.append([
-            _idem_norm_text(_slug_raw),
+            _idem_norm_slug(_slug_raw),
             _idem_norm_int(entry.get("qty"), 1),
             option_ids,
             _idem_norm_text(entry.get("note")),
@@ -881,7 +919,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "items": items,
         "fulfillment_type": _idem_norm_text(data.get("fulfillment_type")),
         "table_slug": _idem_norm_text(data.get("table_slug")),
-        "branch": _idem_norm_text(data.get("branch")),
+        "branch": _idem_norm_slug(data.get("branch")),
         "customer_name": _idem_norm_text(data.get("customer_name")),
         "customer_phone": _idem_norm_phone(data.get("customer_phone")),
         "delivery_address": _idem_norm_text(data.get("delivery_address")),
