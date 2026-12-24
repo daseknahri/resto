@@ -34,8 +34,10 @@
           <p class="text-base font-bold text-white leading-snug">{{ dish.name }}</p>
           <!-- Base price + optional flash-sale strikethrough -->
           <div class="mt-0.5 flex items-baseline gap-1.5">
-            <span v-if="flashSalePct" class="text-[11px] tabular-nums text-amber-200/50 line-through">{{ fmtPrice(dish.price) }}</span>
+            <span v-if="isQuoteMode(dish) || isPriceOnRequest(dish)" class="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('menu.priceOnRequest') }}</span>
+            <span v-else-if="flashSalePct" class="text-[11px] tabular-nums text-amber-200/50 line-through">{{ fmtPrice(dish.price) }}</span>
             <span
+              v-if="!isQuoteMode(dish) && !isPriceOnRequest(dish)"
               class="text-sm font-bold tabular-nums"
               :class="flashSalePct ? 'text-amber-400' : 'text-[var(--color-secondary)]'"
             >{{ fmtPrice(flashSalePct ? dishSalePrice(dish.price) : dish.price) }}</span>
@@ -184,7 +186,7 @@
 import { ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
 import { useFocusTrap } from '../composables/useFocusTrap';
-import { formatWeightQty, isWeightMode, optionDisplayPrice, variantAvailable } from '../lib/shopCatalog';
+import { formatWeightQty, isPriceOnRequest, isQuoteMode, isWeightMode, optionDisplayPrice, variantAvailable } from '../lib/shopCatalog';
 
 const { t } = useI18n();
 // Free-form owner tags have no i18n key: fall back to the raw tag, never the key.

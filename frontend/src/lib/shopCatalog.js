@@ -21,10 +21,14 @@ export function isQuoteMode(dish) {
 /** Cover + gallery, deduped, blanks dropped, max 9 (cover + 8). */
 export function galleryImages(dish) {
   const urls = [];
-  for (const raw of [dish?.image_url, ...(dish?.gallery_urls || [])]) {
+  // Heavy32 C: a legacy string gallery_urls spread into single chars;
+  // whitespace/quote/backslash URLs are malformed (backend refuses).
+  const gallery = Array.isArray(dish?.gallery_urls) ? dish.gallery_urls : [];
+  for (const raw of [dish?.image_url, ...gallery]) {
     const url = String(raw || "").trim();
     // Heavy24 C: legacy rows may carry script/data URLs — never render.
     if (/^(javascript|data|vbscript):/i.test(url)) continue;
+    if (/[\s"'<>\\]/.test(url)) continue;
     if (url && !urls.includes(url)) urls.push(url);
   }
   return urls.slice(0, 9);
@@ -33,7 +37,10 @@ export function galleryImages(dish) {
 export function variantAvailable(option) {
   if (!option) return false;
   if (option.is_available === false) return false;
-  if (option.stock_qty != null && Number(option.stock_qty) <= 0) return false;
+  // Heavy32 C: garbage stock ("abc"/NaN) read as available.
+  if (option.stock_qty != null
+      && (!Number.isFinite(Number(option.stock_qty))
+        || Number(option.stock_qty) <= 0)) return false;
   return true;
 }
 
@@ -135,7 +142,10 @@ export function stepLineQty(line, direction) {
   const packStep = Number(line?.pack_step_qty) > 0 ? Number(line.pack_step_qty) : 1;
   const packMin = Number(line?.pack_min_qty) > 0 ? Number(line.pack_min_qty) : 1;
   if (direction < 0 && qty <= packMin) return null;
-  return { qty: Math.min(999, Math.max(packMin, qty + direction * packStep)),
+  // Heavy32 C: the 999 cap landed off-step (996 + step 6 -> 999),
+  // which checkout refuses; cap at the largest on-step qty <= 999.
+  const cap = Math.floor(999 / packStep) * packStep;
+  return { qty: Math.min(cap, Math.max(packMin, qty + direction * packStep)),
     qty_decimal: null };
 }
 
@@ -155,6 +165,7 @@ export function dishMatchesSearch(dish, query) {
   const values = [
     dish?.name, dish?.description, dish?.slug,
     dish?.attributes?.sku, dish?.attributes?.barcode, dish?.attributes?.brand,
+    dish?.attributes?.unit,
   ];
   for (const opt of dish?.options || []) {
     values.push(opt?.sku, opt?.barcode, opt?.name, opt?.brand, opt?.unit_label);
@@ -214,9 +225,10 @@ export function findDuplicateCodes(dishes) {
 /** Gallery URLs: trim, drop unsafe/whitespace, dedupe, cap (backend max 8). */
 export function normalizeGalleryUrls(urls, max = 8) {
   const out = [];
-  for (const raw of urls || []) {
+  // Heavy32 C: a string iterated into single-char "URLs".
+  for (const raw of Array.isArray(urls) ? urls : []) {
     const url = String(raw || "").trim();
-    if (!url || /\s/.test(url)) continue;
+    if (!url || /[\s"'<>\\]/.test(url)) continue;
     if (/^(javascript|data|vbscript):/i.test(url)) continue;
     if (!out.includes(url)) out.push(url);
   }
@@ -291,7 +303,9 @@ export function snapPackQty(dish, qty) {
   const minimum = packMinOf(dish);
   const raw = Number(qty) > 0 ? Number(qty) : minimum;
   const snapped = Math.round(raw / step) * step;
-  return Math.min(999, Math.max(minimum, snapped));
+  // Heavy32 C: cap on-step (999 % step != 0 was refused at checkout).
+  const cap = Math.max(minimum, Math.floor(999 / step) * step);
+  return Math.min(cap, Math.max(minimum, snapped));
 }
 
 /** Seed fields for a pack cart line, or null when no pack rules. */

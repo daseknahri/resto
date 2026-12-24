@@ -6849,6 +6849,9 @@ class MarketplaceMenuView(APIView):
                         effective_unit_price as _mkt_eff_price,
                         happy_hour_payload as _mkt_hh_payload,
                     )
+                    from menu.shop_pricing import (
+                        price_hidden_public as _mkt_price_hidden,
+                    )
                     from menu.views import _profile_now as _mkt_profile_now
                     _mkt_menu_now = _mkt_profile_now(profile)
                     _mkt_menu_active_hh = _mkt_get_hh(_mkt_menu_now)
@@ -6876,6 +6879,11 @@ class MarketplaceMenuView(APIView):
                                 "dishes": [],
                             }
 
+                        # Heavy32 C: shop fields must reach the
+                        # marketplace page or its quote/weight/pack/
+                        # absolute guards are dead and hidden stored
+                        # prices show + cart-price there.
+                        _mkt_hidden = _mkt_price_hidden(dish)
                         option_groups = []
                         for og in dish.option_groups.all():
                             option_groups.append({
@@ -6893,10 +6901,21 @@ class MarketplaceMenuView(APIView):
                                         "id": opt.id,
                                         "name": opt.name,
                                         "name_i18n": opt.name_i18n or {},
-                                        "price_delta": str(opt.price_delta),
+                                        "price_delta": (
+                                            None if _mkt_hidden
+                                            else str(opt.price_delta)),
+                                        "price_absolute": (
+                                            None if _mkt_hidden
+                                            or opt.price_absolute is None
+                                            else str(opt.price_absolute)),
+                                        "sku": opt.sku or "",
+                                        "barcode": opt.barcode or "",
+                                        "brand": opt.brand or "",
+                                        "unit_label": opt.unit_label or "",
+                                        "stock_qty": opt.stock_qty,
+                                        "image_url": opt.image_url or "",
+                                        "is_available": opt.is_available,
                                     }
-                                    # DishOption has no is_available field — every option
-                                    # is selectable, so list them all.
                                     for opt in og.options.all()
                                 ],
                             })
@@ -6909,9 +6928,38 @@ class MarketplaceMenuView(APIView):
                             "name_i18n": dish.name_i18n or {},
                             "description": dish.description or "",
                             "description_i18n": dish.description_i18n or {},
-                            "price": str(dish.price),
-                            "effective_price": str(_mkt_eff),
-                            "happy_hour": _mkt_hh_payload(_mkt_rule),
+                            "price": None if _mkt_hidden else str(dish.price),
+                            "effective_price": (
+                                None if _mkt_hidden else str(_mkt_eff)),
+                            "happy_hour": (
+                                None if _mkt_hidden
+                                else _mkt_hh_payload(_mkt_rule)),
+                            "selling_mode": dish.selling_mode or "piece",
+                            "price_visibility": (
+                                dish.price_visibility or "public"),
+                            "gallery_urls": (
+                                dish.gallery_urls
+                                if isinstance(dish.gallery_urls, list)
+                                else []),
+                            "unit_step": (
+                                str(dish.unit_step)
+                                if dish.unit_step is not None else None),
+                            "min_qty": (
+                                str(dish.min_qty)
+                                if dish.min_qty is not None else None),
+                            "weight_tolerance_pct": (
+                                str(dish.weight_tolerance_pct)
+                                if dish.weight_tolerance_pct is not None
+                                else None),
+                            "pack_min_qty": dish.pack_min_qty,
+                            "pack_step_qty": dish.pack_step_qty,
+                            "stock_on_confirmation": bool(
+                                dish.stock_on_confirmation),
+                            "stock_qty": dish.stock_qty,
+                            "attributes": (
+                                dish.attributes
+                                if isinstance(dish.attributes, dict)
+                                else {}),
                             "currency": dish.currency or "USD",
                             "image_url": dish.image_url or "",
                             "tags": dish.tags or [],
@@ -7487,8 +7535,15 @@ class MarketplacePlaceOrderView(APIView):
                     )
                     if _line_err:
                         return Response(_line_err, status=status.HTTP_400_BAD_REQUEST)
+                    # Heavy32 C: int(2.5)/int(True) truncated a
+                    # fractional/bool qty into a sellable one.
+                    _raw_qty = it.get("qty", 1)
+                    if isinstance(_raw_qty, bool) or (
+                            isinstance(_raw_qty, float)
+                            and not _raw_qty.is_integer()):
+                        return Response({"detail": "Each item quantity must be a whole number.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
                     try:
-                        qty = max(1, min(99, int(it.get("qty", 1))))
+                        qty = max(1, min(99, int(_raw_qty)))
                     except (TypeError, ValueError):
                         return Response({"detail": "Each item quantity must be a whole number.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
                     # Heavy27 C: selling-mode truth (weight kg estimate +

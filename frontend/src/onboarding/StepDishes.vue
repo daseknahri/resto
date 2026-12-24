@@ -2629,6 +2629,13 @@ const validateOptionGroups = (dish) => {
         setRowError(dish.local_id, groupOptionFieldKey(group, opt, "price_absolute"), t("stepDishes.extraPriceMin"));
         valid = false;
       }
+      // Heavy32 C: grouped variant stock had no client validation
+      // (ungrouped rows did) — negative/fractional hit a server 400.
+      if (opt.stock_qty != null && opt.stock_qty !== ""
+          && (!Number.isInteger(Number(opt.stock_qty)) || Number(opt.stock_qty) < 0)) {
+        setRowError(dish.local_id, groupOptionFieldKey(group, opt, "stock_qty"), t("stepDishes.variantStockInvalid"));
+        valid = false;
+      }
     }
   }
   return valid;
@@ -3168,12 +3175,14 @@ const cloneDish = (localId) => {
     stock_qty: null,                      // A3-17: never inherit the live stock count
     is_available: true,                   // A3-17: a clone of a sold-out dish must not be born sold-out
     slug: "",                             // auto-generated on save
-    options: original.options.map((o) => ({ ...o, id: undefined, local_id: crypto.randomUUID() })),
+    // Heavy32 C: variant stock/availability reset like dish stock
+    // (A3-17) — a clone must not inherit a sold-out variant count.
+    options: original.options.map((o) => ({ ...o, id: undefined, local_id: crypto.randomUUID(), stock_qty: null, is_available: true })),
     option_groups: original.option_groups.map((g) => ({
       ...g,
       id: undefined,
       local_id: crypto.randomUUID(),
-      options: (g.options || []).map((o) => ({ ...o, id: undefined, local_id: crypto.randomUUID() })),
+      options: (g.options || []).map((o) => ({ ...o, id: undefined, local_id: crypto.randomUUID(), stock_qty: null, is_available: true })),
     })),
   });
   // Insert right after the original
