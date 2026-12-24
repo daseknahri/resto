@@ -607,13 +607,47 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         # `tags` feeds the public marketplace filter (a list comprehension over it), so a
         # non-list scalar would 500 the listing. Reject non-lists at the write and normalize
         # entries to trimmed, capped, non-empty strings.
+        # Next56 A fresh: entries were str()-coerced (123 -> "123",
+        # True -> "True", {"x": 1} -> "{'x': 1}") and truncated at
+        # 50 chars, with no bound on the tag count -- garbage stored
+        # verbatim into the public filter. Real strings within
+        # bounds only; blank entries still drop.
         if value in (None, ""):
             return []
         if not isinstance(value, list):
             raise serializers.ValidationError("Tags must be a list.", code="tags_invalid")
-        return [str(t).strip()[:50] for t in value if str(t).strip()]
+        if len(value) > 50:
+            raise serializers.ValidationError(
+                "At most 50 tags are allowed.", code="tags_invalid")
+        cleaned = []
+        for entry in value:
+            if not isinstance(entry, str):
+                raise serializers.ValidationError(
+                    "Tags must be strings.", code="tags_invalid")
+            entry = entry.strip()
+            if not entry:
+                continue
+            if len(entry) > 50:
+                raise serializers.ValidationError(
+                    "Each tag must be 50 characters or fewer.",
+                    code="tags_invalid")
+            cleaned.append(entry)
+        return cleaned
+
+    def _validate_bounded_text(self, value, bound, label):
+        # Next56 A fresh: fiscal/receipt text silently truncated at
+        # the column bound, so a printed facture could carry a
+        # clipped legal name / RC / IF / patente. Refuse overlong.
+        text = str(value or "").strip()
+        if len(text) > bound:
+            raise serializers.ValidationError(
+                f"{label} must be {bound} characters or fewer.",
+                code="text_too_long")
+        return text
 
     def validate_receipt_message(self, value):
+        # Thank-you note: truncation pinned (serializer field
+        # max_length=300 already refuses overlong via the API).
         return str(value or "").strip()[:300]
 
     def validate_ice(self, value):
@@ -630,16 +664,16 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         return v
 
     def validate_legal_name(self, value):
-        return str(value or "").strip()[:200]
+        return self._validate_bounded_text(value, 200, "Legal name")
 
     def validate_rc_number(self, value):
-        return str(value or "").strip()[:40]
+        return self._validate_bounded_text(value, 40, "RC number")
 
     def validate_if_number(self, value):
-        return str(value or "").strip()[:40]
+        return self._validate_bounded_text(value, 40, "IF number")
 
     def validate_patente_number(self, value):
-        return str(value or "").strip()[:40]
+        return self._validate_bounded_text(value, 40, "Patente number")
 
     def validate_winback_inactive_weeks(self, value):
         v = int(value) if value is not None else 4
