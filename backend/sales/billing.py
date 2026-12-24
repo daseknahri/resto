@@ -1664,6 +1664,14 @@ def cash_instructions(tenant, invoice) -> dict:
         or getattr(settings, "DELIVERY_SUPPORT_WHATSAPP", "")
         or ""
     )
+    # Heavy36-D: any non-empty env string read as "configured" and
+    # Arabic-Indic digits were shown/linked verbatim (dead wa.me).
+    # Canonicalise decimal digits; only a plausible 7-15 digit
+    # number is configured, anything else is honestly unset.
+    from accounts.phone import ascii_phone_digits
+
+    _digits = ascii_phone_digits(number)
+    number = f"+{_digits}" if 7 <= len(_digits) <= 15 else ""
     return {
         "method": "cash",
         "whatsapp_number_configured": bool(number),
@@ -1700,7 +1708,12 @@ def bank_instructions(tenant, invoice) -> dict:
     motif and sends the proof on WhatsApp; activation is recorded by
     the admin once the transfer is seen on the account.
     """
-    rib_digits = "".join(ch for ch in os.getenv("KEPOLI_BANK_RIB", "") if ch.isdigit())
+    # Heavy36-D: isdigit() kept a 24-char Arabic-Indic/superscript
+    # RIB "configured" and shown as payable verbatim. Canonicalise
+    # decimal digits (superscript drops -> unconfigured).
+    from accounts.phone import ascii_phone_digits
+
+    rib_digits = ascii_phone_digits(os.getenv("KEPOLI_BANK_RIB", ""))
     beneficiary = os.getenv("KEPOLI_BANK_BENEFICIARY", "").strip()
     bank_name = os.getenv("KEPOLI_BANK_NAME", "").strip()
     configured = len(rib_digits) == 24 and bool(beneficiary)
@@ -1726,7 +1739,9 @@ def bank_instructions(tenant, invoice) -> dict:
 def whatsapp_reminder(tenant, invoice, arrears: dict | None = None) -> dict | None:
     """wa.me link + message the owner (or admin) can send about cash due."""
     info = cash_instructions(tenant, invoice)
-    number = "".join(ch for ch in (info["whatsapp_number"] or "") if ch.isdigit())
+    from accounts.phone import ascii_phone_digits
+
+    number = ascii_phone_digits(info["whatsapp_number"] or "")
     if invoice is None or invoice.status in (
         SubscriptionInvoice.Status.PAID,
         SubscriptionInvoice.Status.VOID,

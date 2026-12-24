@@ -236,10 +236,14 @@ def send_renewal_reminder_email(
     pay_url = (billing_url or "").strip() or (
         f"{brand_base}/signin?next=/owner/profile?tab=billing"
     )
-    _wa_digits = "".join(
-        ch for ch in (getattr(settings, "KEPOLI_CASH_WHATSAPP", "") or "")
-        if ch.isdigit()
-    )
+    # Heavy36-D: canonical + bounded (see sales.billing cash lane);
+    # a superscript/Arabic env value mailed a dead wa.me link.
+    from .phone import ascii_phone_digits
+
+    _wa_digits = ascii_phone_digits(
+        getattr(settings, "KEPOLI_CASH_WHATSAPP", "") or "")
+    if not 7 <= len(_wa_digits) <= 15:
+        _wa_digits = ""
     if loc == "fr":
         end_note = (
             f"\nVotre abonnement s'est terminé le : {subscription_end_date}\n"

@@ -485,10 +485,18 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         cleaned = (value or "").strip()
         if not cleaned:
             return ""
-        digits = "".join(ch for ch in cleaned if ch.isdigit())
+        # Heavy36-D: isdigit() accepted Arabic-Indic/superscript
+        # digits, stored verbatim as a dead tel:/wa.me number, with
+        # no length bound. ASCII digits only (write alphabet, like
+        # whatsapp below), E.164-plausible 6-15 digits.
+        digits = "".join(
+            ch for ch in cleaned if ch.isascii() and ch.isdigit())
         if len(digits) < 6:
             raise serializers.ValidationError("Phone number looks too short.", code="phone_too_short")
-        if any(ch for ch in cleaned if not (ch.isdigit() or ch in "+-() ")):
+        if len(digits) > 15:
+            raise serializers.ValidationError("Phone number looks too long.", code="phone_too_long")
+        if any(ch for ch in cleaned
+               if not ((ch.isascii() and ch.isdigit()) or ch in "+-() ")):
             raise serializers.ValidationError("Phone can only contain digits and + - ( ) characters.", code="phone_invalid_chars")
         return cleaned
 
@@ -496,7 +504,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         cleaned = (value or "").strip()
         if not cleaned:
             return ""
-        if any(ch for ch in cleaned if not (ch.isdigit() or ch in "+-() ")):
+        if any(ch for ch in cleaned
+               if not ((ch.isascii() and ch.isdigit()) or ch in "+-() ")):
             raise serializers.ValidationError("WhatsApp can only contain digits and + - ( ) characters.", code="whatsapp_invalid_chars")
         # The number must resolve to a wa.me link (same rule as the FE
         # contact link + order handoff): a bare national number with no
@@ -582,7 +591,10 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         # tenants never issue factures); a partial ICE on a printed facture
         # is worse than none, so reject malformed values at the write.
         v = "".join(str(value or "").split())
-        if v and not (v.isdigit() and len(v) == 15):
+        # Heavy36-D: a 15-char Arabic-Indic/superscript ICE passed
+        # isdigit() and printed on factures as a second spelling of
+        # the legal identifier. ASCII digits only.
+        if v and not (v.isascii() and v.isdigit() and len(v) == 15):
             raise serializers.ValidationError(
                 "ICE must be exactly 15 digits.", code="ice_invalid"
             )
@@ -1042,11 +1054,15 @@ class TenantMetaSerializer(serializers.Serializer):
             try:
                 from django.conf import settings as _settings
 
-                _digits = "".join(
-                    ch for ch in (
-                        getattr(_settings, "KEPOLI_CASH_WHATSAPP", "") or ""
-                    ) if ch.isdigit()
-                )
+                # Heavy36-D: canonical digits, plausible length
+                # only -- a superscript env value built a dead
+                # wa.me link presented as support.
+                from accounts.phone import ascii_phone_digits
+
+                _digits = ascii_phone_digits(
+                    getattr(_settings, "KEPOLI_CASH_WHATSAPP", "") or "")
+                if not 7 <= len(_digits) <= 15:
+                    _digits = ""
             except Exception:
                 _digits = ""
             out["support_whatsapp_url"] = (

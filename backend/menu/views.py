@@ -1909,8 +1909,11 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                 r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", decoded))
             # Dotted/parenthesised/spaced phones are digit+separator
             # shapes, not near-all-digit strings.
-            is_phone = len(digits) >= 9 and bool(
-                _re.fullmatch(r"[+()\-.\s\d]+", decoded))
+            # Heavy36-D: superscript digits are isdigit() but not
+            # regex \d, so a superscript phone segment was stored
+            # verbatim owner-visible. Digit-like shape counts.
+            is_phone = len(digits) >= 9 and all(
+                c.isdigit() or c in "+()-. " for c in decoded)
             _chunks = _re.split(r"[-_]", decoded)
             is_token = (
                 len(decoded) >= 24
@@ -19733,7 +19736,11 @@ class OwnerCustomerListView(APIView):
             # When the search term looks like a phone number (6+ stripped digits), use
             # the indexed customer_phone_digits column for an exact btree lookup on the
             # last 9 digits. Otherwise fall back to icontains for name/email-style terms.
-            _search_digits = "".join(c for c in search if c.isdigit())
+            # Heavy36-D: Arabic-Indic search digits never matched
+            # the ASCII customer_phone_digits key.
+            from accounts.phone import ascii_phone_digits as _apd
+
+            _search_digits = _apd(search)
             if len(_search_digits) >= 6:
                 _phone_q = Q(customer_phone_digits=_search_digits[-9:])
             else:
@@ -23489,7 +23496,11 @@ class AdminWalletListView(APIView):
         if search:
             from django.db.models import Q
             # Customer holds its own name/email/phone (there is no linked User relation).
-            _digits = "".join(c for c in search if c.isdigit())
+            # Heavy36-D: canonical search digits (see customer
+            # search lane); Arabic spelling missed the ASCII key.
+            from accounts.phone import ascii_phone_digits as _apd2
+
+            _digits = _apd2(search)
             _phone_q = Q(phone_digits=_digits[-9:]) if len(_digits) >= 5 else Q(phone__icontains=search)
             qs = qs.filter(Q(name__icontains=search) | Q(email__icontains=search) | _phone_q)
 
