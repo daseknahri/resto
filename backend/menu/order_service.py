@@ -715,33 +715,58 @@ def _idem_norm_text(value) -> str:
 
 
 def _idem_norm_phone(value) -> str:
-    digits = re.sub(r"\D", "", str(value or ""))
+    # Next38 B carried: str() collapsed a numeric phone (612345678)
+    # and a list phone onto the clean digit string, so a same-key
+    # replay with a changed garbage phone returned the first order.
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{value!r}"
+    digits = re.sub(r"\D", "", value)
     return digits[-9:] if len(digits) >= 9 else digits
 
 
 def _idem_norm_coord(value) -> str:
     """Coordinate spelling absorbed (33.5 == "33.500000"); a moved pin
     is a different dropoff and must change the fingerprint (next7-B)."""
-    if value is None or isinstance(value, bool):
+    # Next38 B carried: a list/bool coord str()-collapsed onto its
+    # repr string and a non-finite float onto "inf"; garbage coords
+    # fingerprint distinctly, numeric spellings still match.
+    if value is None or value == "":
         return ""
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return f"bad:{value!r}"
     try:
-        coord = Decimal(str(value))
+        coord = Decimal(str(value).strip())
     except Exception:
-        return str(value or "")
+        return f"bad:{value!r}"
     if not coord.is_finite():
-        return str(value or "")
+        return f"bad:{value!r}"
     return str(coord.quantize(Decimal("0.000001")))
 
 
 def _idem_norm_token(value) -> str:
     """Hash a bearer-ish token before it enters the canonical blob:
     the fingerprint only needs equality, never the raw token."""
-    raw = str(value or "").strip()
+    # Next38 B carried: a numeric token (123) hashed as the string
+    # "123", collapsing onto the real participant token lane.
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{value!r}"
+    raw = value.strip()
     return hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw else ""
 
 
 def _idem_norm_schedule(value) -> str:
-    raw = str(value or "").strip()
+    # Next38 B carried: a numeric/list scheduled_for str()-collapsed
+    # onto its digit/repr string spelling.
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{value!r}"
+    raw = value.strip()
     if not raw:
         return ""
     try:
@@ -771,14 +796,29 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
     """
     data = data if isinstance(data, dict) else {}
     items = []
-    for entry in data.get("items") or []:
+    # Next38 B fresh: the items container was iterated blindly --
+    # items="ab" fingerprinted as two char entries, a dict as its
+    # keys, an int crashed; option_ids="12" read as options {1, 2}
+    # and option_ids=5 crashed. Non-list containers and non-dict
+    # entries fingerprint distinctly instead.
+    _raw_items = data.get("items")
+    if _raw_items is not None and not isinstance(_raw_items, (list, tuple)):
+        items.append([f"bad:{_raw_items!r}"])
+        _raw_items = []
+    for entry in _raw_items or []:
         if not isinstance(entry, dict):
-            items.append([str(entry)])
+            items.append([f"bad:{entry!r}"])
             continue
-        option_ids = sorted({
-            _idem_norm_int(o, -1) for o in (entry.get("option_ids") or [])
-            if _idem_norm_int(o, -1) >= 0
-        })
+        _raw_options = entry.get("option_ids")
+        if _raw_options is None:
+            option_ids = []
+        elif isinstance(_raw_options, (list, tuple)):
+            option_ids = sorted({
+                _idem_norm_int(o, -1) for o in _raw_options
+                if _idem_norm_int(o, -1) >= 0
+            })
+        else:
+            option_ids = f"bad:{_raw_options!r}"
         items.append([
             _idem_norm_text(entry.get("slug") or entry.get("dish_slug")),
             _idem_norm_int(entry.get("qty"), 1),
