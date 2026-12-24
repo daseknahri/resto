@@ -1107,6 +1107,10 @@ def capture_delivery_commission_for_order(tenant_id, order_number):
     not the job). No job / no snapshot -> None. Best-effort callers log."""
     if tenant_id is None or not order_number:
         return None
+    # Next53 C carried: raw tenant filtered directly -- a Decimal
+    # tenant truncated onto another tenant's job, a string/>int4
+    # tenant crashed. Boundary before any lookup/movement.
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
     from .models import DeliveryJob as _DJ
 
     job = _DJ.objects.filter(tenant_id=tenant_id, order_number=order_number).first()
@@ -1340,6 +1344,11 @@ def resolve_partner_customer(tenant_id):
 
     Reads the single active TenantCustomerLink row (unlinked_at NULL).
     """
+    if tenant_id is None:
+        return None
+    # Next53 C carried: raw tenant filtered directly (Decimal
+    # truncation resolved the wrong tenant's partner).
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
     from .models import TenantCustomerLink
 
     link = (
@@ -1353,6 +1362,8 @@ def resolve_partner_customer(tenant_id):
 
 def is_partner_customer(customer_id):
     """True iff the customer is the linked partner of at least one tenant."""
+    # Next53 C carried: raw customer filtered directly.
+    customer_id = _coerce_id(customer_id, "customer")
     from .models import TenantCustomerLink
 
     return TenantCustomerLink.objects.filter(
@@ -1388,6 +1399,9 @@ def unsettled_commission(tenant_id):
     """
     from .models import PlatformBalanceTransaction as _PBT
 
+    # Next53 C carried: raw tenant filtered directly (Decimal
+    # truncation summed the wrong tenant's receivable).
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
     qs = _PBT.objects.filter(tenant_id=tenant_id, currency="MAD")
     captured = qs.filter(type=_PBT.Type.CAPTURE).aggregate(total=Sum("amount"))["total"] or 0
     rev_order = (
