@@ -88,7 +88,10 @@ class SettingsImportWipeSummaryTests(SimpleTestCase):
         with patch("sales.views.Profile") as mock_profile, \
              patch("sales.views.ProfileSerializer") as mock_ser:
             mock_profile.objects.get_or_create.return_value = (MagicMock(), True)
-            summary = self._apply({"profile": {"name": "Chez Test"}})
+            # Next43 A: unknown profile keys refuse pre-wipe; "name"
+            # is not a ProfileSerializer field, so use a real key.
+            mock_ser.return_value.fields = {"tagline": MagicMock()}
+            summary = self._apply({"profile": {"tagline": "Chez Test"}})
 
         self.assertNotIn("replaces_menu", summary)
         self.assertNotIn("replaces_tables", summary)
