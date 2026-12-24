@@ -364,7 +364,7 @@ class CustomerLoyaltyRedeemViewTests(SimpleTestCase):
         self.assertEqual(_cargs[0], 1)
         self.assertEqual(_cargs[1], Decimal("1.00"))
         self.assertEqual(_ckwargs["tx_type"], WalletTransaction.Type.LOYALTY)
-        self.assertEqual(_ckwargs["reference"], "loyalty:100pts")
+        self.assertEqual(_ckwargs["reference"], "loyalty:100pts:100req")  # heavy32-B: requested bound
         self.assertIn(":fp:", _ckwargs["idempotency_key"])
         self.assertTrue(_ckwargs["idempotency_key"].startswith("loyalty:"))
 

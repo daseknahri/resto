@@ -8318,6 +8318,11 @@ class StaffVoidOrderItemView(APIView):
                  "code": "not_clocked_in"},
                 status=status.HTTP_409_CONFLICT,
             )
+        # Heavy32 B: garbage reason text was str()-coerced into the
+        # audit column (a list stored as its repr).
+        _bad = _bad_text_field(request, "reason")
+        if _bad is not None:
+            return _bad
 
         order = Order.objects.prefetch_related("items").filter(pk=order_id).first()
         if order is None:
@@ -8375,7 +8380,13 @@ class StaffVoidOrderItemView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        reason = str(request.data.get("reason") or "")[:120]
+        reason = str(request.data.get("reason") or "")
+        if len(reason) > 120:
+            # Heavy32 B: refuse, never truncate the audited reason.
+            return Response(
+                {"detail": "reason must be at most 120 characters.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
 
         # ── Atomic: void + restock + recompute totals ─────────────────────────
         with transaction.atomic():
@@ -8846,6 +8857,11 @@ class StaffCompOrderItemView(APIView):
                  "code": "not_clocked_in"},
                 status=status.HTTP_409_CONFLICT,
             )
+        # Heavy32 B: a list reason satisfied the required-reason gate
+        # as its repr ("['goodwill']") and was stored as the audit.
+        _bad = _bad_text_field(request, "reason")
+        if _bad is not None:
+            return _bad
 
         order = Order.objects.prefetch_related("items").filter(pk=order_id).first()
         if order is None:
@@ -8897,7 +8913,13 @@ class StaffCompOrderItemView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        reason = str(request.data.get("reason") or "").strip()[:300]
+        reason = str(request.data.get("reason") or "").strip()
+        if len(reason) > 300:
+            # Heavy32 B: refuse, never truncate the audited reason.
+            return Response(
+                {"detail": "reason must be at most 300 characters.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
         if not reason:
             return Response({"detail": "A reason is required.", "code": "reason_required"},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -10363,7 +10385,11 @@ class StaffOrderPaymentView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        note = str(request.data.get("note") or "")[:120]
+        # Heavy32 B: fingerprint binds the FULL note; truncating
+        # before hashing aliased notes differing only past 120, and
+        # the note was not bound at all (changed note replayed).
+        _note_full = str(request.data.get("note") or "")
+        note = _note_full[:120]
         # Optional client-supplied idempotency key (max 128 chars).
         # If provided and a payment row for this order with that key was already
         # committed, the retry is short-circuited here and the current order
@@ -10385,7 +10411,8 @@ class StaffOrderPaymentView(APIView):
         # (full outstanding) vs an explicit partial -- see model.
         _idem_fingerprint = hashlib.sha256(
             f"{method}|"
-            f"{'full' if requested_amount is None else requested_amount}"
+            f"{'full' if requested_amount is None else requested_amount}|"
+            f"{_note_full}"
             .encode()).hexdigest()
         # Next26 B carried: reserved ledger prefixes are server-minted
         # only (cancel refunds, handed-back markers, void/comp wallet
@@ -19876,6 +19903,11 @@ class OwnerCustomerLoyaltyGrantView(APIView):
     _MAX_DELTA = 100_000   # sanity cap per single grant
 
     def post(self, request, customer_id, *args, **kwargs):
+        # Heavy32 B: garbage reason/key text was str()-coerced (a
+        # list key aliased its repr as the dedup key).
+        _bad = _bad_text_field(request, "reason", "idempotency_key")
+        if _bad is not None:
+            return _bad
         raw_delta = request.data.get("delta")
         try:
             # Heavy24 B: strict int -- int(True)=1 / int(1.9)=1 silently
@@ -19900,7 +19932,14 @@ class OwnerCustomerLoyaltyGrantView(APIView):
 
         # R7-26: the reason is part of the audit row — read it (it used to be
         # documented but never read), plus the acting user for the actor fields.
-        reason = str(request.data.get("reason") or "")[:500]
+        reason = str(request.data.get("reason") or "")
+        if len(reason) > 500:
+            # Heavy32 B: truncation aliased reasons differing only
+            # past the cut in the replay comparison. Refuse instead.
+            return Response(
+                {"detail": "reason must be at most 500 characters.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
         _actor_user_id = None
         _actor_name = ""
         _user = getattr(request, "user", None)
@@ -20250,6 +20289,11 @@ class CustomerLoyaltyRedeemView(APIView):
         _customer = customer_or_none(request)
         if _customer is None:
             return Response({"detail": "Authentication required."}, status=status.HTTP_401_UNAUTHORIZED)
+        # Heavy32 B: garbage key text was str()-coerced (int 123
+        # aliased "123" as the dedup key).
+        _bad = _bad_text_field(request, "idempotency_key")
+        if _bad is not None:
+            return _bad
         # No verified phone → no wallet: can't redeem points into wallet credit.
         if not _customer.phone_verified:
             return Response(
@@ -20300,6 +20344,29 @@ class CustomerLoyaltyRedeemView(APIView):
         except (TypeError, ValueError):
             return Response({"detail": "Invalid points value."}, status=status.HTTP_400_BAD_REQUEST)
 
+        def _redeem_prior(prior):
+            # Heavy32 B: the REQUESTED points are bound in the wallet
+            # reference (loyalty:<redeemed>pts:<requested>req), so a
+            # replay naming more points than the original request is
+            # a changed payload. Legacy rows (no req suffix) keep the
+            # heavy24-B fewer-only rule: the recorded redeemable is
+            # min(requested, balance), so more cannot be told apart
+            # from a true retry there.
+            _parts = str(prior.reference or "").split(":")
+            try:
+                _pts = int(_parts[1].replace("pts", ""))
+            except (IndexError, ValueError):
+                _pts = 0
+            _req = None
+            if len(_parts) > 2 and _parts[2].endswith("req"):
+                try:
+                    _req = int(_parts[2][:-3])
+                except ValueError:
+                    _req = None
+            if _req is not None:
+                return _pts, _requested_pts != _req
+            return _pts, bool(_pts and _requested_pts < _pts)
+
         # Idempotent replay: a retried submit (e.g. a lost-response resubmit) with the
         # same key must not redeem a second time. Checked BEFORE the threshold guard,
         # because the first redemption already spent the points — re-validating would
@@ -20343,18 +20410,9 @@ class CustomerLoyaltyRedeemView(APIView):
                 idempotency_key=_idem, type=_WTM.Type.LOYALTY, customer_id=_customer.id
             ).first()
             if _prior is not None:
-                _prior_pts = 0
-                try:
-                    _prior_pts = int(str(_prior.reference or "").split(":")[1].replace("pts", ""))
-                except (IndexError, ValueError):
-                    _prior_pts = 0
-                # Heavy24 B: a replay naming FEWER points than the
-                # recorded redemption cannot be the same payload (the
-                # recorded redeemable is min(requested, balance), so a
-                # true retry requests at least the recorded points).
-                # Refuse instead of reporting the old redemption as if
-                # the new one had happened.
-                if _prior_pts and _requested_pts < _prior_pts:
+                _prior_pts, _redeem_changed = _redeem_prior(_prior)
+                # Heavy24 B + heavy32 B: see _redeem_prior.
+                if _redeem_changed:
                     return Response(
                         {"detail": "idempotency key mismatch: already "
                                    "used for a different redemption payload",
@@ -20418,12 +20476,9 @@ class CustomerLoyaltyRedeemView(APIView):
                         idempotency_key=_idem, type=_WTM.Type.LOYALTY, customer_id=_locked.pk
                     ).first()
                     if _prior_in_block is not None:
-                        _prior_pts = 0
-                        try:
-                            _prior_pts = int(str(_prior_in_block.reference or "").split(":")[1].replace("pts", ""))
-                        except (IndexError, ValueError):
-                            _prior_pts = 0
-                        if _prior_pts and _requested_pts < _prior_pts:
+                        _prior_pts, _redeem_changed = _redeem_prior(
+                            _prior_in_block)
+                        if _redeem_changed:
                             return Response(
                                 {"detail": "idempotency key mismatch: "
                                            "already used for a different "
@@ -20448,7 +20503,8 @@ class CustomerLoyaltyRedeemView(APIView):
                 from accounts.wallet_service import credit_wallet as _credit_wallet
                 _credit_wallet(
                     _locked.pk, _credit_amount, tx_type=_WTM.Type.LOYALTY,
-                    idempotency_key=_idem, reference=f"loyalty:{_redeemable}pts",
+                    idempotency_key=_idem,
+                    reference=f"loyalty:{_redeemable}pts:{_requested_pts}req",
                     tenant_id=getattr(_dbc.tenant, "id", None),
                     note=f"Redeemed {_redeemable} loyalty points",
                 )
@@ -20469,12 +20525,10 @@ class CustomerLoyaltyRedeemView(APIView):
             # as the in-block replay path does — the old hardcoded 0 told the
             # customer "0 points redeemed, 20.00 credited" for a real redemption.
             _prior_pts = 0
+            _redeem_changed = False
             if _prior is not None:
-                try:
-                    _prior_pts = int(str(_prior.reference or "").split(":")[1].replace("pts", ""))
-                except (IndexError, ValueError):
-                    _prior_pts = 0
-            if _prior_pts and _requested_pts < _prior_pts:
+                _prior_pts, _redeem_changed = _redeem_prior(_prior)
+            if _redeem_changed:
                 return Response(
                     {"detail": "idempotency key mismatch: already used "
                                "for a different redemption payload",

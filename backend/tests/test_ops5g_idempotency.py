@@ -638,7 +638,7 @@ class LoyaltyRedeemKeySchemaNamespacingTests(SimpleTestCase):
         self.assertIn(connection.schema_name, credit_kwargs["idempotency_key"])
         self.assertEqual(credit_kwargs.get("tx_type"), WalletTransaction.Type.LOYALTY)
         # The non-idempotency `reference` field is NOT namespaced (left as the points marker).
-        self.assertEqual(credit_kwargs.get("reference"), "loyalty:100pts")
+        self.assertEqual(credit_kwargs.get("reference"), "loyalty:100pts:100req")  # heavy32-B: requested bound
 
     @patch("accounts.models.WalletTransaction.objects")
     @patch("menu.views.LoyaltyConfig.objects")
