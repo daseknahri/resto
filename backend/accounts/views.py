@@ -11606,10 +11606,20 @@ class DriverJobReleaseView(APIView):
             release_delivery_job,
         )
         from .models import DeliveryJob
+        # Next38 C fresh: a list release reason str()-coerced into
+        # the audited release_reason ("['x']"); optional text must
+        # be text, refused before the release runs.
+        _release_reason = request.data.get("reason")
+        if _release_reason is not None and not isinstance(
+                _release_reason, str):
+            return Response(
+                {"detail": "reason must be a string.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
         try:
             job = release_delivery_job(
                 job_id, customer.id,
-                reason=str(request.data.get("reason") or ""),
+                reason=_release_reason or "",
             )
         except DeliveryActionError as e:
             # Offline-queue replay: job already released by this driver.
@@ -14912,6 +14922,18 @@ class AdminDriverApprovalView(APIView):
     def _post_locked(self, request, driver_id, approve, suspend, lock):
         from django.utils import timezone as _tz
         from .models import Customer
+        # Next38 C carried: the rejection/suspend reason str()-
+        # coerced garbage into driver_rejection_reason ("['x']")
+        # while revoking the driver anyway. Refuse non-text before
+        # any lookup/mutation on the decline paths.
+        if not approve:
+            _reject_reason = request.data.get("reason")
+            if _reject_reason is not None and not isinstance(
+                    _reject_reason, str):
+                return Response(
+                    {"detail": "reason must be a string.",
+                     "code": "bad_reason"},
+                    status=status.HTTP_400_BAD_REQUEST)
         try:
             driver = Customer.objects.get(pk=driver_id)
         except Customer.DoesNotExist:
@@ -15650,14 +15672,25 @@ class AdminResolveFrozenJobView(APIView):
 
         _action_raw = request.data.get("action") or ""
         action = _action_raw.strip() if isinstance(_action_raw, str) else ""
+        # Next38 C fresh: this admin door str()-coerced a list
+        # food_transfer_note / reason, so its repr passed the
+        # required-note/reason gates in resolve_frozen_job and was
+        # stored (the sibling action door already refuses).
+        for _text_key in ("food_transfer_note", "reason"):
+            _text_raw = request.data.get(_text_key)
+            if _text_raw is not None and not isinstance(_text_raw, str):
+                return Response(
+                    {"detail": f"{_text_key} must be a string.",
+                     "code": f"bad_{_text_key}"},
+                    status=status.HTTP_400_BAD_REQUEST)
         try:
             job = resolve_frozen_job(
                 job_id,
                 action=action,
                 driver_id=request.data.get("driver_id"),
-                food_transfer_note=str(
+                food_transfer_note=(
                     request.data.get("food_transfer_note") or ""),
-                reason=str(request.data.get("reason") or ""),
+                reason=request.data.get("reason") or "",
                 actor_user_id=getattr(request.user, "id", None),
             )
         except FrozenResolutionError as e:
