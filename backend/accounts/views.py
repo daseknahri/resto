@@ -216,6 +216,29 @@ def _strict_positive_id(raw):
     return None
 
 
+def _strict_count_value(raw, *, default, minimum, maximum):
+    """Next43 C: a bounded count (voucher count / expires_days) was
+    int()-truncated, clamped or defaulted on garbage (2.5 -> 2,
+    True -> 1, 51 -> 50, "x" -> 1), minting a batch the admin never
+    asked for. Real ints (and digit strings from form clients)
+    inside the bound only; anything else returns None."""
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not (text and len(text) <= 9 and text.isascii()
+                and text.isdigit()):
+            return None
+        value = int(text)
+    else:
+        return None
+    return value if minimum <= value <= maximum else None
+
+
 def _customer_row_lock(customer):
     """Context manager yielding the Customer row re-read under lock.
 
@@ -5132,20 +5155,39 @@ class AdminWalletVoucherView(APIView):
                  "code": "wallet_real_money_disabled"},
                 status=status.HTTP_403_FORBIDDEN)
 
+        # Next43 C carried: strict after the licence gate (the gate
+        # above stays first -- clean and garbage alike 403 while the
+        # wallet is OFF). Note/count/expiry/idempotency garbage was
+        # str()/int()-coerced, clamped or truncated into a minted
+        # batch; refuse bad_<key> before any mint or dedup claim.
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object.",
+                             "code": "bad_body"},
+                            status=status.HTTP_400_BAD_REQUEST)
         amount = _strict_money_value(request.data.get("amount"))
         if amount is None:
-            return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "Invalid amount.", "code": "bad_amount"}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0"):
-            return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "Amount must be positive.", "code": "bad_amount"}, status=status.HTTP_400_BAD_REQUEST)
         if amount > MAX_SINGLE_MONEY_CREDIT:
-            return Response({"detail": "Amount exceeds the maximum allowed per voucher (100000)."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "Amount exceeds the maximum allowed per voucher (100000).", "code": "bad_amount"}, status=status.HTTP_400_BAD_REQUEST)
 
-        note = str(request.data.get("note") or "").strip()[:200]
+        _raw_note = request.data.get("note")
+        if _raw_note is None:
+            note = ""
+        elif isinstance(_raw_note, str) and len(_raw_note.strip()) <= 200:
+            note = _raw_note.strip()
+        else:
+            return Response({"detail": "note must be a string of 200 characters or fewer.",
+                             "code": "bad_note"},
+                            status=status.HTTP_400_BAD_REQUEST)
 
-        try:
-            count = max(1, min(50, int(request.data.get("count") or 1)))
-        except (ValueError, TypeError):
-            count = 1
+        count = _strict_count_value(request.data.get("count"),
+                                    default=1, minimum=1, maximum=50)
+        if count is None:
+            return Response({"detail": "count must be a whole number between 1 and 50.",
+                             "code": "bad_count"},
+                            status=status.HTTP_400_BAD_REQUEST)
 
         expires_at = None
         # Accept either an ISO datetime string (expires_at) or a day count (expires_days)
@@ -5153,32 +5195,39 @@ class AdminWalletVoucherView(APIView):
         expires_days = request.data.get("expires_days")
         # Run 8 G3a A-21: a voucher expiring in the past is useless — reject it
         # instead of minting a dead voucher (previously accepted silently).
-        if expires_at_raw:
+        if expires_at_raw is not None and expires_at_raw != "":
+            if not isinstance(expires_at_raw, str):
+                return Response(
+                    {"detail": "expires_at must be an ISO datetime string.",
+                     "code": "bad_expires_at"},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
             from django.utils.dateparse import parse_datetime
-            expires_at = parse_datetime(str(expires_at_raw))
+            expires_at = parse_datetime(expires_at_raw.strip())
             # An expiry was requested but couldn't be parsed — fail loudly rather than
             # silently create a never-expiring voucher the admin didn't intend.
             if expires_at is None:
                 return Response(
-                    {"detail": "expires_at is not a valid datetime."}, status=status.HTTP_400_BAD_REQUEST
+                    {"detail": "expires_at is not a valid datetime.",
+                     "code": "bad_expires_at"},
+                    status=status.HTTP_400_BAD_REQUEST
                 )
             if _tz.is_naive(expires_at):
                 expires_at = _tz.make_aware(expires_at)
             if expires_at <= _tz.now():
                 return Response(
-                    {"detail": "expires_at must be in the future."}, status=status.HTTP_400_BAD_REQUEST
+                    {"detail": "expires_at must be in the future.",
+                     "code": "bad_expires_at"},
+                    status=status.HTTP_400_BAD_REQUEST
                 )
-        elif expires_days is not None and str(expires_days) != "":
-            try:
-                days = int(expires_days)
-            except (ValueError, TypeError):
+        elif expires_days is not None and expires_days != "":
+            days = _strict_count_value(expires_days, default=None,
+                                       minimum=1, maximum=3650)
+            if days is None:
                 return Response(
-                    {"detail": "expires_days must be a whole number of days."},
+                    {"detail": "expires_days must be a whole number of days between 1 and 3650.",
+                     "code": "bad_expires_days"},
                     status=status.HTTP_400_BAD_REQUEST,
-                )
-            if days <= 0:
-                return Response(
-                    {"detail": "expires_days must be at least 1."}, status=status.HTTP_400_BAD_REQUEST
                 )
             expires_at = _tz.now() + datetime.timedelta(days=days)
 
@@ -5196,7 +5245,17 @@ class AdminWalletVoucherView(APIView):
         from django.core.cache import cache as _idem_cache
         from django.db import IntegrityError, transaction as _idem_tx
         from .models import VoucherBatch
-        raw_idem = str(request.data.get("idempotency_key") or "").strip()[:128] or None
+        _raw_idem = request.data.get("idempotency_key")
+        if _raw_idem is None or _raw_idem == "":
+            raw_idem = None
+        elif isinstance(_raw_idem, str) and _raw_idem.strip() \
+                and len(_raw_idem.strip()) <= 128:
+            raw_idem = _raw_idem.strip()
+        else:
+            return Response(
+                {"detail": "idempotency_key must be a string of 128 characters or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         idem_result_key = f"adminvoucher:result:{raw_idem}" if raw_idem else None
         idem_lock_key = f"adminvoucher:lock:{raw_idem}" if raw_idem else None
         if raw_idem:
@@ -18554,14 +18613,52 @@ class AdminSharedWalletSettlementView(APIView):
         if not sw.enabled():
             return Response({"detail": "Shared wallet is disabled (license gate).",
                              "code": sw.disabled_code()}, status=403)
+        # Next43 C carried: strict after the licence gate (gate first
+        # -- clean and garbage alike 403 while OFF). tenant/amount/
+        # idempotency/method/reference garbage was int()-truncated,
+        # str()-coerced or truncated into a payout; refuse bad_<key>
+        # before the service, any lookup or mutation.
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object.",
+                             "code": "bad_body"}, status=400)
+        _tenant_id = _strict_positive_id(request.data.get("tenant_id"))
+        if _tenant_id is None:
+            return Response({"detail": "tenant_id must be a positive integer.",
+                             "code": "bad_tenant_id"}, status=400)
+        _amount = _strict_money_value(request.data.get("amount"))
+        if _amount is None or _amount <= 0:
+            return Response({"detail": "amount must be a positive amount with at most 2 decimals.",
+                             "code": "bad_amount"}, status=400)
+        _raw_idem = request.data.get("idempotency_key")
+        if not (isinstance(_raw_idem, str) and _raw_idem.strip()
+                and len(_raw_idem.strip()) <= 153):
+            return Response({"detail": "idempotency_key is required and must be a string of 153 characters or fewer.",
+                             "code": "bad_idempotency_key"}, status=400)
+        _raw_method = request.data.get("method")
+        if _raw_method is None or _raw_method == "":
+            _method = "cash"
+        elif isinstance(_raw_method, str) and _raw_method.strip() in (
+                "cash", "bank_transfer"):
+            _method = _raw_method.strip()
+        else:
+            return Response({"detail": "method must be cash or bank_transfer.",
+                             "code": "bad_method"}, status=400)
+        _raw_reference = request.data.get("reference")
+        if _raw_reference is None:
+            _reference = ""
+        elif isinstance(_raw_reference, str) and len(_raw_reference) <= 160:
+            _reference = _raw_reference
+        else:
+            return Response({"detail": "reference must be a string of 160 characters or fewer.",
+                             "code": "bad_reference"}, status=400)
         try:
             payout, balance = sw.record_owner_payout(
-                tenant_id=int(request.data.get("tenant_id")),
-                amount=request.data.get("amount"),
+                tenant_id=_tenant_id,
+                amount=_amount,
                 actor_user_id=getattr(request.user, "id", None),
-                idempotency_key=str(request.data.get("idempotency_key") or "")[:160],
-                method=str(request.data.get("method") or "cash"),
-                reference=str(request.data.get("reference") or "")[:160])
+                idempotency_key=_raw_idem.strip(),
+                method=_method,
+                reference=_reference)
         except WalletRealMoneyDisabled as exc:
             return Response({"detail": str(exc),
                              "code": "wallet_real_money_disabled"}, status=403)

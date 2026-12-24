@@ -58,13 +58,26 @@ def _cfg(name, default):
 
 
 def _amount(value):
+    # Next43 C carried: quantize() rounded a sub-cent amount into a
+    # settlement the admin never typed (10.015 -> 10.02) and bool
+    # read as 1.00. Exact 2dp money only, after each caller's
+    # licence gate.
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        raise WalletError("invalid amount")
     try:
-        amount = Decimal(str(value)).quantize(CENT)
+        amount = Decimal(str(value).strip())
     except (InvalidOperation, ValueError, TypeError):
         raise WalletError("invalid amount")
     if not amount.is_finite():
         raise WalletError("invalid amount")
-    return amount
+    try:
+        quantized = amount.quantize(CENT)
+    except InvalidOperation:
+        raise WalletError("invalid amount")
+    if amount != quantized:
+        raise WalletError("invalid amount")
+    return quantized
 
 
 def _require_enabled():
@@ -255,6 +268,27 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
 def record_owner_payout(*, tenant_id, amount, actor_user_id=None,
                         idempotency_key, method="cash", reference=""):
     _require_enabled()
+    # Next43 C carried: settlement method/reference/idempotency in
+    # the service lane str()-coerced/truncated garbage into the
+    # payout + journal (licence gate first, above). The journal
+    # group_key is payout:<key> at max_length 160, so the key bound
+    # is 153. Refuse before any lookup or mutation.
+    if isinstance(tenant_id, bool) or not isinstance(tenant_id, int) \
+            or tenant_id <= 0:
+        raise WalletError("invalid tenant_id")
+    if not (isinstance(idempotency_key, str)
+            and idempotency_key.strip()
+            and len(idempotency_key.strip()) <= 153):
+        raise WalletError("invalid idempotency_key")
+    idempotency_key = idempotency_key.strip()
+    if not (isinstance(method, str)
+            and method.strip() in ("cash", "bank_transfer")):
+        raise WalletError("invalid method")
+    method = method.strip()
+    if reference is None:
+        reference = ""
+    if not isinstance(reference, str) or len(reference) > 160:
+        raise WalletError("invalid reference")
     amount = _amount(amount)
     if amount <= 0:
         raise WalletError("payout amount must be positive")
