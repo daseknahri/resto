@@ -684,8 +684,9 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
             if not text:
                 # Drop empty/whitespace values.
                 continue
-            if key in ("sku", "barcode") and any(
-                    ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            # Heavy32 C: brand/unit ride the WhatsApp quote line too;
+            # control chars there forge lines just like in sku/barcode.
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
                 raise serializers.ValidationError(
                     f"attributes['{key}'] must not contain control characters.")
             max_len = _ALLOWED[key]
@@ -915,10 +916,11 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
         data["name"] = self._localized_text(data.get("name"), data.get("name_i18n"))
         data["description"] = self._localized_text(data.get("description"), data.get("description_i18n"))
         data["image_url"] = _normalize_local_media_url(data.get("image_url", ""), self.context.get("request"))
-        # Heavy29 C R1 price visibility: on-request prices never reach
-        # public payloads (owner preview keeps the stored price).
-        if (getattr(instance, "price_visibility", "public") == "on_request"
-                and not self.context.get("can_preview")):
+        # Heavy29 C R1 price visibility + Heavy32 C quote/service:
+        # hidden stored prices never reach public payloads (owner
+        # preview keeps the stored price).
+        from .shop_pricing import price_hidden_public
+        if price_hidden_public(instance) and not self.context.get("can_preview"):
             data["price"] = None
             data["effective_price"] = None
             data["happy_hour"] = None

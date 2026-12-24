@@ -419,10 +419,16 @@ export const dishOptionApi = {
       // Heavy29 C R1 variant depth (sku/stock were dropped too).
       sku: String(option.sku || "").trim(),
       barcode: String(option.barcode || "").trim(),
-      stock_qty: option.stock_qty ?? null,
+      // Heavy32 C: clearing the number inputs yields "" — the server
+      // rejects "" for integer/decimal fields, so send null (unlimited
+      // stock / delta pricing), like normalizeStockQty for dishes.
+      stock_qty: option.stock_qty === "" || option.stock_qty == null
+        ? null : Number(option.stock_qty),
       image_url: option.image_url || "",
       is_available: option.is_available ?? true,
-      price_absolute: option.price_absolute ?? null,
+      price_absolute: option.price_absolute === ""
+        || option.price_absolute == null
+        ? null : Number(option.price_absolute),
       brand: String(option.brand || "").trim(),
       unit_label: String(option.unit_label || "").trim(),
     };

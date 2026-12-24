@@ -30,6 +30,16 @@ def is_price_on_request(dish) -> bool:
     return str(getattr(dish, "price_visibility", "") or "").strip().lower() == "on_request"
 
 
+def price_hidden_public(dish) -> bool:
+    """Heavy32 C: stored price must not reach public payloads.
+
+    On-request AND quote/service products are priced by the owner in
+    reply; a leaked stored number becomes the customer's anchor (the
+    serializer nulled only on-request, the marketplace payload neither).
+    """
+    return is_price_on_request(dish) or is_quote_mode(dish)
+
+
 def _pack_knob(raw, label):
     if raw is None or not isinstance(raw, (int, float, str, Decimal)):
         # Heavy29-int: DB knobs are int/None; a non-scalar value can
@@ -69,6 +79,13 @@ def validate_pack_qty(dish, qty) -> int:
     try:
         qty_int = int(qty)
     except (TypeError, ValueError):
+        raise ValueError("Quantity must be a whole number.") from None
+    # Heavy32 C: int(2.5) truncated a fractional piece qty into a
+    # sellable one; refuse instead of silently changing the amount.
+    try:
+        if Decimal(str(qty)) != qty_int:
+            raise ValueError("Quantity must be a whole number.")
+    except InvalidOperation:
         raise ValueError("Quantity must be a whole number.") from None
     if qty_int <= 0:
         raise ValueError("Quantity must be a positive whole number.")
@@ -256,17 +273,31 @@ def reorder_resolved_price(dish, options, base_price):
             absolutes.append(value)
         else:
             try:
-                delta_total += Decimal(str(getattr(opt, "price_delta", 0) or 0))
+                delta = Decimal(str(getattr(opt, "price_delta", 0) or 0))
             except Exception:
                 return None
+            # Heavy32 C: NaN/Infinity deltas crashed quantize and a
+            # large negative delta seeded a negative cart price.
+            if not delta.is_finite():
+                return None
+            delta_total += delta
     if len(absolutes) > 1:
         return None
-    unit = absolutes[0] if absolutes else Decimal(str(base_price))
+    try:
+        unit = absolutes[0] if absolutes else Decimal(str(base_price))
+    except Exception:
+        return None
+    if not unit.is_finite() or unit + delta_total < 0:
+        return None
     return (unit + delta_total).quantize(_CENT, rounding=ROUND_HALF_UP)
 
 
 def _quote_text(raw) -> str:
-    return str(raw).strip() if isinstance(raw, str) else ""
+    # Heavy32 C: collapse all whitespace/control runs so a name/note
+    # newline cannot forge extra WhatsApp lines (fake totals).
+    if not isinstance(raw, str):
+        return ""
+    return " ".join(raw.split())
 
 
 def quote_request_line(dish, qty, option_snapshots, *,
@@ -279,7 +310,7 @@ def quote_request_line(dish, qty, option_snapshots, *,
     on-request/quote prices are hidden by design and a leaked number
     in the WhatsApp message becomes the customer's anchor.
     """
-    line = f"- {qty} x {getattr(dish, 'name', '')} (quote request)"
+    line = f"- {qty} x {_quote_text(getattr(dish, 'name', ''))} (quote request)"
     attrs = getattr(dish, "attributes", None)
     attrs = attrs if isinstance(attrs, dict) else {}
     bits = []

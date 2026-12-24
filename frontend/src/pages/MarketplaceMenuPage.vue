@@ -205,7 +205,8 @@
                   </div>
                   <div class="mt-2 flex items-center justify-between gap-2">
                     <!-- Price: happy-hour > flash-sale > regular -->
-                    <span v-if="dish.happy_hour && Number(dish.effective_price) < Number(dish.price)" class="flex flex-col items-start gap-0.5">
+                    <span v-if="isQuoteMode(dish) || isPriceOnRequest(dish)" class="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('menu.priceOnRequest') }}</span>
+                    <span v-else-if="dish.happy_hour && Number(dish.effective_price) < Number(dish.price)" class="flex flex-col items-start gap-0.5">
                       <span class="flex items-baseline gap-1.5">
                         <span class="text-sm font-bold tabular-nums text-[var(--color-secondary)]">{{ fmtPrice(dish.effective_price) }}</span>
                         <span class="text-[11px] tabular-nums text-slate-500 line-through">{{ fmtPrice(dish.price) }}</span>
@@ -426,7 +427,8 @@
                     </div>
                     <div class="mt-2 flex items-center justify-between gap-2">
                       <!-- Price: happy-hour > flash-sale > regular -->
-                      <span v-if="dish.happy_hour && Number(dish.effective_price) < Number(dish.price)" class="flex flex-col items-start gap-0.5">
+                      <span v-if="isQuoteMode(dish) || isPriceOnRequest(dish)" class="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('menu.priceOnRequest') }}</span>
+                    <span v-else-if="dish.happy_hour && Number(dish.effective_price) < Number(dish.price)" class="flex flex-col items-start gap-0.5">
                         <span class="flex items-baseline gap-1.5">
                           <span class="text-sm font-bold tabular-nums text-[var(--color-secondary)]">{{ fmtPrice(dish.effective_price) }}</span>
                           <span class="text-[11px] tabular-nums text-slate-500 line-through">{{ fmtPrice(dish.price) }}</span>
@@ -1594,6 +1596,13 @@ const optionPanelUnitPrice = computed(() => {
 const confirmOptionSelection = () => {
   const dish = activeOptionDish.value;
   if (!dish) return;
+  // Heavy32 C: quote/on-request never cart-priced, even if the panel
+  // was somehow opened for one (openOptionPanel already guards).
+  if (isQuoteMode(dish) || isPriceOnRequest(dish)) {
+    toastStore.show(t('menu.quoteRequest'), 'info');
+    closeOptionPanel();
+    return;
+  }
   if (!isDishOrderable(dish)) {
     toastStore.show(dishUnavailableToast(dish), 'error', 2500);
     closeOptionPanel();
