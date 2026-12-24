@@ -410,6 +410,14 @@ class PublicSignupView(APIView):
         if len(email) > 150 or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
             errors.setdefault("email", "A valid email is required.")
         phone_e164 = normalize_e164(phone_raw, "212")
+        if len(phone_e164) > 16:
+            # Next52 A fresh: normalize_e164 has a minimum but no
+            # maximum, so a 30-digit "phone" passed validation and
+            # overflowed SignupPhoneClaim.phone_e164 (max_length
+            # 20) at claim creation -- a 500 on the public signup.
+            # E.164 is at most 15 digits (+ plus sign); exact 15
+            # still passes.
+            phone_e164 = ""
         if not phone_e164:
             errors.setdefault(
                 "phone",
