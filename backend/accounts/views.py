@@ -14484,6 +14484,16 @@ class DeliveryRatingView(APIView):
         from tenancy.models import Tenant
         from .models import DeliveryJob
 
+        # Next39 C carried: a non-string note str()-coerced to
+        # "['great']" and was stored as the audited rating note.
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        _note_raw = request.data.get("note")
+        if _note_raw is not None and not isinstance(_note_raw, str):
+            return Response({"detail": "note must be a string.",
+                             "code": "bad_note"},
+                            status=status.HTTP_400_BAD_REQUEST)
         slug = (request.query_params.get("restaurant") or "").strip().lower()
         order_number = (order_number or "").strip().upper()
         # Heavy31-D: role was str()-coerced and an unknown/list role
@@ -15307,6 +15317,19 @@ class AdminDriverApprovalView(APIView):
         # coerced garbage into driver_rejection_reason ("['x']")
         # while revoking the driver anyway. Refuse non-text before
         # any lookup/mutation on the decline paths.
+        if approve:
+            # Next39 C fresh: expiry str()-coerced -- int 20281231
+            # parsed as a basic-format date and approved, 0/False
+            # read as not-supplied and used the stored date.
+            _raw_appr = getattr(request, "data", {})
+            _data_appr = _raw_appr if isinstance(_raw_appr, dict) else {}
+            for _key in ("licence_expiry", "insurance_expiry"):
+                _val = _data_appr.get(_key)
+                if _val is not None and not isinstance(_val, str):
+                    return Response(
+                        {"detail": f"Invalid date for {_key}. Use YYYY-MM-DD.",
+                         "code": "bad_expiry_date"},
+                        status=status.HTTP_400_BAD_REQUEST)
         if not approve:
             _reject_reason = request.data.get("reason")
             if _reject_reason is not None and not isinstance(
@@ -15553,6 +15576,18 @@ class AdminDriverEarningsView(APIView):
     def post(self, request, driver_id, *args, **kwargs):
         if not self._check(request):
             return Response({"detail": "Platform admin access required."}, status=status.HTTP_403_FORBIDDEN)
+        # Next39 C carried: note/method/reference/idempotency_key
+        # str()-coerced garbage into the payout record / dedup key.
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        for _key in ("method", "note", "reference", "idempotency_key"):
+            _val = request.data.get(_key)
+            if _val is not None and not isinstance(_val, str):
+                return Response(
+                    {"detail": f"{_key} must be a string.",
+                     "code": f"bad_{_key}"},
+                    status=status.HTTP_400_BAD_REQUEST)
         if not Customer.objects.filter(pk=driver_id, is_driver=True).exists():
             return Response({"detail": "Driver not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -15924,12 +15959,20 @@ class DriverCashHandInView(APIView):
         from .cash_service import CashHandInError, _serialize_handin, initiate_handin
         from .wallet_service import WalletError, server_idempotency_fingerprint
 
+        # Heavy31 D + next39 C union: note/idempotency_key
+        # str()-coerced garbage into the hand-in record / dedup
+        # key -- refuse bad_<field> before any lookup; a
+        # non-object body refuses cleanly on direct calls too
+        # (the object-only JSON parser covers HTTP).
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
         for _field in ("note", "idempotency_key"):
             _raw_text = request.data.get(_field)
             if _raw_text is not None and not isinstance(_raw_text, str):
                 return Response(
-                    {"detail": f"{_field} must be text.",
-                     "code": "bad_text"},
+                    {"detail": f"{_field} must be a string.",
+                     "code": f"bad_{_field}"},
                     status=status.HTTP_400_BAD_REQUEST)
         # Heavy30 B: canonicalise amount/tenant before the no-key
         # fingerprint -- a respelled retry ("10.00", tenant "1")
