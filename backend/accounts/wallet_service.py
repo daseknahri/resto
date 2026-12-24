@@ -620,6 +620,17 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
     """
     sender_id = _coerce_id(sender_id, "sender")
     recipient_id = _coerce_id(recipient_id, "recipient")
+    # Next44 C carried: note / idempotency_key str()-coerced at the
+    # ledger write (a list note stored as its repr; an overlong key
+    # overflowed the 120-char column once the ":in" twin appended).
+    if note is None:
+        note = ""
+    if not isinstance(note, str) or len(note) > 200:
+        raise WalletError("invalid note")
+    if idempotency_key is not None and (
+            not isinstance(idempotency_key, str)
+            or len(idempotency_key) > 117):
+        raise WalletError("invalid idempotency key")
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("transfer amount must be positive")
