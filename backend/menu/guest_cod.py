@@ -35,8 +35,52 @@ def valid_guest_phone(phone) -> bool:
     return 9 <= len(digits) <= 15
 
 
+def _fp_int(value):
+    """Clean int lane or a garbage-distinct sentinel (heavy36 B).
+
+    int() crashed on a superscript qty (500 in the COD guard) and
+    parsed Arabic-Indic/underscore spellings onto the clean cart.
+    Only a real int or an ASCII digit string canonicalises; the
+    sentinel keeps garbage distinct from every clean cart.
+    """
+    if isinstance(value, bool):
+        return ("bad", repr(value))
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isascii() and text.isdigit() and len(text) <= 15:
+            return int(text)
+    return ("bad", repr(value))
+
+
+def _fp_qty_decimal(value):
+    """Weight-kg lane for the duplicate fingerprint (heavy36 B).
+
+    qty stays 1 on a weight line, so without qty_decimal a 0.5kg
+    cart fingerprinted as the 2kg cart and the duplicate guard
+    refused a genuinely different guest order (and could not tell
+    two different-weight carts apart at all).
+    """
+    if value is None or value == "":
+        return ""
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)) or (
+            isinstance(value, str)
+            and (not value.isascii() or "_" in value)):
+        return ("bad", repr(value))
+    try:
+        amount = Decimal(str(value).strip())
+        if not amount.is_finite() or amount < 0 or amount > 999 \
+                or amount != amount.quantize(Decimal("0.001")):
+            return ("bad", repr(value))
+    except Exception:
+        return ("bad", repr(value))
+    return str(amount.normalize()) if amount else "0"
+
+
 def _items_fingerprint(items) -> tuple:
-    """(slug, qty, option-ids) multiset for duplicate detection.
+    """(slug, qty, option-ids, qty_decimal) multiset for duplicates.
 
     ``items`` entries may be request dicts ({slug, qty, option_ids}) or
     stored OrderItem-like objects/dicts ({dish_slug, qty, options:[{id}]}).
@@ -46,6 +90,7 @@ def _items_fingerprint(items) -> tuple:
         if isinstance(it, dict):
             slug = it.get("slug") or it.get("dish_slug") or ""
             qty = it.get("qty") or 1
+            qty_decimal = it.get("qty_decimal")
             option_ids = it.get("option_ids")
             if option_ids is None:
                 option_ids = [
@@ -55,12 +100,21 @@ def _items_fingerprint(items) -> tuple:
         else:
             slug = getattr(it, "dish_slug", "") or ""
             qty = getattr(it, "qty", 1) or 1
+            qty_decimal = getattr(it, "qty_decimal", None)
             option_ids = [
                 o.get("id") for o in (getattr(it, "options", None) or [])
                 if isinstance(o, dict) and o.get("id") is not None
             ]
-        out.append((str(slug), int(qty), tuple(sorted(int(o) for o in option_ids if o is not None))))
-    return tuple(sorted(out))
+        if not isinstance(option_ids, (list, tuple)):
+            option_ids = [option_ids]
+        out.append((
+            str(slug), _fp_int(qty),
+            tuple(sorted(
+                (_fp_int(o) for o in option_ids if o is not None),
+                key=repr)),
+            _fp_qty_decimal(qty_decimal),
+        ))
+    return tuple(sorted(out, key=repr))
 
 
 def lock_guest_cod(*, phone, ip, customer_id=None):

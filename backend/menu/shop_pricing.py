@@ -8,6 +8,14 @@ never enter fixed-price checkout.
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 _CENT = Decimal("0.01")
+
+
+def _bad_numeric_spelling(raw) -> bool:
+    # Heavy36 B: see menu.order_service -- Decimal()/int() parse
+    # Arabic-Indic/fullwidth digits and "1_0" onto a kg/pack qty
+    # never typed in ASCII.
+    return isinstance(raw, str) and (
+        not raw.isascii() or "_" in raw)
 _MAX_WEIGHT_QTY = Decimal("999")
 
 
@@ -45,7 +53,7 @@ def _pack_knob(raw, label):
         # Heavy29-int: DB knobs are int/None; a non-scalar value can
         # only be a legacy/mock object, never a stored pack rule.
         return None
-    if isinstance(raw, bool):
+    if isinstance(raw, bool) or _bad_numeric_spelling(raw):
         raise ValueError(f"{label} must be a positive whole number.")
     try:
         value = int(raw)
@@ -74,7 +82,7 @@ def validate_pack_qty(dish, qty) -> int:
     minimum = _pack_knob(getattr(dish, "pack_min_qty", None), "pack_min_qty")
     if minimum is not None and minimum % step != 0:
         raise ValueError("pack_min_qty must be a multiple of pack_step_qty.")
-    if isinstance(qty, bool):
+    if isinstance(qty, bool) or _bad_numeric_spelling(qty):
         raise ValueError("Quantity must be a whole number.")
     try:
         qty_int = int(qty)
@@ -97,7 +105,8 @@ def validate_pack_qty(dish, qty) -> int:
 
 
 def parse_qty_decimal(raw) -> Decimal:
-    if isinstance(raw, bool) or raw is None:
+    if isinstance(raw, bool) or raw is None \
+            or _bad_numeric_spelling(raw):
         raise ValueError("qty_decimal must be a number.")
     try:
         qty = Decimal(str(raw))
@@ -113,6 +122,8 @@ def parse_qty_decimal(raw) -> Decimal:
 
 
 def _finite_decimal(raw, label) -> Decimal:
+    if _bad_numeric_spelling(raw):
+        raise ValueError(f"{label} must be a number.")
     try:
         value = Decimal(str(raw))
     except (InvalidOperation, ValueError):

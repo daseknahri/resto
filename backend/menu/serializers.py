@@ -543,15 +543,26 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
         for idx, entry in enumerate(value):
             if not isinstance(entry, dict):
                 raise serializers.ValidationError(f"combo_components[{idx}] must be an object.")
-            try:
-                component_id = int(entry["component_id"])
-            except (KeyError, TypeError, ValueError):
+            # Heavy36 B: int() truncated 1.9/True to 1 and parsed
+            # Arabic-Indic/underscore spellings onto a component/qty
+            # never typed. Real ints and ASCII digit strings only.
+            def _combo_int(raw):
+                if isinstance(raw, bool):
+                    return None
+                if isinstance(raw, int):
+                    return raw
+                if isinstance(raw, str):
+                    text = raw.strip()
+                    if text.isascii() and text.isdigit() \
+                            and len(text) <= 15:
+                        return int(text)
+                return None
+
+            component_id = _combo_int(entry.get("component_id"))
+            if component_id is None:
                 raise serializers.ValidationError(f"combo_components[{idx}].component_id is required and must be an integer.")
-            try:
-                qty = int(entry.get("qty", 1))
-                if qty < 1:
-                    raise ValueError
-            except (TypeError, ValueError):
+            qty = _combo_int(entry.get("qty", 1))
+            if qty is None or qty < 1:
                 raise serializers.ValidationError(f"combo_components[{idx}].qty must be a positive integer.")
             if component_id in seen_ids:
                 raise serializers.ValidationError(f"Duplicate component_id {component_id} in combo_components.")

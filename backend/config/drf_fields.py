@@ -45,7 +45,11 @@ class QuantizedMoneyField(serializers.DecimalField):
         # invoice amount (10.015 -> 10.02) instead of refusing, the
         # last serializer lane of the sub-cent family (next8/31/32/33
         # refuse everywhere else). Bool/list/dict are not amounts.
-        if isinstance(data, bool) or isinstance(data, (list, tuple, dict)):
+        # Heavy36 B: Decimal() parses Arabic-Indic/fullwidth digits
+        # and "1_0" onto an amount never typed in ASCII.
+        if isinstance(data, bool) or isinstance(data, (list, tuple, dict)) \
+                or (isinstance(data, str)
+                    and (not data.isascii() or "_" in data)):
             self.fail("invalid")
         try:
             parsed = Decimal(str(data).strip())
