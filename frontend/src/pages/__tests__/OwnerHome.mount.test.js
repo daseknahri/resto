@@ -358,7 +358,13 @@ describe("OwnerHome — S1-B: drawer float (B-02) + revenue error (B-03)", () =>
 
     const openCall = api.post.mock.calls.find(([url]) => url.includes("/owner/drawer/open/"));
     expect(openCall).toBeDefined();
-    expect(openCall[1]).toEqual({ opening_float: "75.50" });
+    // Heavy31 B: open carries a payload-bound idempotency key so a
+    // lost-response retry replays instead of 409 already_open.
+    expect(openCall[1]).toEqual({
+      opening_float: "75.50",
+      idempotency_key: expect.any(String),
+    });
+    expect(openCall[1].idempotency_key).toBeTruthy();
   });
 
   it("refuses a negative float client-side and posts nothing", async () => {

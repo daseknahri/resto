@@ -234,6 +234,7 @@ import { useI18n } from "../composables/useI18n";
 import { useConfirmModal } from "../composables/useConfirmModal";
 import { useToastStore } from "../stores/toast";
 import api from "../lib/api";
+import { boundIdempotencyKey } from "../lib/idempotency";
 import { formatCurrencyString } from "../lib/intlFormatters";
 
 defineOptions({ name: "OwnerShiftClose" });
@@ -252,6 +253,10 @@ const drawerError = ref(false);
 const loading = ref(false);
 const error = ref("");
 const closing = ref(false);
+// Heavy31 B: close key bound to session + counted total, retained
+// across a failed attempt so a lost-response retry replays the
+// closed session instead of closing a newer one; cleared on success.
+let drawerCloseKey = null;
 const countedInput = ref("");
 // B-44: inline validation error for the counted total — a typed negative enables
 // the close button (it is only disabled while the field is empty), so an invalid
@@ -366,9 +371,16 @@ const closeDrawerNow = async () => {
     danger: true,
   });
   if (!ok) return;
+  drawerCloseKey = boundIdempotencyKey(drawerCloseKey, [
+    drawer.value?.id ?? null, counted.toFixed(2),
+  ]);
   closing.value = true;
   try {
-    const { data } = await api.post("/owner/drawer/close/", { counted_total: counted.toFixed(2) });
+    const { data } = await api.post("/owner/drawer/close/", {
+      counted_total: counted.toFixed(2),
+      idempotency_key: drawerCloseKey.key,
+    });
+    drawerCloseKey = null;
     drawer.value = data;
     drawerTransactions.value = drawer.value?.transactions ?? drawerTransactions.value;
     toast.show(t("cashDrawer.closeSuccess"), "success");
