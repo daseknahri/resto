@@ -20777,6 +20777,20 @@ class OwnerWalletChargeView(APIView):
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Next41 C carried: owner-charge token/order_number/note/idem str()-coerced garbage into
+        # the charge note / dedup key. Refuse bad_<key> before any lookup/mutation.
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("token", "order_number", "note",
+                       "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be a string.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
+
         # Next30 B carried: reserved ledger prefixes are
         # server-minted only -- loyalty/owner-charge/owner-topup
         # namespaced them, never blocked at write. Refuse like
@@ -21466,6 +21480,18 @@ class OwnerWalletTopupView(APIView):
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Next41 C carried: owner-topup note/idempotency_key str()-coerced garbage into
+        # the ledger note / dedup key. Refuse bad_<key> before any lookup/mutation.
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("note", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be a string.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
         # Next30 B carried: reserved ledger prefixes are
         # server-minted only -- loyalty/owner-charge/owner-topup
         # namespaced them, never blocked at write. Refuse like
@@ -22718,6 +22744,18 @@ class DrawerOpenView(APIView):
     permission_classes = [IsTenantOwner]
 
     def post(self, request, *args, **kwargs):
+        # Next41 C carried: drawer-open note str()-coerced garbage into
+        # the session note. Refuse bad_<key> before any lookup/mutation.
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("note",):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be a string.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
         opening_float_raw = request.data.get("opening_float", "0")
         try:
             # Next9 B: bool became 1.00 and sub-cent floats rounded
@@ -22790,6 +22828,18 @@ class DrawerTransactionView(APIView):
     permission_classes = [IsTenantOwner]
 
     def post(self, request, *args, **kwargs):
+        # Next41 C carried: drawer kind/reason/idempotency_key str()-coerced garbage into
+        # the transaction reason / dedup key. Refuse bad_<key> before any lookup/mutation.
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("kind", "reason", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be a string.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
         # Next29 B carried: reserved-prefix block (see append lane).
         _raw_idem = str(request.data.get("idempotency_key") or "")[:128]
         if _raw_idem and _raw_idem.strip().lower().startswith((
@@ -22889,6 +22939,16 @@ class DrawerCloseView(APIView):
     permission_classes = [IsTenantOwner]
 
     def post(self, request, *args, **kwargs):
+        # Next41 C carried: a non-string drawer-close note crashed
+        # on .strip() (500) instead of refusing.
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        _note_raw = request.data.get("note")
+        if _note_raw is not None and not isinstance(_note_raw, str):
+            return Response({"detail": "note must be a string.",
+                             "code": "bad_note"},
+                            status=status.HTTP_400_BAD_REQUEST)
         counted_raw = request.data.get("counted_total")
         if counted_raw is None:
             return Response(
