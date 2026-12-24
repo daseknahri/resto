@@ -1024,6 +1024,22 @@ def _idem_mkt_url(value) -> str:
     return _idem_norm_url(raw)
 
 
+def _idem_mkt_guest_cod(value) -> bool:
+    # Next49 B fresh: next40 modelled guest_cod as direct
+    # checkout's ``is True`` only, but the marketplace lane
+    # accepts True/"true"/"1"/1 as COD intent and reads every
+    # other spelling as no intent -- yet the fingerprint kept
+    # the accepted spellings garbage-distinct from True and the
+    # refused spellings distinct from off, so a same-key retry
+    # respelling the intent false-mismatched. Canonicalise
+    # exactly the marketplace lane (numeric 1.0/Decimal(1) match
+    # the lane's ``in (True, "true", "1", 1)`` equality too).
+    if value is True or value in ("true", "1"):
+        return True
+    return (isinstance(value, (int, float, Decimal))
+            and not isinstance(value, bool) and value == 1)
+
+
 def checkout_idempotency_fingerprint(data, *, customer_id=None,
                                      source="direct") -> str:
     """Canonical fingerprint of a checkout request (next6-B).
@@ -1163,9 +1179,18 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             if _mkt and isinstance(data.get("customer_phone"), str)
             else data.get("customer_phone")),
         "delivery_address": _lane_text("delivery_address", 180),
-        "scheduled_for": _idem_norm_schedule(data.get("scheduled_for")),
+        # Next49 B fresh: a falsy scheduled_for (0/False/[]/{})
+        # is no schedule in the marketplace lane (``if
+        # _sched_raw:``) yet fingerprinted distinct and
+        # false-mismatched a retry; direct's serializer refuses
+        # it, so it stays distinct there.
+        "scheduled_for": (
+            "" if _mkt and not data.get("scheduled_for")
+            else _idem_norm_schedule(data.get("scheduled_for"))),
         "payment_method": _lane_text("payment_method", 30),
-        "guest_cod": _idem_norm_bool(data.get("guest_cod")),
+        "guest_cod": (
+            _idem_mkt_guest_cod(data.get("guest_cod")) if _mkt
+            else _idem_norm_bool(data.get("guest_cod"))),
         # Next15 B: only a real True is wallet-on; "false"/1/list
         # fingerprint as off (and are refused at checkout).
         "use_wallet": data.get("use_wallet") is True,
