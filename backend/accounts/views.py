@@ -8230,6 +8230,19 @@ class MarketplacePlaceOrderView(APIView):
                         _OI.objects.bulk_create(
                             [_OI(order_id=order.pk, **item_data) for item_data in order_items_data]
                         )
+                        # Heavy30 C: auto-accepted marketplace orders are
+                        # born CONFIRMED — decrement deferred stock now;
+                        # a shortage demotes to PENDING for the owner's
+                        # confirm/override decision.
+                        if _mkt_status == _Order.Status.CONFIRMED:
+                            from menu.order_service import (
+                                decrement_deferred_stock as _mkt_dec_deferred,
+                            )
+                            if _mkt_dec_deferred(order):
+                                _Order.objects.filter(pk=order.pk).update(
+                                    status=_Order.Status.PENDING)
+                                order.status = _Order.Status.PENDING
+                                _mkt_status = _Order.Status.PENDING
 
                         # Money rail (7 Dec 2026): auto-accepted marketplace
                         # orders are born CONFIRMED — commission is earned at

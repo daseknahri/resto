@@ -3490,19 +3490,36 @@ class ReorderResolveView(OrderHandoffView):
 
             base_price, _ = effective_unit_price(dish, active_happy_hours)
             valid_oids = []
-            options_total = Decimal("0")
+            valid_opts = []
             for oid in requested_oids:
                 opt = options_by_id.get(oid)
                 opt_dish_slug = getattr(getattr(opt, "dish", None), "slug", None) if opt is not None else None
                 if opt is None or opt_dish_slug != dish.slug:
                     continue  # stale option — silently dropped (re-resolved against live menu)
                 valid_oids.append(oid)
-                options_total += Decimal(str(opt.price_delta))
+                valid_opts.append(opt)
 
             options_valid = len(valid_oids) == len(requested_oids)
             if not options_valid:
                 any_options_dropped = True
-            current_price = (base_price + options_total).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            # Heavy30 C: on-request/quote never priced (no stored-price
+            # leak, no cart line checkout refuses); absolute variant
+            # replaces base like checkout, not base+delta.
+            from menu.shop_pricing import reorder_resolved_price
+            current_price = reorder_resolved_price(dish, valid_opts, base_price)
+            if current_price is None:
+                any_unavailable = True
+                resolved.append({
+                    "slug": dish.slug,
+                    "name": dish.name,
+                    "available": False,
+                    "current_price": None,
+                    "currency": None,
+                    "requested_option_ids": requested_oids,
+                    "current_option_ids": [],
+                    "current_option_ids_valid": False,
+                })
+                continue
             resolved.append({
                 "slug": dish.slug,
                 "name": dish.name,
@@ -5174,6 +5191,20 @@ class PlaceOrderView(APIView):
                 OrderItem.objects.bulk_create(
                     [OrderItem(order_id=order.pk, **item_data) for item_data in order_items_data]
                 )
+
+                # Heavy30 C: an auto-accepted order is born CONFIRMED —
+                # no confirm tap will come, so deferred stock decrements
+                # now. A shortage demotes it to PENDING for the owner's
+                # confirm/override decision instead of silent oversell.
+                if _initial_status == Order.Status.CONFIRMED:
+                    from menu.order_service import (
+                        decrement_deferred_stock as _auto_dec_deferred,
+                    )
+                    if _auto_dec_deferred(order):
+                        Order.objects.filter(pk=order.pk).update(
+                            status=Order.Status.PENDING)
+                        order.status = Order.Status.PENDING
+                        _initial_status = Order.Status.PENDING
 
                 # P3 table session: a table order becomes a round on the
                 # table's live session (auto-open for snacks). Unsigned
@@ -8087,9 +8118,34 @@ class StaffAppendOrderItemsView(APIView):
                 # Insert appended lines in one round-trip (see bulk_create rationale on the
                 # placement path). Safe: no OrderItem save()/signals, flat item dicts, and the
                 # rows are re-read from the DB below (prefetch_related) rather than reused here.
+                _pre_append_max_id = (
+                    OrderItem.objects.filter(order_id=order.pk)
+                    .order_by("-id").values_list("id", flat=True).first()
+                ) or 0
                 OrderItem.objects.bulk_create(
                     [OrderItem(order_id=order.pk, **item_data) for item_data in new_items_data]
                 )
+                # Heavy30 C: appending a deferred line to an order that
+                # is already confirmed (or beyond) — the append is the
+                # confirmation, so decrement the new lines now; a
+                # shortage refuses the append (atomic rollback) instead
+                # of silently overselling. Pending orders keep the
+                # defer-until-confirm behaviour.
+                if order.status not in (
+                        Order.Status.PENDING, Order.Status.SCHEDULED):
+                    _new_item_ids = list(
+                        OrderItem.objects.filter(
+                            order_id=order.pk, id__gt=_pre_append_max_id)
+                        .values_list("id", flat=True))
+                    from menu.order_service import (
+                        decrement_deferred_stock as _append_dec_deferred,
+                    )
+                    _append_shortages = _append_dec_deferred(
+                        order, item_ids=_new_item_ids)
+                    if _append_shortages:
+                        raise _OutOfStock(
+                            _append_shortages[0].get("name")
+                            or _append_shortages[0].get("slug") or "")
 
                 # WAITER-COURSING: "Send now" fires the appended items immediately by
                 # advancing fired_course to the highest appended course (monotonic —
@@ -8372,6 +8428,18 @@ class StaffVoidOrderItemView(APIView):
                 _vq = next((q for s, q in _void_slugs_to_restock if s == _d.slug), 0)
                 if _vq > 0:
                     _void_ing_qty[_d.pk] = _void_ing_qty.get(_d.pk, 0) + _vq
+            # Heavy30 C: recipe ingredients deplete at placement even
+            # for deferred lines, so voiding one before confirmation
+            # must return them (dish/variant stock correctly does not).
+            _void_ing_slug = item.dish_slug if _void_deferred_pending else ""
+            if _void_ing_slug:
+                _void_ing_pk = (
+                    Dish.objects.filter(slug=_void_ing_slug)
+                    .values_list("pk", flat=True).first())
+                if _void_ing_pk:
+                    _void_ing_qty[_void_ing_pk] = (
+                        _void_ing_qty.get(_void_ing_pk, 0)
+                        + int(item.qty or 0))
             if _void_ing_qty:
                 _restock_ingredients(_void_ing_qty)
             # Heavy24 A: return this line's variant stock too.
@@ -13854,7 +13922,27 @@ def _restock_cancelled_order(order) -> None:
             for it in order.items.filter(is_voided=False)
             if not (_deferred_pending and getattr(it, "stock_deferred", False))
         ]
+        # Heavy30 C: ingredients deplete at placement even for
+        # deferred lines — every non-voided line returns them on
+        # cancel, including deferred-pending ones excluded above.
+        _ing_slugs = {}
+        for it in order.items.filter(is_voided=False):
+            if it.dish_slug:
+                _ing_slugs[it.dish_slug] = (
+                    _ing_slugs.get(it.dish_slug, 0) + int(it.qty or 0))
         if not by_slug and not by_component_pk:
+            if _ing_slugs:
+                from menu.order_service import (
+                    restock_ingredients as _restock_ing_only,
+                )
+                _ing_pk_qty = {
+                    pk: _ing_slugs[slug]
+                    for pk, slug in Dish.objects.filter(
+                        slug__in=list(_ing_slugs)).values_list("pk", "slug")
+                    if slug in _ing_slugs
+                }
+                if _ing_pk_qty:
+                    _restock_ing_only(_ing_pk_qty)
             # Variant-only restock: never enter the dish-lock block below
             # with an empty Q (that would lock every dish row).
             from menu.order_service import restock_variant_stock as _rv0
@@ -13891,9 +13979,17 @@ def _restock_cancelled_order(order) -> None:
             from menu.order_service import restock_ingredients as _restock_ingredients
             _ing_qty = {}
             for d in _all_locked:
-                _q = by_slug.get(d.slug, 0)
+                _q = _ing_slugs.get(d.slug, 0)
                 if _q > 0:
                     _ing_qty[d.pk] = _ing_qty.get(d.pk, 0) + _q
+            # Deferred-pending dishes were not in the lock set above.
+            _missing_ing_slugs = [
+                s for s in _ing_slugs
+                if s not in {d.slug for d in _all_locked}]
+            if _missing_ing_slugs:
+                for _pk, _slug in Dish.objects.filter(
+                        slug__in=_missing_ing_slugs).values_list("pk", "slug"):
+                    _ing_qty[_pk] = _ing_qty.get(_pk, 0) + _ing_slugs[_slug]
             if _ing_qty:
                 _restock_ingredients(_ing_qty)
             # Heavy24 A: return variant stock for cancelled lines.
@@ -20958,7 +21054,13 @@ class ClearDemoCatalogueView(APIView):
         from django.db.models import ProtectedError as _ProtectedError
         deleted = 0
         skipped = []
-        for dish in Dish.objects.filter(is_demo=True).order_by("id"):
+        # Heavy30 C: a published demo row was put live deliberately —
+        # never clear it; report it as skipped for the owner to unpublish.
+        for dish in Dish.objects.filter(
+                is_demo=True, is_published=True).order_by("id"):
+            skipped.append(dish.slug)
+        for dish in Dish.objects.filter(
+                is_demo=True, is_published=False).order_by("id"):
             try:
                 dish.delete()
                 deleted += 1

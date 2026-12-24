@@ -807,6 +807,9 @@
                     <input v-model.trim="option.image_url" type="url" class="ui-input w-40 border-slate-700" :placeholder="t('stepDishes.variantImageUrl')" :aria-label="t('stepDishes.variantImageUrl')" />
                   </span>
                   <input v-model.number="option.stock_qty" type="number" min="0" step="1" class="ui-input w-24 border-slate-700" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" />
+                  <input v-model.number="option.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28 border-slate-700" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" />
+                  <input v-model.trim="option.brand" type="text" class="ui-input w-28 border-slate-700" :placeholder="t('stepDishes.variantBrand')" :aria-label="t('stepDishes.variantBrand')" />
+                  <input v-model.trim="option.unit_label" type="text" class="ui-input w-28 border-slate-700" :placeholder="t('stepDishes.variantUnitLabel')" :aria-label="t('stepDishes.variantUnitLabel')" />
                   <label class="inline-flex items-center gap-2 text-xs text-slate-300">
                     <input v-model="option.is_available" type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
                     {{ t("stepDishes.variantAvailable") }}
@@ -960,6 +963,11 @@
                           >
                             {{ t("stepDishes.remove") }}
                           </button>
+                        </div>
+                        <div class="mt-1.5 flex flex-wrap gap-2">
+                          <input v-model.number="opt.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" />
+                          <input v-model.trim="opt.brand" type="text" class="ui-input w-28" :placeholder="t('stepDishes.variantBrand')" :aria-label="t('stepDishes.variantBrand')" />
+                          <input v-model.trim="opt.unit_label" type="text" class="ui-input w-28" :placeholder="t('stepDishes.variantUnitLabel')" :aria-label="t('stepDishes.variantUnitLabel')" />
                         </div>
                         <p v-if="rowError(editingDish, groupOptionFieldKey(group, opt, 'name'))" :id="`step-dishes-group-opt-name-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupOptionFieldKey(group, opt, "name")) }}</p>
                         <p v-if="rowError(editingDish, groupOptionFieldKey(group, opt, 'price_delta'))" :id="`step-dishes-group-opt-price-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupOptionFieldKey(group, opt, "price_delta")) }}</p>
@@ -1319,6 +1327,9 @@
                       <input v-model.trim="option.sku" type="text" class="ui-input w-28" :placeholder="t('stepDishes.attrSku')" :aria-label="t('stepDishes.attrSku')" />
                       <input v-model.trim="option.barcode" type="text" class="ui-input w-28" :placeholder="t('stepDishes.attrBarcode')" :aria-label="t('stepDishes.attrBarcode')" />
                       <input v-model.number="option.stock_qty" type="number" min="0" step="1" class="ui-input w-24" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" />
+                      <input v-model.number="option.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" />
+                      <input v-model.trim="option.brand" type="text" class="ui-input w-28" :placeholder="t('stepDishes.variantBrand')" :aria-label="t('stepDishes.variantBrand')" />
+                      <input v-model.trim="option.unit_label" type="text" class="ui-input w-28" :placeholder="t('stepDishes.variantUnitLabel')" :aria-label="t('stepDishes.variantUnitLabel')" />
                     </div>
                   </div>
                 </div>

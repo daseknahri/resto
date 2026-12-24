@@ -1045,7 +1045,7 @@ def plan_deferred_decrement(items, dish_stock, variant_stock):
             "variant_updates": variant_updates, "shortages": shortages}
 
 
-def decrement_deferred_stock(order, override=False):
+def decrement_deferred_stock(order, override=False, item_ids=None):
     """Decrement stock_on_confirmation lines once, at confirmation.
 
     Returns the shortage list. With shortages and no override,
@@ -1055,16 +1055,26 @@ def decrement_deferred_stock(order, override=False):
     negative — the shortage stays recorded) and the idempotency
     timestamp is stamped, so a re-confirm never double-decrements.
     Caller holds the order row lock inside its transaction.
+
+    Heavy30 C ``item_ids``: staff append of deferred lines to an
+    already-confirmed order — decrement exactly those new lines even
+    though the order-level timestamp is already stamped (the append
+    itself is the confirmation). Shortages return without decrementing
+    so the caller can refuse the append.
     """
     from django.utils import timezone as _tz
     from menu.models import Dish, DishOption, Order
 
-    if getattr(order, "deferred_stock_decremented_at", None) is not None:
+    if item_ids is None and \
+            getattr(order, "deferred_stock_decremented_at", None) is not None:
         return list(getattr(order, "stock_shortage", None) or [])
     _items_mgr = getattr(order, "items", None)
     if _items_mgr is None:
         return []
-    items = list(_items_mgr.filter(is_voided=False, stock_deferred=True))
+    _qs = _items_mgr.filter(is_voided=False, stock_deferred=True)
+    if item_ids is not None:
+        _qs = _qs.filter(pk__in=list(item_ids))
+    items = list(_qs)
     if not items:
         return []
     slugs = sorted({it.dish_slug for it in items if it.dish_slug})
@@ -1106,8 +1116,13 @@ def decrement_deferred_stock(order, override=False):
     for oid, new_qty in plan["variant_updates"].items():
         DishOption.objects.filter(pk=oid).update(stock_qty=new_qty)
     now = _tz.now()
-    Order.objects.filter(pk=order.pk).update(
-        deferred_stock_decremented_at=now, stock_shortage=shortages)
-    order.deferred_stock_decremented_at = now
+    if item_ids is None:
+        Order.objects.filter(pk=order.pk).update(
+            deferred_stock_decremented_at=now, stock_shortage=shortages)
+        order.deferred_stock_decremented_at = now
+    elif shortages:
+        # Append-override shortage stays flagged on the order; the
+        # original confirmation timestamp is untouched.
+        Order.objects.filter(pk=order.pk).update(stock_shortage=shortages)
     order.stock_shortage = shortages
     return shortages

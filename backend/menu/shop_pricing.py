@@ -229,3 +229,37 @@ def price_shop_line(dish, unit_price, *, qty, qty_decimal_raw) -> dict:
             "estimated_low": None, "estimated_high": None,
             "unit_label": "", "selling_mode": mode,
             "stock_deferred": getattr(dish, "stock_on_confirmation", False) is True}
+
+
+def reorder_resolved_price(dish, options, base_price):
+    """Heavy30 C: reorder-resolve unit price, or None when unavailable.
+
+    On-request / quote / service products are request-only: reorder
+    must neither leak their stored price nor seed a cart line checkout
+    will refuse. An absolute variant price replaces the base (other
+    options still add their delta); two absolutes are unavailable,
+    mirroring price_line_options at checkout.
+    """
+    if is_price_on_request(dish) or is_quote_mode(dish):
+        return None
+    absolutes = []
+    delta_total = Decimal("0")
+    for opt in options or []:
+        absolute = getattr(opt, "price_absolute", None)
+        if absolute is not None and not isinstance(absolute, bool):
+            try:
+                value = Decimal(str(absolute))
+            except Exception:
+                return None
+            if not value.is_finite() or value < 0:
+                return None
+            absolutes.append(value)
+        else:
+            try:
+                delta_total += Decimal(str(getattr(opt, "price_delta", 0) or 0))
+            except Exception:
+                return None
+    if len(absolutes) > 1:
+        return None
+    unit = absolutes[0] if absolutes else Decimal(str(base_price))
+    return (unit + delta_total).quantize(_CENT, rounding=ROUND_HALF_UP)

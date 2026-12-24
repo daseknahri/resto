@@ -487,7 +487,7 @@ import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
 import { newIdempotencyKey } from '../lib/idempotency';
-import { dishMatchesSearch, formatWeightQty, isQuoteMode, isWeightMode, lineQtyAmount, stepLineQty, weightLineFields, weightMinOf, weightStepOf } from '../lib/shopCatalog';
+import { dishMatchesSearch, formatWeightQty, isPriceOnRequest, isQuoteMode, isWeightMode, lineQtyAmount, packLineFields, stepLineQty, weightLineFields, weightMinOf, weightStepOf } from '../lib/shopCatalog';
 
 const props = defineProps({
   // When set, the component operates in "append" mode: posts items to the
@@ -821,12 +821,13 @@ const addLine = ({ dish_slug, dish_name, unit_price, option_ids, options_label, 
 
 const addDish = (dish) => {
   // Heavy27 C: quote/service is request-only, never staff-priced.
-  if (isQuoteMode(dish)) { toast.show(t('menu.quoteRequest'), 'info'); return; }
+  // Heavy30 C: price-on-request likewise.
+  if (isQuoteMode(dish) || isPriceOnRequest(dish)) { toast.show(t('menu.quoteRequest'), 'info'); return; }
   if (dishHasOptions(dish)) {
     openCustomize(dish);
     return;
   }
-  addLine({ dish_slug: dish.slug, dish_name: dish.name, unit_price: dish.price || 0, option_ids: [], qty: 1, ...(weightLineFields(dish) || {}) });
+  addLine({ dish_slug: dish.slug, dish_name: dish.name, unit_price: dish.price || 0, option_ids: [], qty: packLineFields(dish)?.qty || 1, ...(weightLineFields(dish) || {}), ...(packLineFields(dish) ? { pack_min_qty: packLineFields(dish).pack_min_qty, pack_step_qty: packLineFields(dish).pack_step_qty } : {}) });
 };
 
 // ── Customization actions ────────────────────────────────────────────────────
