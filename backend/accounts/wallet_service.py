@@ -154,6 +154,24 @@ def _money(value) -> Decimal:
     return amount.quantize(_CENT)
 
 
+def _currency(value) -> str:
+    # Next45 C carried: the currency lane was not swept -- a caller
+    # passing "EUR" / a list / 123 had it stored verbatim on the
+    # ledger row while the single wallet balance it moved is MAD.
+    # Blank/absent and case respellings of MAD pass; anything else
+    # refuses at the service boundary, before any movement.
+    if value is None:
+        return "MAD"
+    if not isinstance(value, str):
+        raise WalletError("invalid currency")
+    code = value.strip().upper()
+    if not code:
+        return "MAD"
+    if code != "MAD":
+        raise WalletError("only MAD is supported for wallet balances")
+    return code
+
+
 def _coerce_id(value, what):
     """R13-G4 (L-3): coerce a caller-supplied id to int at the service entry.
 
@@ -266,6 +284,7 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
     earnings — the driver clearly exists and shouldn't lose pay over an unverified phone.
     """
     customer_id = _coerce_id(customer_id, "customer")
+    currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("credit amount must be positive")
@@ -346,6 +365,7 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
     one on retry); the stored amount is the positive magnitude actually charged.
     """
     customer_id = _coerce_id(customer_id, "customer")
+    currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("debit amount must be positive")
@@ -442,6 +462,7 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
     from tenancy.models import Tenant
 
     tenant_id = _coerce_id(tenant_id, "tenant")
+    currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("funding amount must be positive")
@@ -506,6 +527,7 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
 
     tenant_id = _coerce_id(tenant_id, "tenant")
     customer_id = _coerce_id(customer_id, "customer")
+    currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("transfer amount must be positive")
@@ -631,6 +653,7 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
             not isinstance(idempotency_key, str)
             or len(idempotency_key) > 117):
         raise WalletError("invalid idempotency key")
+    currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("transfer amount must be positive")
@@ -1393,8 +1416,7 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
         raise WalletError("top-up amount must be positive")
     if amount > MAX_SINGLE_MONEY_CREDIT:
         raise WalletError("top-up amount exceeds the maximum allowed per top-up (100000)")
-    if (currency or "MAD").upper() != "MAD":
-        raise WalletError("only MAD is supported for settlement")
+    currency = _currency(currency)
     reference = (receipt_reference or "").strip()
     if not reference:
         raise WalletError("receipt_reference is required")
