@@ -823,6 +823,15 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
         return queryset
 
     def create(self, request, *args, **kwargs):
+        # Next39 A fresh: a non-string table_slug str()-coerced to
+        # "['table-1']" and silently lost/unknown-tabled the booking.
+        if isinstance(request.data, dict):
+            _ts = request.data.get("table_slug")
+            if _ts is not None and not isinstance(_ts, str):
+                return Response(
+                    {"detail": "table_slug must be text.",
+                     "code": "bad_table_slug"},
+                    status=status.HTTP_400_BAD_REQUEST)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         tenant = getattr(request, "tenant", None)
@@ -1048,6 +1057,19 @@ class ProvisionLeadViewSet(mixins.UpdateModelMixin, viewsets.GenericViewSet):
     permission_classes = [IsPlatformAdmin]
 
     def update(self, request, *args, **kwargs):
+        # Next39 A carried: a non-object body crashed data.get (500)
+        # here, and non-string domain_suffix/requested_slug passed
+        # straight into provisioning. Refuse before any work.
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        for _key in ("domain_suffix", "requested_slug"):
+            _val = request.data.get(_key)
+            if _val is not None and not isinstance(_val, str):
+                return Response(
+                    {"detail": f"{_key} must be text.",
+                     "code": f"bad_{_key}"},
+                    status=status.HTTP_400_BAD_REQUEST)
         lead = None
         try:
             lead = self.get_object()
@@ -1597,6 +1619,11 @@ class AdminTenantDeliveryView(APIView):
         from decimal import Decimal as _Dec, InvalidOperation
         from tenancy.models import Profile
 
+        # Next39 A carried: a non-object body crashed `f in body` /
+        # body[f] below (500) instead of a clean 400.
+        if request.data is not None and not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
         tenant = self._resolve_tenant(tenant_id)
         body = request.data or {}
         with schema_context(tenant.schema_name):
@@ -2030,7 +2057,13 @@ class SelfServiceResendActivationView(APIView):
     GENERIC_DETAIL = "If an account with that email needs activation, we've sent a new link."
 
     def post(self, request):
-        email = str(request.data.get("email", "")).strip()
+        # Next39 A carried: a non-object body crashed data.get (500),
+        # breaking the generic anti-enumeration response. Stay generic.
+        if not isinstance(request.data, dict):
+            return Response({"detail": self.GENERIC_DETAIL},
+                            status=status.HTTP_200_OK)
+        _email_raw = request.data.get("email", "")
+        email = _email_raw.strip() if isinstance(_email_raw, str) else ""
         if not email:
             return Response({"detail": self.GENERIC_DETAIL}, status=status.HTTP_200_OK)
         try:
@@ -3233,6 +3266,10 @@ class TierDowngradeView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        # Next39 A carried: a non-object body crashed .get (500).
+        if request.data is not None and not isinstance(request.data, dict):
+            return Response({"detail": "Request body must be an object."},
+                            status=status.HTTP_400_BAD_REQUEST)
         _target_raw = (request.data or {}).get("target_plan_code")
         if _target_raw is not None and not isinstance(_target_raw, str):
             return Response(
