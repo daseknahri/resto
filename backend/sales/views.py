@@ -677,6 +677,68 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
             "Import payload has unknown keys: "
             + ", ".join(_unknown_top_keys) + ".")
 
+    # Next46 A carried: the header VALUES were not validated -- a
+    # future-format export (version 999), a garbage tenant block or
+    # a non-date exported_at imported silently and wiped the menu,
+    # the mis-import the unknown-key refusals exist to prevent.
+    # Refuse malformed header values pre-wipe; the values
+    # themselves are never applied, so a foreign-tenant export
+    # still imports (clone lane) and old/current versions pass.
+    if "version" in payload:
+        _version = payload["version"]
+        if isinstance(_version, bool) or not isinstance(_version, int) \
+                or not 1 <= _version <= TENANT_SETTINGS_EXPORT_VERSION:
+            raise ValueError(
+                "Import payload 'version' must be an export version "
+                f"between 1 and {TENANT_SETTINGS_EXPORT_VERSION}.")
+    if "exported_at" in payload:
+        _exported_at = payload["exported_at"]
+        _parsed_exported_at = None
+        if isinstance(_exported_at, str) and _exported_at.strip():
+            from datetime import datetime as _datetime
+
+            try:
+                _parsed_exported_at = _datetime.fromisoformat(
+                    _exported_at.strip().replace("Z", "+00:00"))
+            except ValueError:
+                _parsed_exported_at = None
+        if _parsed_exported_at is None:
+            raise ValueError(
+                "Import payload 'exported_at' must be an ISO datetime.")
+    if "tenant" in payload:
+        _tenant_block = payload["tenant"]
+        if not isinstance(_tenant_block, dict):
+            raise ValueError("Import payload 'tenant' must be an object.")
+        _unknown_tenant_keys = sorted(
+            str(key)[:80] for key in _tenant_block
+            if key not in {"id", "name", "slug", "schema_name",
+                           "is_active", "lifecycle_status", "plan_code",
+                           "plan_name", "domains"})
+        if _unknown_tenant_keys:
+            raise ValueError(
+                "Import payload 'tenant' has unknown keys: "
+                + ", ".join(_unknown_tenant_keys) + ".")
+        if "id" in _tenant_block and (
+                isinstance(_tenant_block["id"], bool)
+                or not isinstance(_tenant_block["id"], int)):
+            raise ValueError("Import payload 'tenant.id' must be an integer.")
+        for _field in ("name", "slug", "schema_name", "lifecycle_status",
+                       "plan_code", "plan_name"):
+            if _field in _tenant_block and not isinstance(
+                    _tenant_block[_field], str):
+                raise ValueError(
+                    f"Import payload 'tenant.{_field}' must be text.")
+        if "is_active" in _tenant_block and not isinstance(
+                _tenant_block["is_active"], bool):
+            raise ValueError(
+                "Import payload 'tenant.is_active' must be a boolean.")
+        if "domains" in _tenant_block and (
+                not isinstance(_tenant_block["domains"], list)
+                or any(not isinstance(domain, str)
+                       for domain in _tenant_block["domains"])):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
+
     profile_payload = payload.get("profile")
     categories_payload = _coerce_payload_list(payload.get("categories"), field_name="categories")
     table_links_payload = _coerce_payload_list(payload.get("table_links"), field_name="table_links")
