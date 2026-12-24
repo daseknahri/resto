@@ -14940,7 +14940,8 @@ class AdminDriverApprovalView(APIView):
             # Next39 C fresh: expiry str()-coerced -- int 20281231
             # parsed as a basic-format date and approved, 0/False
             # read as not-supplied and used the stored date.
-            _data_appr = request.data if isinstance(request.data, dict) else {}
+            _raw_appr = getattr(request, "data", {})
+            _data_appr = _raw_appr if isinstance(_raw_appr, dict) else {}
             for _key in ("licence_expiry", "insurance_expiry"):
                 _val = _data_appr.get(_key)
                 if _val is not None and not isinstance(_val, str):
