@@ -403,7 +403,22 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
     debits the wallet so a direct settlement and a restaurant cash-out can't both extract
     the same earnings (single-ledger double-booking guard)."""
     from .models import Customer, DriverPayout, WalletTransaction
+    from .wallet_service import _require_text
 
+    # Heavy33 B: garbage text str()-coerced at the service boundary
+    # (the view refuses it; direct callers aliased int/list keys and
+    # stored list references as reprs). Overlong reference/note/
+    # currency overflowed their columns or truncated into aliases.
+    _require_text(method=method, reference=reference, note=note,
+                  idempotency_key=idempotency_key, currency=currency)
+    reference = str(reference or "").strip()
+    if len(reference) > 120:
+        raise WalletError("payout reference must be 120 characters or fewer")
+    if len(str(note or "")) > 200:
+        raise WalletError("payout note must be 200 characters or fewer")
+    currency = str(currency or "MAD").strip().upper()
+    if len(currency) > 8:
+        raise WalletError("payout currency is invalid")
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("payout amount must be positive")
@@ -635,6 +650,11 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
             1 <= ttl_seconds <= CASHOUT_TTL_SECONDS):
         raise CashoutError(
             "Cash-out code lifetime is invalid", code="bad_ttl")
+    # Heavy33 B: garbage key text aliased its repr as the dedup key
+    # (the view refuses it since heavy32; the service refuses too).
+    if idempotency_key is not None and not isinstance(idempotency_key, str):
+        raise CashoutError(
+            "idempotency_key must be text", code="bad_idempotency_key")
     amount = _money(amount)
     from .wallet_service import bounded_idempotency_key as _bik
 

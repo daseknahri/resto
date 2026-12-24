@@ -591,6 +591,13 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
 
     from .models import Customer, DriverCashHandIn
 
+    # Heavy33 B: garbage key/note text aliased its repr (view refuses
+    # it; the service refuses too).
+    if idempotency_key is not None and not isinstance(idempotency_key, str):
+        raise CashHandInError(
+            "idempotency_key must be text", code="bad_idempotency_key")
+    if note is not None and not isinstance(note, str):
+        raise CashHandInError("note must be text", code="bad_note")
     try:
         amount = _money(amount)
     except Exception:

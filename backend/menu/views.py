@@ -22066,8 +22066,21 @@ class OwnerWalletChargeView(APIView):
         if amount > _Dec("100000"):
             return Response({"detail": "Amount exceeds the maximum allowed per charge (100000)."}, status=status.HTTP_400_BAD_REQUEST)
 
-        order_number = str(request.data.get("order_number") or "").strip()[:100]
-        note = str(request.data.get("note") or "").strip()[:200]
+        # Heavy33 B: truncation aliased tail-differing order
+        # numbers/notes in the charge-request replay comparison
+        # (and validated a cut order number). Refuse overlong.
+        order_number = str(request.data.get("order_number") or "").strip()
+        if len(order_number) > 100:
+            return Response(
+                {"detail": "order_number must be 100 characters or fewer.",
+                 "code": "bad_order_number"},
+                status=status.HTTP_400_BAD_REQUEST)
+        note = str(request.data.get("note") or "").strip()
+        if len(note) > 200:
+            return Response(
+                {"detail": "note must be 200 characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
 
         # R6-03: resolve the order BEFORE any money moves (both paths below).
         # A typo'd order number, an already-settled order, or an amount above

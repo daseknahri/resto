@@ -23,6 +23,7 @@ from django.db.models import Sum
 from .models import Customer, OwnerSettlementPayout, SharedWalletEntry
 from .wallet_service import (
     WalletError,
+    _require_text,
     bounded_idempotency_key,
     WalletRealMoneyDisabled,
     credit_wallet,
@@ -183,6 +184,10 @@ def owner_settlement_balance(tenant_id):
 def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
                   idempotency_key, reference="", note=""):
     _require_enabled()
+    # Heavy33 B: garbage key/reference/note coerced at the service
+    # boundary (owner-payout parity, heavy32).
+    _require_text(idempotency_key=idempotency_key, reference=reference,
+                  note=note)
     _require_p2_tenant(tenant_id)
     amount = _amount(amount)
     if not str(idempotency_key or "").strip():
@@ -268,6 +273,9 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
     an owner can never debit a client wallet at will.
     """
     _require_enabled()
+    _require_text(idempotency_key=idempotency_key,
+                  original_group_key=original_group_key,
+                  reference=reference, note=note)
     _require_p2_tenant(tenant_id)
     amount = _amount(amount)
     if amount <= 0:
