@@ -1355,12 +1355,25 @@
                       </button>
                     </div>
                     <div v-if="group.options?.length" class="space-y-1.5 ps-1">
-                      <div v-for="(opt, optIdx) in group.options" :key="opt.local_id" class="flex items-center gap-2">
-                        <input v-model="opt.name" type="text" class="ui-input flex-1 min-w-0" :aria-label="t('stepDishes.variantNamePlaceholder')" :placeholder="t('stepDishes.variantNamePlaceholder')" />
-                        <input v-model.number="opt.price_delta" type="number" min="0" step="0.01" class="ui-input w-24 shrink-0" :aria-label="t('stepDishes.extraPricePlaceholder')" :placeholder="t('stepDishes.extraPricePlaceholder')" />
-                        <button type="button" class="rounded-full border border-slate-700 px-2.5 py-1.5 text-xs text-red-200 hover:border-red-400/60 shrink-0" @click="removeQuickGroupOption(group, optIdx)">
-                          {{ t("stepDishes.remove") }}
-                        </button>
+                      <div v-for="(opt, optIdx) in group.options" :key="opt.local_id" class="space-y-1.5">
+                        <div class="flex items-center gap-2">
+                          <input v-model="opt.name" type="text" class="ui-input flex-1 min-w-0" :aria-label="t('stepDishes.variantNamePlaceholder')" :placeholder="t('stepDishes.variantNamePlaceholder')" />
+                          <input v-model.number="opt.price_delta" type="number" min="0" step="0.01" class="ui-input w-24 shrink-0" :aria-label="t('stepDishes.extraPricePlaceholder')" :placeholder="t('stepDishes.extraPricePlaceholder')" />
+                          <button type="button" class="rounded-full border border-slate-700 px-2.5 py-1.5 text-xs text-red-200 hover:border-red-400/60 shrink-0" @click="removeQuickGroupOption(group, optIdx)">
+                            {{ t("stepDishes.remove") }}
+                          </button>
+                        </div>
+                        <!-- Heavy31 C: quick grouped variants get the same
+                             sku/stock/absolute/brand/unit inputs as every
+                             other variant row (they were uneditable here). -->
+                        <div class="flex flex-wrap gap-2">
+                          <input v-model.trim="opt.sku" type="text" maxlength="64" class="ui-input w-28" :placeholder="t('stepDishes.attrSku')" :aria-label="t('stepDishes.attrSku')" />
+                          <input v-model.trim="opt.barcode" type="text" maxlength="64" class="ui-input w-28" :placeholder="t('stepDishes.attrBarcode')" :aria-label="t('stepDishes.attrBarcode')" />
+                          <input v-model.number="opt.stock_qty" type="number" min="0" step="1" class="ui-input w-24" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" />
+                          <input v-model.number="opt.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" />
+                          <input v-model.trim="opt.brand" type="text" maxlength="80" class="ui-input w-28" :placeholder="t('stepDishes.variantBrand')" :aria-label="t('stepDishes.variantBrand')" />
+                          <input v-model.trim="opt.unit_label" type="text" maxlength="40" class="ui-input w-28" :placeholder="t('stepDishes.variantUnitLabel')" :aria-label="t('stepDishes.variantUnitLabel')" />
+                        </div>
                       </div>
                     </div>
                     <button type="button" class="rounded-full border border-slate-700/60 px-3 py-1 text-xs text-slate-400 hover:text-slate-200 hover:border-slate-600" @click="addQuickGroupOption(group)">
@@ -2562,10 +2575,7 @@ const validateOptionGroups = (dish) => {
     const groupName = localizedNameValue(group);
     const hasAnyData =
       groupName.length > 0 ||
-      groupOptions.some(
-        (opt) =>
-          localizedNameValue(opt).length > 0 || Number(opt?.price_delta || 0) !== 0
-      );
+      groupOptions.some((opt) => variantHasData(opt));
     if (!hasAnyData) continue;
 
     if (!groupName) {
@@ -2594,7 +2604,9 @@ const validateOptionGroups = (dish) => {
     const groupOptionNames = new Set();
     for (const opt of groupOptions) {
       const optName = localizedNameValue(opt);
-      const optHasData = optName.length > 0 || Number(opt?.price_delta || 0) !== 0;
+      // Heavy31 C: sku/stock/absolute-only grouped rows carry data
+      // and must validate (name required), not drop silently.
+      const optHasData = variantHasData(opt);
       if (!optHasData) continue;
       if (!optName) {
         setRowError(dish.local_id, groupOptionFieldKey(group, opt, "name"), t("stepDishes.variantNameRequired"));
@@ -2610,6 +2622,11 @@ const validateOptionGroups = (dish) => {
       }
       if (Number(opt.price_delta) < 0) {
         setRowError(dish.local_id, groupOptionFieldKey(group, opt, "price_delta"), t("stepDishes.extraPriceMin"));
+        valid = false;
+      }
+      if (opt.price_absolute != null && opt.price_absolute !== ""
+          && Number(opt.price_absolute) < 0) {
+        setRowError(dish.local_id, groupOptionFieldKey(group, opt, "price_absolute"), t("stepDishes.extraPriceMin"));
         valid = false;
       }
     }
@@ -2664,6 +2681,12 @@ const validateDishClient = (dish) => {
 
     if (Number(option.price_delta) < 0) {
       setRowError(dish.local_id, optionFieldKey(option, "price_delta"), t("stepDishes.extraPriceMin"));
+      valid = false;
+    }
+
+    if (option.price_absolute != null && option.price_absolute !== ""
+        && Number(option.price_absolute) < 0) {
+      setRowError(dish.local_id, optionFieldKey(option, "price_absolute"), t("stepDishes.extraPriceMin"));
       valid = false;
     }
 

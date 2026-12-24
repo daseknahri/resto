@@ -414,7 +414,7 @@
                   />
                   {{ opt.name }}
                 </span>
-                <span v-if="Number(opt.price_delta) > 0" class="tabular-nums shrink-0 text-xs font-semibold text-[var(--color-secondary)]">+{{ fmtPrice(opt.price_delta) }}</span>
+                <span v-if="optionDisplayPrice(opt).amount > 0" class="tabular-nums shrink-0 text-xs font-semibold text-[var(--color-secondary)]">{{ optionDisplayPrice(opt).absolute ? '' : '+' }}{{ fmtPrice(optionDisplayPrice(opt).amount) }}</span>
               </label>
             </fieldset>
 
@@ -432,7 +432,7 @@
                   {{ opt.name }}
                   <span v-if="opt.is_required" class="rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('dishPage.required') }}</span>
                 </span>
-                <span v-if="Number(opt.price_delta) > 0" class="tabular-nums shrink-0 text-xs font-semibold text-[var(--color-secondary)]">+{{ fmtPrice(opt.price_delta) }}</span>
+                <span v-if="optionDisplayPrice(opt).amount > 0" class="tabular-nums shrink-0 text-xs font-semibold text-[var(--color-secondary)]">{{ optionDisplayPrice(opt).absolute ? '' : '+' }}{{ fmtPrice(optionDisplayPrice(opt).amount) }}</span>
               </label>
             </fieldset>
 
@@ -487,7 +487,7 @@ import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
 import { formatCurrencyString } from '../lib/intlFormatters';
 import { newIdempotencyKey } from '../lib/idempotency';
-import { dishMatchesSearch, formatWeightQty, isPriceOnRequest, isQuoteMode, isWeightMode, lineQtyAmount, packLineFields, stepLineQty, weightLineFields, weightMinOf, weightStepOf } from '../lib/shopCatalog';
+import { dishMatchesSearch, formatWeightQty, isPriceOnRequest, isQuoteMode, isWeightMode, lineQtyAmount, optionDisplayPrice, packLineFields, stepLineQty, variantUnitPrice, weightLineFields, weightMinOf, weightStepOf } from '../lib/shopCatalog';
 
 const props = defineProps({
   // When set, the component operates in "append" mode: posts items to the
@@ -751,8 +751,9 @@ const custSelectedOptions = computed(() => {
 });
 const custOptionIds = computed(() => custSelectedOptions.value.map((o) => o.id));
 const custUnitPrice = computed(() => {
+  // Heavy31 C: absolute variant price replaces base, as checkout.
   const base = Number(customizingDish.value?.price || 0);
-  return base + custSelectedOptions.value.reduce((s, o) => s + Number(o.price_delta || 0), 0);
+  return variantUnitPrice(base, custSelectedOptions.value);
 });
 const custOptionsLabel = computed(() => custSelectedOptions.value.map((o) => o.name).join(', '));
 const custRequiredUnmet = computed(() => {

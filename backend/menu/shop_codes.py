@@ -22,7 +22,10 @@ def find_duplicate_codes(entries) -> list:
         for field in ("sku", "barcode"):
             raw = entry.get(field)
             code = str(raw).strip().casefold() if raw is not None else ""
-            if code and source not in seen[(field, code)]:
+            if code:
+                # Heavy31 C: entries are rows, not labels - two
+                # same-named products/variants sharing a code are
+                # a real duplicate the label-dedupe used to hide.
                 seen[(field, code)].append(source)
     return [
         {"field": field, "code": code, "sources": sources}

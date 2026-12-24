@@ -2074,8 +2074,29 @@ const confirmAllPending = async () => {
       order_ids: toConfirm.map((o) => o.id),
       status: "confirmed",
     });
-    const updated = res.data?.updated ?? toConfirm.length;
-    const skipped = res.data?.skipped ?? 0;
+    let updated = res.data?.updated ?? toConfirm.length;
+    let skipped = res.data?.skipped ?? 0;
+    // Heavy31 C: shortage-skipped orders are named by the API -
+    // offer the same explicit override as single confirm instead
+    // of a silent partial failure.
+    const shortageIds = Array.isArray(res.data?.stock_shortage_order_ids)
+      ? res.data.stock_shortage_order_ids : [];
+    if (shortageIds.length) {
+      const overrideOk = await confirm({
+        title: t("ownerOrders.stockShortageTitle"),
+        body: t("ownerOrders.stockShortageBody"),
+        confirmLabel: t("ownerOrders.stockShortageOverride"),
+      });
+      if (overrideOk) {
+        const retry = await api.post("/owner/orders/bulk-status/", {
+          order_ids: shortageIds,
+          status: "confirmed",
+          stock_override: true,
+        });
+        updated += retry.data?.updated ?? 0;
+        skipped = Math.max(0, skipped - (retry.data?.updated ?? 0));
+      }
+    }
     // Refresh list to show the new confirmed statuses
     await order.fetchOrders();
     if (skipped === 0) {

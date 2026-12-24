@@ -263,3 +263,50 @@ def reorder_resolved_price(dish, options, base_price):
         return None
     unit = absolutes[0] if absolutes else Decimal(str(base_price))
     return (unit + delta_total).quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+def _quote_text(raw) -> str:
+    return str(raw).strip() if isinstance(raw, str) else ""
+
+
+def quote_request_line(dish, qty, option_snapshots, *,
+                       options_label="Options", note="",
+                       note_label="Note") -> str:
+    """Heavy31 C: structured devis line for quote/on-request products.
+
+    Carries the product + chosen-variant identity (SKU/brand/unit) so
+    the owner can price the exact item, and NEVER a stored price:
+    on-request/quote prices are hidden by design and a leaked number
+    in the WhatsApp message becomes the customer's anchor.
+    """
+    line = f"- {qty} x {getattr(dish, 'name', '')} (quote request)"
+    attrs = getattr(dish, "attributes", None)
+    attrs = attrs if isinstance(attrs, dict) else {}
+    bits = []
+    if _quote_text(attrs.get("sku")):
+        bits.append(f"SKU: {_quote_text(attrs.get('sku'))}")
+    for key in ("brand", "unit"):
+        if _quote_text(attrs.get(key)):
+            bits.append(_quote_text(attrs.get(key)))
+    if bits:
+        line += " | " + " \u00b7 ".join(bits)
+    snaps = [s for s in (option_snapshots or []) if isinstance(s, dict)]
+    if snaps:
+        rendered = []
+        for snap in snaps:
+            text = _quote_text(snap.get("name"))
+            snap_bits = []
+            if _quote_text(snap.get("sku")):
+                snap_bits.append(f"SKU: {_quote_text(snap.get('sku'))}")
+            for key in ("brand", "unit_label"):
+                if _quote_text(snap.get(key)):
+                    snap_bits.append(_quote_text(snap.get(key)))
+            if snap_bits:
+                text += " (" + " \u00b7 ".join(snap_bits) + ")"
+            if text:
+                rendered.append(text)
+        if rendered:
+            line += f" | {options_label}: " + ", ".join(rendered)
+    if _quote_text(note):
+        line += f" | {note_label}: {_quote_text(note)}"
+    return line

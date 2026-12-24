@@ -140,7 +140,7 @@
             <div class="absolute end-3 top-3 z-10 flex flex-col items-end gap-0.5">
               <span v-if="dish.happy_hour && Number(dish.effective_price) < Number(dish.price)" class="rounded-full border border-emerald-500/40 bg-emerald-900/80 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 backdrop-blur-sm">{{ dish.happy_hour.percent_off }}%</span>
               <span class="rounded-full bg-slate-950/75 px-3 py-1 text-xs font-bold tabular-nums text-[var(--color-secondary)] shadow-md ring-1 ring-[var(--color-secondary)]/30 backdrop-blur-sm">
-                {{ dish.happy_hour && Number(dish.effective_price) < Number(dish.price) ? formatPrice(dish.effective_price) : formatPrice(dish.price) }}
+                {{ isQuoteDish(dish) ? t('menu.priceOnRequest') : dish.happy_hour && Number(dish.effective_price) < Number(dish.price) ? formatPrice(dish.effective_price) : formatPrice(dish.price) }}
               </span>
               <span v-if="dish.happy_hour && Number(dish.effective_price) < Number(dish.price)" class="rounded-full bg-slate-950/75 px-2 py-0.5 text-[10px] tabular-nums text-slate-400 line-through backdrop-blur-sm">{{ formatPrice(dish.price) }}</span>
             </div>
@@ -238,6 +238,7 @@ import AppIcon from "../components/AppIcon.vue";
 import DishImage from "../components/DishImage.vue";
 import { useI18n } from "../composables/useI18n";
 import { withImageFallback } from "../lib/images";
+import { isPriceOnRequest, isQuoteMode, packLineFields, variantUnitPrice, weightLineFields } from "../lib/shopCatalog";
 import { canAddToCartNow } from "../lib/businessHours";
 import { trackEvent } from "../lib/analytics";
 import { useCartStore } from "../stores/cart";
@@ -300,7 +301,13 @@ const cartQty = (dish) =>
 
 const handleCategoryImageError = (event) => withImageFallback(event);
 
+// Heavy31 C: quote/service + price-on-request are request-only
+// on every surface (this page used to cart-price them and show
+// the stored price in the badge).
+const isQuoteDish = (dish) => isQuoteMode(dish) || isPriceOnRequest(dish);
+
 const addDishQuick = (dish) => {
+  if (isQuoteDish(dish)) { toast.show(t("menu.quoteRequest"), "info"); return; }
   if (dish.is_available === false) return; // sold-out guard
   if (dish.is_schedule_available === false) {
     toast.show(t("menu.notAvailableNow"), "error");
@@ -334,11 +341,11 @@ const addDishQuick = (dish) => {
     .filter((id) => Number.isInteger(id) && id > 0)
     .sort((a, b) => a - b);
   const optionSig = optionIds.join(",");
-  const extras = requiredOptions.reduce((sum, opt) => sum + Number(opt.price_delta || 0), 0);
   const basePrice = (dish.happy_hour && Number(dish.effective_price) < Number(dish.price))
     ? Number(dish.effective_price)
     : Number(dish.price || 0);
-  const unitPrice = basePrice + extras;
+  // Heavy31 C: absolute variant price replaces base (not base+delta).
+  const unitPrice = variantUnitPrice(basePrice, requiredOptions);
   const note = requiredOptions.length
     ? `${t("dishPage.options")}: ${requiredOptions.map((opt) => opt.name).join(", ")}`
     : "";
@@ -350,6 +357,9 @@ const addDishQuick = (dish) => {
     price:            Number(unitPrice),
     currency:         dish.currency,
     qty:              1,
+    // Heavy31 C: weight seeds kg, pack seeds pack minimum/step.
+    ...(weightLineFields(dish) || {}),
+    ...(packLineFields(dish) || {}),
     note,
     option_ids:       optionIds,
     option_labels:    requiredOptions.map((opt) => opt.name),
