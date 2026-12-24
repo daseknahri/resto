@@ -3720,9 +3720,53 @@ class CustomerWalletTransferView(APIView):
 
         from accounts.phone import normalize_e164
 
-        recipient_phone = str(request.data.get("recipient_phone") or "").strip()
+        # Next44 C carried: recipient_phone / note / idempotency_key
+        # str()-coerced and truncated (note at 200, the namespaced
+        # key at 120 -- a collision lane). Strict after the P2P gate
+        # above: while OFF, clean and garbage alike stop at 403.
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object.",
+                 "code": "bad_body"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_recipient = request.data.get("recipient_phone")
+        if _raw_recipient is not None and not isinstance(
+                _raw_recipient, str):
+            return Response(
+                {"detail": "recipient_phone must be text.",
+                 "code": "bad_recipient_phone"},
+                status=status.HTTP_400_BAD_REQUEST)
+        recipient_phone = (_raw_recipient or "").strip()
         if not recipient_phone:
             return Response({"detail": "recipient_phone is required."}, status=status.HTTP_400_BAD_REQUEST)
+        _raw_note = request.data.get("note")
+        if _raw_note is not None and not isinstance(_raw_note, str):
+            return Response(
+                {"detail": "note must be text.", "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        note = (_raw_note or "").strip()
+        if len(note) > 200:
+            return Response(
+                {"detail": "note must be 200 characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_idem_value = request.data.get("idempotency_key")
+        if _raw_idem_value is not None and not isinstance(
+                _raw_idem_value, str):
+            return Response(
+                {"detail": "idempotency_key must be text.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+        raw_idem = (_raw_idem_value or "").strip() or None
+        # The stored key is f"p2p:{customer_id}:{raw_idem}" plus a
+        # ":in" twin in a 120-char column; refuse instead of the old
+        # silent truncation that collided distinct long keys.
+        if raw_idem and len(
+                f"p2p:{customer_id}:{raw_idem}") > 117:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
 
         normalized = normalize_e164(recipient_phone, getattr(settings, "WALLET_DEFAULT_DIAL_CODE", ""))
         if not normalized:
@@ -3740,11 +3784,11 @@ class CustomerWalletTransferView(APIView):
         except Customer.MultipleObjectsReturned:
             return Response({"detail": "Ambiguous recipient."}, status=status.HTTP_400_BAD_REQUEST)
 
-        note = str(request.data.get("note") or "").strip()[:200]
-        raw_idem = str(request.data.get("idempotency_key") or "").strip() or None
         # Heavy30 B: canonicalise the amount BEFORE the no-key
         # server fingerprint -- hashing the raw amount minted a
         # new key for a "10.00" retry of a 10 transfer (double pay).
+        # (note/raw_idem strict-parsed above, next44 C: overlong
+        # refused, never truncated/bounded-hashed.)
         from accounts.wallet_service import parse_cent_exact_amount
         try:
             _transfer_amount = parse_cent_exact_amount(
@@ -3754,13 +3798,10 @@ class CustomerWalletTransferView(APIView):
                 {"detail": "Invalid amount."},
                 status=status.HTTP_400_BAD_REQUEST)
         # Server-namespace the client key to isolate P2P transfers from server key
-        # patterns (voucher:, earning:, admincredit:, etc.).
-        # Truncate to 120 after constructing the full namespaced key so that
-        # long client keys (or high-ID customers) never exceed the DB max_length.
-        from accounts.wallet_service import bounded_idempotency_key as _bik
-
+        # patterns (voucher:, earning:, admincredit:, etc.). Length
+        # is refused above (next44 C), never truncated.
         if raw_idem:
-            idem = _bik(f"p2p:{customer_id}:{raw_idem}", 117)
+            idem = f"p2p:{customer_id}:{raw_idem}"
         else:
             # H-1: no client key — deterministic server fingerprint. P2P is
             # flag-off (WALLET_P2P_ENABLED) — fix it anyway so enabling the

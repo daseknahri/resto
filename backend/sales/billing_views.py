@@ -369,11 +369,16 @@ class PublicSignupView(APIView):
         password = _txt("password")
         plan_code_raw = (_txt("plan_code") or "basic").strip().lower()
         raw_slug = _txt("slug").strip()
-        requested_slug = slugify(raw_slug)[:50].strip("-")
-        # A shop must never start life as a restaurant (tables/reservations/
-        # kitchen live) because its type was silently coerced: missing/blank
-        # keeps the restaurant default for old clients, an unknown non-blank
-        # type is a clean field error the signup picker can surface.
+        _slugified = slugify(raw_slug)
+        requested_slug = _slugified[:50].strip("-")
+        if len(_slugified) > 50:
+            # Next50 A: explicit slug over 50 refused, never
+            # silently truncated onto a different address.
+            errors.setdefault(
+                "slug", "This address is too long (50 characters max).")
+        # A shop must never start life as a restaurant because its
+        # type was silently coerced: missing/blank keeps the
+        # restaurant default, unknown non-blank is a field error.
         _raw_business_type = _txt("business_type").strip().lower()
         business_type = _raw_business_type or "restaurant"
         if business_type not in {c for c, _ in Profile.BusinessType.choices}:
@@ -390,9 +395,14 @@ class PublicSignupView(APIView):
         if len(restaurant_name) < 2:
             errors.setdefault(
                 "restaurant_name", "Restaurant name is required.")
-        elif len(restaurant_name) > 200:
-            # Tenant.name max_length: longer names 500'd in provisioning.
-            errors["restaurant_name"] = "Business name is too long."
+        elif len(restaurant_name) > 150:
+            # Next51 A fresh: Lead.name max_length is 150 and signup
+            # stored restaurant_name[:150], provisioning then copied
+            # the truncated lead name onto the tenant -- a 151-200
+            # char name silently provisioned under a different name.
+            # Refuse over the lead bound; exact 150 passes.
+            errors["restaurant_name"] = (
+                "Restaurant name is too long (150 characters max).")
         if len(owner_name) > 150:
             errors["owner_name"] = "Owner name is too long."
         if len(password) > 256:

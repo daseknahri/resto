@@ -958,6 +958,22 @@ def _idem_norm_code(value) -> str:
     return value.strip().upper()
 
 
+def _idem_norm_choice(value, *, absorb_case=False) -> str:
+    # Next44 B carried: fulfillment_type / locale fingerprinted
+    # through the generic text norm (lower-case + whitespace
+    # collapse) while direct checkout's ChoiceFields are exact --
+    # "PICKUP" / "EN" are refused there, yet a same-key replay
+    # merged onto the clean order. Strip only; case is part of the
+    # lane. The marketplace lane lower-cases fulfillment_type
+    # before use, so it absorbs case there (absorb_case).
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{_idem_bad_repr(value)}"
+    raw = value.strip()
+    return raw.lower() if absorb_case else raw
+
+
 def _idem_norm_slug(value) -> str:
     # Next41 B fresh: item/branch slugs fingerprinted lower-cased
     # while checkout resolves them exact-case (slug="TAGINE" is
@@ -1060,6 +1076,24 @@ def _idem_norm_coord(value) -> str:
         return f"bad:{_idem_bad_repr(value)}"
 
 
+def _idem_mkt_coord(value, lo, hi) -> str:
+    # Next51 B fresh: the marketplace lane parses coords through
+    # _parse_coord -- out-of-range / garbage / bool / container /
+    # non-finite absorb to None (no pin stored) -- yet each
+    # spelling fingerprinted distinct, false-mismatching a retry.
+    # Canonicalise exactly that absorb; valid pins keep the norm.
+    if value is None or isinstance(value, bool):
+        return ""
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if parsed != parsed or parsed in (float("inf"), float("-inf")) \
+            or not lo <= parsed <= hi:
+        return ""
+    return _idem_norm_coord(value)
+
+
 def _idem_norm_token(value) -> str:
     """Hash a bearer-ish token before it enters the canonical blob:
     the fingerprint only needs equality, never the raw token."""
@@ -1104,6 +1138,117 @@ def _idem_norm_bool(value):
     return f"bad:{_idem_bad_repr(value)}"
 
 
+def _idem_mkt_text(value, limit) -> str:
+    # Next47 B carried: the marketplace lane strict-text truncates
+    # (strip()[:limit]) before use, so a retry differing only past
+    # the truncation point placed the identical order yet
+    # false-mismatched. Truncate exactly like the lane, then the
+    # generic text norm; garbage types the lane refuses stay
+    # distinct through that norm.
+    if isinstance(value, str):
+        return _idem_norm_text(value.strip()[:limit])
+    return _idem_norm_text(value)
+
+
+def _idem_mkt_qty(entry) -> int:
+    # Next47 B carried: marketplace qty is max(1, min(99, int(qty)))
+    # -- 1.9/True read as 1, 100 as 99 -- while the fingerprint kept
+    # each spelling distinct (and a refused spelling, qty="x"/None,
+    # must never replay the clean order). Model int()+clamp
+    # exactly; unparseable/container qty is garbage-distinct.
+    if "qty" not in entry:
+        return 1
+    value = entry.get("qty")
+    if isinstance(value, (list, tuple, dict)):
+        return -1_000_000 - _idem_bad_lane_hash(value)
+    try:
+        qty = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return -1_000_000 - _idem_bad_lane_hash(value)
+    return max(1, min(99, qty))
+
+
+def _idem_mkt_option_ids(raw_options):
+    # Next47 B carried: marketplace option ids must be digit-shaped
+    # (str(oid).isdigit() in price_line_options) or the lane refuses
+    # stale_options -- yet -1 filtered out, 5.0/"+5"/" 5" collapsed
+    # onto [5]/[], so a refused replay returned the clean order.
+    # Digit ints / digit strings canonicalise; anything else is
+    # garbage-distinct.
+    option_ids = set()
+    for oid in raw_options:
+        if isinstance(oid, bool):
+            option_ids.add(-1_000_000 - _idem_bad_lane_hash(oid))
+        elif isinstance(oid, int) and oid >= 0 and oid <= 10 ** 15:
+            option_ids.add(oid)
+        elif isinstance(oid, str) and oid.isdigit() \
+                and len(oid) <= 15:
+            option_ids.add(int(oid))
+        else:
+            option_ids.add(-1_000_000 - _idem_bad_lane_hash(oid))
+    return sorted(option_ids)
+
+
+def _idem_norm_branch(value) -> str:
+    # Next48 B carried: both lanes resolve the branch through
+    # ``data.get("branch") or ""``, so falsy garbage (0/False/[]/{})
+    # reads as no branch (the default) yet fingerprinted distinct
+    # and false-mismatched a retry; a truthy container crashes
+    # resolution into an unstamped order, one canonical lane
+    # distinct from the default. Real slugs keep the strip/exact
+    # case spelling; garbage scalars name no active branch.
+    if not value:
+        return ""
+    if isinstance(value, (list, tuple, dict, set)):
+        return "bad:branch-unstamped"
+    return _idem_norm_slug(value)
+
+
+def _idem_mkt_item_slug(entry) -> str:
+    # Next48 B carried: the marketplace lane reads an item's slug
+    # exactly -- no dish_slug fallback, no strip -- and refuses a
+    # missing/padded slug, yet the fingerprint fell back and
+    # stripped, so such a replay returned the clean order. Exact
+    # text only; anything else is garbage-distinct.
+    value = entry.get("slug")
+    if isinstance(value, str) and value and value == value.strip():
+        return value
+    return f"bad:{_idem_bad_repr(value)}"
+
+
+def _idem_mkt_url(value) -> str:
+    # Next48 B carried: the marketplace lane stores the location
+    # URL only when the stripped/truncated text starts with a
+    # lowercase http:// or https:// -- anything else (javascript:,
+    # ftp:, protocol-relative, an uppercase scheme) is stored "",
+    # yet fingerprinted distinct and false-mismatched a retry.
+    # Garbage types strict-text refuses stay distinct.
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{_idem_bad_repr(value)}"
+    raw = value.strip()[:500]
+    if not raw.startswith(("http://", "https://")):
+        return ""
+    return _idem_norm_url(raw)
+
+
+def _idem_mkt_guest_cod(value) -> bool:
+    # Next49 B fresh: next40 modelled guest_cod as direct
+    # checkout's ``is True`` only, but the marketplace lane
+    # accepts True/"true"/"1"/1 as COD intent and reads every
+    # other spelling as no intent -- yet the fingerprint kept
+    # the accepted spellings garbage-distinct from True and the
+    # refused spellings distinct from off, so a same-key retry
+    # respelling the intent false-mismatched. Canonicalise
+    # exactly the marketplace lane (numeric 1.0/Decimal(1) match
+    # the lane's ``in (True, "true", "1", 1)`` equality too).
+    if value is True or value in ("true", "1"):
+        return True
+    return (isinstance(value, (int, float, Decimal))
+            and not isinstance(value, bool) and value == 1)
+
+
 def checkout_idempotency_fingerprint(data, *, customer_id=None,
                                      source="direct") -> str:
     """Canonical fingerprint of a checkout request (next6-B).
@@ -1135,11 +1280,17 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         _raw_options = entry.get("option_ids")
         if _raw_options is None:
             option_ids = []
+        elif source == "marketplace" and isinstance(
+                _raw_options, (list, tuple)):
+            option_ids = _idem_mkt_option_ids(_raw_options)
         elif not isinstance(_raw_options, (list, tuple)):
+            # Heavy34 union: non-list garbage options fingerprint
+            # distinctly (heavy30), marketplace list garbage via
+            # _idem_mkt_option_ids (next47).
             option_ids = [-1_000_000 - _idem_bad_lane_hash(_raw_options)]
         else:
-            # Heavy30 B: garbage option ids were filtered OUT, so
-            # [3, 1.9] fingerprinted as the clean [3] order.
+            # Heavy30 B + next39 B: garbage option ids kept as a
+            # distinct sentinel, never filtered onto the clean order.
             option_ids = sorted({
                 _idem_norm_int(o, -1) for o in _raw_options
             })
@@ -1149,68 +1300,143 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         if _slug_raw is None or _slug_raw == "":
             _slug_raw = entry.get("dish_slug")
         items.append([
-            _idem_norm_slug(_slug_raw),
-            _idem_norm_int(entry.get("qty"), 1),
+            # Next48 B carried: marketplace slug is exact (see
+            # _idem_mkt_item_slug); direct keeps fallback/strip.
+            _idem_mkt_item_slug(entry) if source == "marketplace"
+            else _idem_norm_slug(_slug_raw),
+            # Next47 B carried: marketplace qty int()+clamp and item
+            # note str()-coerce+truncate at 120, exactly the lane.
+            _idem_mkt_qty(entry) if source == "marketplace"
+            else _idem_norm_int(entry.get("qty"), 1),
             option_ids,
-            _idem_norm_text(entry.get("note")),
-            _idem_norm_int(entry.get("seat"), 0),
-            # Heavy30 B weight lane + course union (heavy30 +
-            # next39 B): digit-string respelling matches its int,
-            # true garbage fingerprints distinctly (huge-safe).
+            _idem_norm_text(str(entry.get("note") or "")[:120])
+            if source == "marketplace"
+            else _idem_norm_text(entry.get("note")),
+            # Next46 B: marketplace never reads seat/course.
+            0 if source == "marketplace"
+            else _idem_norm_int(entry.get("seat"), 0),
+            # Heavy30 B weight lane (shop kg): qty_decimal counts
+            # on both lanes; garbage fingerprints distinctly.
             _idem_norm_qty_decimal(entry.get("qty_decimal")),
-            _idem_norm_course(entry.get("course")),
+            None if source == "marketplace"
+            else _idem_norm_course(entry.get("course")),
         ])
     items.sort(key=lambda row: json.dumps(row, sort_keys=True))
+    # Next45 B carried+fresh: canonicalise exactly what each lane
+    # does with fulfillment_type / locale. Marketplace falls back
+    # to pickup for an unknown/blank fulfillment and ignores locale
+    # entirely; direct ``ary`` writes the Arabic message like
+    # ``ar``; a direct table_slug forces fulfillment_type=table
+    # whatever the client sent. Garbage types stay distinct (the
+    # lanes refuse them, so they must never replay a clean order).
+    _fulfillment = _idem_norm_choice(
+        data.get("fulfillment_type"),
+        absorb_case=(source == "marketplace"))
+    _locale = _idem_norm_choice(data.get("locale"))
+    if source == "marketplace":
+        if isinstance(data.get("fulfillment_type"), str) or \
+                data.get("fulfillment_type") is None:
+            if _fulfillment not in ("pickup", "delivery"):
+                _fulfillment = "pickup"
+        _locale = ""
+    else:
+        if _locale == "ary":
+            _locale = "ar"
+        _table_slug_raw = data.get("table_slug")
+        if isinstance(_table_slug_raw, str) and re.fullmatch(
+                r"[-a-zA-Z0-9_]+", _table_slug_raw.strip()) and \
+                not _fulfillment.startswith("bad:"):
+            _fulfillment = "table"
+    # Next46 B fresh: the marketplace lane never reads table_slug /
+    # table_label / promo_code / participant_token / fired_course /
+    # promo_opt_out (no table context, no promo-code entry, promos
+    # auto-apply), yet each fingerprinted distinct there -- a
+    # same-key retry respelling any of them false-mismatched
+    # instead of replaying, the next45 locale failure. Canonicalise
+    # exactly what the lane ignores; direct reads them all.
+    _mkt = source == "marketplace"
+
+    def _lane_text(key, limit):
+        # Next47 B carried: marketplace strict-text limits (see
+        # _idem_mkt_text); direct reads the full text.
+        if _mkt:
+            return _idem_mkt_text(data.get(key), limit)
+        return _idem_norm_text(data.get(key))
+
     canonical = {
         "source": str(source or "direct"),
         "customer_id": customer_id or None,
-        "restaurant": _idem_norm_text(data.get("restaurant")),
+        "restaurant": _lane_text("restaurant", 200),
         "items": items,
-        "fulfillment_type": _idem_norm_text(data.get("fulfillment_type")),
-        "table_slug": _idem_norm_text(data.get("table_slug")),
-        "branch": _idem_norm_slug(data.get("branch")),
-        "customer_name": _idem_norm_text(data.get("customer_name")),
-        "customer_phone": _idem_norm_phone(data.get("customer_phone")),
-        "delivery_address": _idem_norm_text(data.get("delivery_address")),
-        "scheduled_for": _idem_norm_schedule(data.get("scheduled_for")),
-        "payment_method": _idem_norm_text(data.get("payment_method")),
-        # Union heavy30+next40: marketplace honours True/"true"/"1"/1,
-        # direct only True; other garbage distinct from on/off.
+        "fulfillment_type": _fulfillment,
+        "table_slug": "" if _mkt
+        else _idem_norm_text(data.get("table_slug")),
+        "branch": _idem_norm_branch(data.get("branch")),
+        "customer_name": _lane_text("customer_name", 80),
+        "customer_phone": _idem_norm_phone(
+            data.get("customer_phone").strip()[:30]
+            if _mkt and isinstance(data.get("customer_phone"), str)
+            else data.get("customer_phone")),
+        "delivery_address": _lane_text("delivery_address", 180),
+        # Next49 B fresh: a falsy scheduled_for (0/False/[]/{})
+        # is no schedule in the marketplace lane (``if
+        # _sched_raw:``) yet fingerprinted distinct and
+        # false-mismatched a retry; direct's serializer refuses
+        # it, so it stays distinct there.
+        "scheduled_for": (
+            "" if _mkt and not data.get("scheduled_for")
+            else _idem_norm_schedule(data.get("scheduled_for"))),
+        "payment_method": _lane_text("payment_method", 30),
+        # Next50 B carried: marketplace guest_cod intent needs a
+        # guest -- signed-in it is ignored by the lane yet
+        # fingerprinted, false-mismatching a respelled retry.
         "guest_cod": (
-            (True if data.get("guest_cod") in (True, "true", "1", 1)
-             else _idem_norm_bool(data.get("guest_cod")))
-            if str(source or "direct") == "marketplace"
+            False if _mkt and customer_id
+            else _idem_mkt_guest_cod(data.get("guest_cod")) if _mkt
             else _idem_norm_bool(data.get("guest_cod"))),
         # Next15 B: only a real True is wallet-on; "false"/1/list
         # fingerprint as off (and are refused at checkout).
-        "use_wallet": data.get("use_wallet") is True,
+        # Next50 B carried: a guest's marketplace use_wallet is
+        # ignored (``is True and linked is not None``) yet True
+        # fingerprinted distinct from off.
+        "use_wallet": (
+            False if _mkt and not customer_id
+            else data.get("use_wallet") is True),
         "tip_amount": _idem_norm_money(data.get("tip_amount")),
         # Next37 B carried: numeric promo fingerprinted as digit code.
-        "promo_code": _idem_norm_code(data.get("promo_code")),
+        "promo_code": "" if _mkt
+        else _idem_norm_code(data.get("promo_code")),
         "redeem_points": _idem_norm_int(data.get("redeem_points"), 0),
         # next7-B: dropoff / attribution fields the first fingerprint
         # missed -- same key with a moved pin, a different landmark or
         # another table participant replayed the first order (driver
         # sent to the old pin, round owned by the wrong phone).
-        "customer_note": _idem_norm_text(data.get("customer_note")),
-        "table_label": _idem_norm_text(data.get("table_label")),
-        "delivery_quarter": _idem_norm_text(data.get("delivery_quarter")),
-        "delivery_landmark": _idem_norm_text(data.get("delivery_landmark")),
-        "delivery_floor": _idem_norm_text(data.get("delivery_floor")),
-        "delivery_instructions": _idem_norm_text(
-            data.get("delivery_instructions")),
-        "delivery_location_url": _idem_norm_url(
-            data.get("delivery_location_url")),
-        "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
-        "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),
-        "locale": _idem_norm_text(data.get("locale")),
-        "promo_opt_out": (
-            False if str(source or "direct") == "marketplace"
-            else _idem_norm_bool(data.get("promo_opt_out"))),
-        "fired_course": (
+        "customer_note": _lane_text("customer_note", 300),
+        "table_label": "" if _mkt
+        else _idem_norm_text(data.get("table_label")),
+        "delivery_quarter": _lane_text("delivery_quarter", 120),
+        "delivery_landmark": _lane_text("delivery_landmark", 200),
+        "delivery_floor": _lane_text("delivery_floor", 60),
+        "delivery_instructions": _lane_text(
+            "delivery_instructions", 300),
+        "delivery_location_url": (
+            _idem_mkt_url(data.get("delivery_location_url"))
+            if _mkt
+            else _idem_norm_url(data.get("delivery_location_url"))),
+        "delivery_lat": (
+            _idem_mkt_coord(data.get("delivery_lat"), -90, 90)
+            if _mkt else _idem_norm_coord(data.get("delivery_lat"))),
+        "delivery_lng": (
+            _idem_mkt_coord(data.get("delivery_lng"), -180, 180)
+            if _mkt else _idem_norm_coord(data.get("delivery_lng"))),
+        "locale": _locale,
+        "promo_opt_out": False if _mkt
+        else _idem_norm_bool(data.get("promo_opt_out")),
+        "fired_course": None if _mkt else (
             _idem_norm_int(data.get("fired_course"), 0)
             if data.get("fired_course") is not None else None),
-        "participant_token": _idem_norm_token(data.get("participant_token")),
+        "participant_token": "" if _mkt
+        else _idem_norm_token(data.get("participant_token")),
     }
     blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()

@@ -15,7 +15,12 @@ from .cache_fail_closed import (
     cache_counter,
     cache_incr_fixed_window,
 )
-from .wallet_service import _money, WalletError, _ref_kind  # reuse quantize + error semantics + safe ref kind
+from .wallet_service import (  # reuse quantize + error semantics + safe ref kind
+    _currency,
+    _money,
+    _ref_kind,
+    WalletError,
+)
 
 # R15b: the cash-out confirm is a money mutation (debit driver wallet → credit tenant
 # float). The debit leg already logs via wallet_service; route the float-credit leg's
@@ -422,10 +427,73 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("payout amount must be positive")
-    if idempotency_key:
-        from .wallet_service import bounded_idempotency_key as _bik
+    # Next46 C fresh: the payout row stored whatever currency a
+    # caller passed verbatim while the wallet debit below is
+    # MAD-only (next45) -- blank / case respellings settled MAD
+    # money under a blank/" mad " label and None crashed on the
+    # NOT NULL column. Same MAD-only boundary at entry, before
+    # any row or debit; blank/absent and respellings store "MAD".
+    currency = _currency(currency)
+    # Next47 C carried: reference/note/idempotency_key were stored
+    # verbatim while the columns cap at 120/200/120 and the admin
+    # view strips+truncates -- an overlong/non-text value from any
+    # other caller crashed on the column, and an unstripped key a
+    # stripped retry would not replay could double-pay. Boundary
+    # at entry, before any row or debit: strip, blank is absent,
+    # exact bounds pass, overlong/non-text refuses (no truncation:
+    # a truncated idempotency key could collide with another
+    # settlement).
+    def _payout_text(value, field, limit):
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise WalletError(f"payout {field} must be text")
+        text = value.strip()
+        if len(text) > limit:
+            raise WalletError(
+                f"payout {field} must be {limit} characters or fewer")
+        return text
 
-        idempotency_key = _bik(str(idempotency_key).strip()) or None
+    reference = _payout_text(reference, "reference", 120)
+    note = _payout_text(note, "note", 200)
+    idempotency_key = _payout_text(
+        idempotency_key, "idempotency_key", 120) or None
+    # Next48 C carried: actor_user_id was stored verbatim into an
+    # IntegerField (1.9/True truncated to actor 1, "x"/[1]/huge
+    # crashed on the column), method read through
+    # ``method in dict(choices)`` (an unhashable method crashed; a
+    # " Transfer " respelling silently settled as cash, the wrong
+    # settlement identity on replay), and a garbage driver_id
+    # crashed the lock query. Boundary at entry, before any row
+    # or debit: ids are positive ints in column range (digit
+    # strings canonicalise, a blank actor is absent), method is
+    # text normalised strip/lower with unknown text still
+    # reading as cash (pinned), non-text refuses.
+    def _payout_id(value, field, limit, *, optional=False):
+        if value is None or (optional and isinstance(value, str)
+                             and not value.strip()):
+            if optional:
+                return None
+            raise WalletError(f"payout {field} must be a positive id")
+        if isinstance(value, str) and len(value.strip()) <= 19                 and value.strip().isascii()                 and value.strip().isdigit():
+            value = int(value.strip())
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or not 1 <= value <= limit:
+            raise WalletError(f"payout {field} must be a positive id")
+        return value
+
+    driver_id = _payout_id(driver_id, "driver_id", 2 ** 63 - 1)
+    actor_user_id = _payout_id(
+        actor_user_id, "actor_user_id", 2 ** 31 - 1, optional=True)
+    if method is None:
+        method = DriverPayout.Method.CASH
+    elif not isinstance(method, str):
+        raise WalletError("payout method must be text")
+    else:
+        _method_text = method.strip().lower()
+        method = (_method_text
+                  if _method_text in dict(DriverPayout.Method.choices)
+                  else DriverPayout.Method.CASH)
 
     def _replay_or_reject(existing):
         # DriverPayout.idempotency_key is a GLOBAL unique column on the shared schema and the
@@ -444,7 +512,7 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
         # idempotency refuses mismatch; payout replay does too.
         if _money(existing.amount) != amount or (
                 str(existing.currency or "MAD").strip().upper()
-                != str(currency or "MAD").strip().upper()):
+                != currency):
             raise WalletError(
                 "idempotency key mismatch: already used for a "
                 "different payout amount or currency")
@@ -594,6 +662,33 @@ def cashout_error_payload(exc) -> dict:
     return {"detail": str(exc), "code": getattr(exc, "code", "cashout_error")}
 
 
+def _cashout_id(value, field, limit, *, optional=False):
+    # Next49 C fresh (next48 payout precedent, other doors):
+    # create_cashout_request filtered pk=driver_id verbatim
+    # (True/1.9 read as driver 1 and minted a live code against
+    # their balance; "x"/huge crashed) and confirm_cashout
+    # stored tenant_id/actor_user_id verbatim into IntegerFields
+    # after debiting (1.9/True truncated to tenant/actor 1;
+    # "x"/huge crashed mid-confirm). Boundary at entry, before
+    # any row or debit: positive ints in column range, digit
+    # strings canonicalise, a blank actor is absent.
+    if value is None or (optional and isinstance(value, str)
+                         and not value.strip()):
+        if optional:
+            return None
+        raise CashoutError(
+            f"cash-out {field} must be a positive id", code="bad_id")
+    if isinstance(value, str) and len(value.strip()) <= 19 \
+            and value.strip().isascii() \
+            and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not 1 <= value <= limit:
+        raise CashoutError(
+            f"cash-out {field} must be a positive id", code="bad_id")
+    return value
+
+
 def cashout_net_available(driver_id, balance=None):
     """Wallet balance minus COD cash held (daily-readiness P1-4,
     FLAGGED ruling: cash-out is NET of COD held — a driver holding
@@ -655,6 +750,7 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
     if idempotency_key is not None and not isinstance(idempotency_key, str):
         raise CashoutError(
             "idempotency_key must be text", code="bad_idempotency_key")
+    driver_id = _cashout_id(driver_id, "driver_id", 2 ** 63 - 1)
     amount = _money(amount)
     from .wallet_service import bounded_idempotency_key as _bik
 
@@ -789,6 +885,9 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
     if not isinstance(code, str):
         code = ""
     code = code.strip()
+    tenant_id = _cashout_id(tenant_id, "tenant_id", 2 ** 31 - 1)
+    actor_user_id = _cashout_id(
+        actor_user_id, "actor_user_id", 2 ** 31 - 1, optional=True)
     now = timezone.now()
 
     # Per-actor brute-force lockout: a scanner iterating the 6-digit code racks up

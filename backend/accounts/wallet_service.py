@@ -216,26 +216,52 @@ def _require_text(**fields):
             raise WalletError(f"{what} must be text")
 
 
-def _coerce_id(value, what):
+def _currency(value) -> str:
+    # Next45 C carried: the currency lane was not swept -- a caller
+    # passing "EUR" / a list / 123 had it stored verbatim on the
+    # ledger row while the single wallet balance it moved is MAD.
+    # Blank/absent and case respellings of MAD pass; anything else
+    # refuses at the service boundary, before any movement.
+    if value is None:
+        return "MAD"
+    if not isinstance(value, str):
+        raise WalletError("invalid currency")
+    code = value.strip().upper()
+    if not code:
+        return "MAD"
+    if code != "MAD":
+        raise WalletError("only MAD is supported for wallet balances")
+    return code
+
+
+_BIGINT_ID_MAX = 2 ** 63 - 1
+_INT_ID_MAX = 2 ** 31 - 1
+
+
+def _coerce_id(value, what, limit=_BIGINT_ID_MAX, optional=False):
     """R13-G4 (L-3): coerce a caller-supplied id to int at the service entry.
 
     A malformed id ("abc") used to surface as a raw ValueError -> 500 from the
     ORM layer. WalletError is the service's contract error (callers map it to
     400), so a bad id is a client error, never a server error.
     """
-    # bool is an int subclass (True -> customer 1) and int(1.9) truncates
-    # silently — neither is a caller-supplied id, both are bad input.
-    if isinstance(value, bool) or isinstance(value, float):
+    # Next50 C carried: int() truncated Decimal ids (42.9 ->
+    # customer 42, moving their money) and accepted negative/
+    # zero/huge/underscore/plus spellings. Positive ints in
+    # column range only (customer bigint, tenant/actor int4);
+    # digit strings canonicalise, blank optional is absent.
+    if value is None or (optional and isinstance(value, str)
+                         and not value.strip()):
+        if optional:
+            return None
         raise WalletError(f"invalid {what} id")
-    try:
-        coerced = int(value)
-    except (TypeError, ValueError):
+    if isinstance(value, str) and len(value.strip()) <= 19 \
+            and value.strip().isascii() and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not 1 <= value <= limit:
         raise WalletError(f"invalid {what} id")
-    # Heavy33 B: a huge id reached the ORM pk lookup and overflowed
-    # the Postgres bigint column as a 500. Ids are bigint-bounded.
-    if abs(coerced) > 9223372036854775807:
-        raise WalletError(f"invalid {what} id")
-    return coerced
+    return value
 
 
 def _warn_idempotency_amount_mismatch(existing, requested_amount, what):
@@ -425,6 +451,10 @@ def credit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.TOPUP,
     _require_text(idempotency_key=idempotency_key, reference=reference,
                   note=note, currency=currency)
     customer_id = _coerce_id(customer_id, "customer")
+    # Next50 C: tenant_id stored verbatim into an IntegerField.
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX,
+                           optional=True)
+    currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("credit amount must be positive")
@@ -518,6 +548,9 @@ def debit_wallet(customer_id, amount, *, tx_type=WalletTransaction.Type.PAYMENT,
     _require_text(idempotency_key=idempotency_key, reference=reference,
                   note=note, currency=currency)
     customer_id = _coerce_id(customer_id, "customer")
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX,
+                           optional=True)
+    currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("debit amount must be positive")
@@ -630,6 +663,10 @@ def credit_tenant_float(tenant_id, amount, *, actor_user_id=None, idempotency_ke
     _require_text(idempotency_key=idempotency_key, reference=reference,
                   note=note, currency=currency)
     tenant_id = _coerce_id(tenant_id, "tenant")
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
+    actor_user_id = _coerce_id(actor_user_id, "actor", _INT_ID_MAX,
+                               optional=True)
+    currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("funding amount must be positive")
@@ -706,7 +743,11 @@ def transfer_to_customer(tenant_id, customer_id, amount, *, actor_user_id=None,
     _require_text(idempotency_key=idempotency_key, reference=reference,
                   note=note, currency=currency)
     tenant_id = _coerce_id(tenant_id, "tenant")
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
+    actor_user_id = _coerce_id(actor_user_id, "actor", _INT_ID_MAX,
+                               optional=True)
     customer_id = _coerce_id(customer_id, "customer")
+    currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("transfer amount must be positive")
@@ -855,6 +896,18 @@ def transfer_between_customers(sender_id, recipient_id, amount, *, idempotency_k
                   currency=currency)
     sender_id = _coerce_id(sender_id, "sender")
     recipient_id = _coerce_id(recipient_id, "recipient")
+    # Next44 C carried: note / idempotency_key str()-coerced at the
+    # ledger write (a list note stored as its repr; an overlong key
+    # overflowed the 120-char column once the ":in" twin appended).
+    if note is None:
+        note = ""
+    if not isinstance(note, str) or len(note) > 200:
+        raise WalletError("invalid note")
+    if idempotency_key is not None and (
+            not isinstance(idempotency_key, str)
+            or len(idempotency_key) > 117):
+        raise WalletError("invalid idempotency key")
+    currency = _currency(currency)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("transfer amount must be positive")
@@ -1438,6 +1491,12 @@ def payout_to_customer(platform_actor_user_id, customer_id, amount, *, idempoten
     from .models import PlatformBalanceTransaction as _PBT
     _require_text(idempotency_key=idempotency_key, reference=reference,
                   note=note)
+    # Next51 C carried: settlement/payout lanes were not swept by
+    # next50 -- Decimal customer ids int()-truncated in replay
+    # checks, actor stored verbatim into an IntegerField.
+    platform_actor_user_id = _coerce_id(
+        platform_actor_user_id, "actor", _INT_ID_MAX, optional=True)
+    customer_id = _coerce_id(customer_id, "customer")
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("payout amount must be positive")
@@ -1651,13 +1710,17 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
 
     _require_text(currency=currency, receipt_reference=receipt_reference,
                   note=note, idempotency_key=idempotency_key)
+    # Next51 C carried: ids stored verbatim into the receipt's
+    # IntegerFields (customer_id included) after the wallet leg.
+    admin_user_id = _coerce_id(admin_user_id, "admin", _INT_ID_MAX)
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
+    customer_id = _coerce_id(customer_id, "customer", _INT_ID_MAX)
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("top-up amount must be positive")
     if amount > MAX_SINGLE_MONEY_CREDIT:
         raise WalletError("top-up amount exceeds the maximum allowed per top-up (100000)")
-    if (currency or "MAD").upper() != "MAD":
-        raise WalletError("only MAD is supported for settlement")
+    currency = _currency(currency)
     reference = (receipt_reference or "").strip()
     if not reference:
         raise WalletError("receipt_reference is required")
@@ -1810,6 +1873,11 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
 
     _require_text(idempotency_key=idempotency_key, reference=reference,
                   note=note)
+    # Next51 C carried: see payout_to_customer.
+    platform_actor_user_id = _coerce_id(
+        platform_actor_user_id, "actor", _INT_ID_MAX, optional=True)
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
+    customer_id = _coerce_id(customer_id, "customer")
     if not idempotency_key:
         raise WalletError("settle requires an idempotency_key")
     reference = (reference or "").strip()
@@ -1939,6 +2007,11 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
 
     _require_text(idempotency_key=idempotency_key, reference=reference,
                   note=note)
+    # Next51 C carried: see payout_to_customer.
+    platform_actor_user_id = _coerce_id(
+        platform_actor_user_id, "actor", _INT_ID_MAX, optional=True)
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
+    customer_id = _coerce_id(customer_id, "customer")
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("reversal amount must be positive")

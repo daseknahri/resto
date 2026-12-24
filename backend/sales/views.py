@@ -448,7 +448,25 @@ def _coerce_i18n_dict(value, *, field_name: str, max_length: int):
         text = (raw_text or "").strip()
         if not text:
             continue
-        cleaned[locale] = text[:max_length]
+        # Next47 A fresh: locale keys normalise (strip/lower/
+        # underscore->hyphen), so {"EN": ..., "en": ...} or
+        # {"en_US": ..., "en-us": ...} silently overwrote the first
+        # translation and the wipe imported with one lost. Two real
+        # texts for one normalised locale refuse pre-wipe; an empty
+        # side is dropped above and still passes.
+        if locale in cleaned:
+            raise ValueError(
+                f"'{field_name}' has duplicate locale '{locale}'.")
+        # Next48 A carried: main text overlong refuses pre-wipe
+        # (next42) but an overlong translation silently truncated
+        # at the same bound, so the wipe imported with a cut
+        # translation and no refusal. Refuse instead; the stripped
+        # text is the stored form, so exact bounds still pass.
+        if len(text) > max_length:
+            raise ValueError(
+                f"'{field_name}' must be {max_length} characters "
+                "or fewer.")
+        cleaned[locale] = text
     return cleaned
 
 
@@ -850,12 +868,40 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                 f"{where}.slug is duplicated in the import payload.")
         used.add(base)
 
+    # Next44 A carried: unknown keys inside category/dish/option/
+    # table rows were silently ignored (a typo'd ``prce`` imported
+    # the dish at the default price after the wipe). Refuse pre-wipe;
+    # the keys an export writes are the known set per row kind.
+    def _unknown_row_keys(row, known, where):
+        unknown = sorted(
+            str(key)[:80] for key in row if key not in known)
+        if unknown:
+            raise ValueError(
+                f"{where} has unknown keys: " + ", ".join(unknown) + ".")
+
+    _category_keys = {
+        "super_category", "name", "name_i18n", "slug", "description",
+        "description_i18n", "image_url", "position", "is_published",
+        "dishes",
+    }
+    _dish_keys = {
+        "name", "name_i18n", "slug", "description",
+        "description_i18n", "price", "currency", "image_url",
+        "position", "is_published", "options",
+    }
+    _option_keys = {
+        "name", "name_i18n", "price_delta", "is_required",
+        "max_select",
+    }
+    _table_keys = {"label", "slug", "position", "is_active"}
+
     _category_slugs_seen: set[str] = set()
     _dish_slugs_seen: set[str] = set()
     for index, raw_category in enumerate(categories_payload or []):
         where = f"categories[{index}]"
         if not isinstance(raw_category, dict):
             raise ValueError(f"{where} must be an object.")
+        _unknown_row_keys(raw_category, _category_keys, where)
         for field in ("name", "slug", "description", "image_url",
                       "super_category"):
             _text(raw_category, field, where)
@@ -884,6 +930,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
             dwhere = f"{where}.dishes[{dish_index}]"
             if not isinstance(raw_dish, dict):
                 raise ValueError(f"{dwhere} must be an object.")
+            _unknown_row_keys(raw_dish, _dish_keys, dwhere)
             for field in ("name", "slug", "description", "image_url",
                           "currency"):
                 _text(raw_dish, field, dwhere)
@@ -923,6 +970,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                 owhere = f"{dwhere}.options[{option_index}]"
                 if not isinstance(raw_option, dict):
                     raise ValueError(f"{owhere} must be an object.")
+                _unknown_row_keys(raw_option, _option_keys, owhere)
                 _text(raw_option, "name", owhere)
                 _bounded_text(raw_option, "name", owhere, 150, strip=True)
                 _bool(raw_option, "is_required", owhere)
@@ -939,6 +987,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         where = f"table_links[{index}]"
         if not isinstance(raw_table, dict):
             raise ValueError(f"{where} must be an object.")
+        _unknown_row_keys(raw_table, _table_keys, where)
         for field in ("label", "slug"):
             _text(raw_table, field, where)
         _bounded_text(raw_table, "label", where, 40, strip=True)
@@ -952,6 +1001,81 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
 def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
     if not isinstance(payload, dict):
         raise ValueError("Import payload must be a JSON object.")
+    # Next45 A carried: unknown top-level keys were silently ignored
+    # (a typo'd ``categorie`` beside a valid ``profile`` imported the
+    # profile only and reported success). Refuse pre-wipe; the export
+    # keys are the known set, plus ``mode`` for the bare-body
+    # fallback where the wrapper rides inside the payload.
+    _unknown_top_keys = sorted(
+        str(key)[:80] for key in payload
+        if key not in {"version", "exported_at", "tenant", "profile",
+                       "categories", "table_links", "mode"})
+    if _unknown_top_keys:
+        raise ValueError(
+            "Import payload has unknown keys: "
+            + ", ".join(_unknown_top_keys) + ".")
+
+    # Next46 A carried: the header VALUES were not validated -- a
+    # future-format export (version 999), a garbage tenant block or
+    # a non-date exported_at imported silently and wiped the menu,
+    # the mis-import the unknown-key refusals exist to prevent.
+    # Refuse malformed header values pre-wipe; the values
+    # themselves are never applied, so a foreign-tenant export
+    # still imports (clone lane) and old/current versions pass.
+    if "version" in payload:
+        _version = payload["version"]
+        if isinstance(_version, bool) or not isinstance(_version, int) \
+                or not 1 <= _version <= TENANT_SETTINGS_EXPORT_VERSION:
+            raise ValueError(
+                "Import payload 'version' must be an export version "
+                f"between 1 and {TENANT_SETTINGS_EXPORT_VERSION}.")
+    if "exported_at" in payload:
+        _exported_at = payload["exported_at"]
+        _parsed_exported_at = None
+        if isinstance(_exported_at, str) and _exported_at.strip():
+            from datetime import datetime as _datetime
+
+            try:
+                _parsed_exported_at = _datetime.fromisoformat(
+                    _exported_at.strip().replace("Z", "+00:00"))
+            except ValueError:
+                _parsed_exported_at = None
+        if _parsed_exported_at is None:
+            raise ValueError(
+                "Import payload 'exported_at' must be an ISO datetime.")
+    if "tenant" in payload:
+        _tenant_block = payload["tenant"]
+        if not isinstance(_tenant_block, dict):
+            raise ValueError("Import payload 'tenant' must be an object.")
+        _unknown_tenant_keys = sorted(
+            str(key)[:80] for key in _tenant_block
+            if key not in {"id", "name", "slug", "schema_name",
+                           "is_active", "lifecycle_status", "plan_code",
+                           "plan_name", "domains"})
+        if _unknown_tenant_keys:
+            raise ValueError(
+                "Import payload 'tenant' has unknown keys: "
+                + ", ".join(_unknown_tenant_keys) + ".")
+        if "id" in _tenant_block and (
+                isinstance(_tenant_block["id"], bool)
+                or not isinstance(_tenant_block["id"], int)):
+            raise ValueError("Import payload 'tenant.id' must be an integer.")
+        for _field in ("name", "slug", "schema_name", "lifecycle_status",
+                       "plan_code", "plan_name"):
+            if _field in _tenant_block and not isinstance(
+                    _tenant_block[_field], str):
+                raise ValueError(
+                    f"Import payload 'tenant.{_field}' must be text.")
+        if "is_active" in _tenant_block and not isinstance(
+                _tenant_block["is_active"], bool):
+            raise ValueError(
+                "Import payload 'tenant.is_active' must be a boolean.")
+        if "domains" in _tenant_block and (
+                not isinstance(_tenant_block["domains"], list)
+                or any(not isinstance(domain, str)
+                       for domain in _tenant_block["domains"])):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
 
     profile_payload = payload.get("profile")
     categories_payload = _coerce_payload_list(payload.get("categories"), field_name="categories")
@@ -2340,6 +2464,19 @@ class AdminTenantSettingsImportView(APIView):
         payload = body.get("payload")
         if payload is None:
             payload = body
+        else:
+            # Next45 A carried: keys beside the mode/payload wrapper
+            # were silently ignored (a section pasted outside the
+            # payload never imported). Refuse before tenant lookup.
+            _unknown_wrapper_keys = sorted(
+                str(key)[:80] for key in body
+                if key not in {"mode", "payload"})
+            if _unknown_wrapper_keys:
+                return Response(
+                    {"detail": "Request body has unknown keys: "
+                               + ", ".join(_unknown_wrapper_keys) + ".",
+                     "code": "bad_body"},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         with schema_context(get_public_schema_name()):
             tenant = get_object_or_404(Tenant.objects.select_related("plan").prefetch_related("domains"), pk=tenant_id)
@@ -2468,7 +2605,12 @@ class LeadProvisionPreviewView(APIView):
         lead = get_object_or_404(Lead, pk=lead_id)
         domain_suffix = request.query_params.get("domain_suffix", "localhost")
         requested_slug = request.query_params.get("requested_slug")
-        return Response(preview_lead_provision(lead, domain_suffix=domain_suffix, requested_slug=requested_slug))
+        try:
+            return Response(preview_lead_provision(lead, domain_suffix=domain_suffix, requested_slug=requested_slug))
+        except ValueError as exc:
+            # Next50 A: overlong requested_slug is a clean 400,
+            # not a 500 from the preview service.
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class LeadResendActivationView(APIView):

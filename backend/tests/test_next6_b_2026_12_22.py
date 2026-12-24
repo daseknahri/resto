@@ -256,7 +256,7 @@ class Next6BPgTests(TransactionTestCase):
         )
         a = {"items": [{"slug": "soup", "qty": 1, "option_ids": [3, 3]},
                        {"slug": "tea", "qty": "2"}],
-             "fulfillment_type": "Pickup", "tip_amount": "10",
+             "fulfillment_type": " pickup ", "tip_amount": "10",
              "customer_phone": "+212 611-111111"}
         b = {"items": [{"slug": "tea", "qty": 2},
                        {"slug": "soup", "qty": 1, "option_ids": [3]}],
