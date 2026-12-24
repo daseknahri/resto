@@ -404,11 +404,54 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
     first). Export-shaped payloads (real bools/ints/text, money as
     decimal strings) pass unchanged."""
     from decimal import Decimal, InvalidOperation
+    from urllib.parse import urlparse
 
     def _text(row, field, where):
         value = row.get(field)
         if value is not None and not isinstance(value, str):
             raise ValueError(f"{where}.{field} must be text.")
+
+    def _bounded_text(row, field, where, max_length, *, strip=False):
+        # Next42 A fresh: overlong text was silently truncated at
+        # create (name[:150] etc.) after the wipe. Refuse instead;
+        # exact model bounds still pass.
+        value = row.get(field)
+        if value is None:
+            return
+        text = value.strip() if strip else value
+        if len(text) > max_length:
+            raise ValueError(
+                f"{where}.{field} must be {max_length} characters or fewer.")
+
+    def _slug(row, field, where, max_length):
+        # Next42 A carried: slug garbage ("!!!", "a b", overlong) was
+        # silently rewritten to the fallback/truncated slug. Export
+        # carries slugify output; anything else refuses pre-wipe.
+        value = row.get(field)
+        if value is None or not value.strip():
+            return
+        slug = value.strip()
+        if len(slug) > max_length or not re.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", slug):
+            raise ValueError(f"{where}.{field} must be a valid slug.")
+
+    def _image_url(row, where):
+        # Next42 A carried: image_url scheme was not swept -- a
+        # javascript:/data:/protocol-relative URL was stored verbatim
+        # and rendered as an <img> src. Blank, a local /media/ path,
+        # or an absolute http(s) URL only.
+        value = row.get("image_url")
+        if value is None or not value.strip():
+            return
+        url = value.strip()
+        if len(url) > 2000 or any(
+                ch.isspace() or ord(ch) < 32 for ch in url):
+            raise ValueError(f"{where}.image_url must be a valid URL.")
+        if url.startswith("/media/") and ".." not in url.split("/"):
+            return
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"{where}.image_url must be a valid URL.")
 
     def _bool(row, field, where):
         if field in row and not isinstance(row[field], bool):
@@ -462,6 +505,11 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
         for field in ("name", "slug", "description", "image_url",
                       "super_category"):
             _text(raw_category, field, where)
+        _bounded_text(raw_category, "name", where, 150, strip=True)
+        _bounded_text(raw_category, "description", where, 1000)
+        _slug(raw_category, "slug", where, 160)
+        _slug(raw_category, "super_category", where, 160)
+        _image_url(raw_category, where)
         _bool(raw_category, "is_published", where)
         _int(raw_category, "position", where)
         _coerce_i18n_dict(raw_category.get("name_i18n"),
@@ -483,6 +531,10 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
             for field in ("name", "slug", "description", "image_url",
                           "currency"):
                 _text(raw_dish, field, dwhere)
+            _bounded_text(raw_dish, "name", dwhere, 200, strip=True)
+            _bounded_text(raw_dish, "description", dwhere, 1500)
+            _slug(raw_dish, "slug", dwhere, 210)
+            _image_url(raw_dish, dwhere)
             # Next41 A fresh: a garbage currency ("MAD!"/"M") was
             # stored truncated to 8 chars; export carries a
             # 3-letter code (blank keeps the USD default).
@@ -510,6 +562,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
                 if not isinstance(raw_option, dict):
                     raise ValueError(f"{owhere} must be an object.")
                 _text(raw_option, "name", owhere)
+                _bounded_text(raw_option, "name", owhere, 150, strip=True)
                 _bool(raw_option, "is_required", owhere)
                 _int(raw_option, "max_select", owhere)
                 _money(raw_option, "price_delta", owhere,
@@ -523,6 +576,8 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
             raise ValueError(f"{where} must be an object.")
         for field in ("label", "slug"):
             _text(raw_table, field, where)
+        _bounded_text(raw_table, "label", where, 40, strip=True)
+        _slug(raw_table, "slug", where, 55)
         _bool(raw_table, "is_active", where)
         _int(raw_table, "position", where)
 
