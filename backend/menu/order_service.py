@@ -161,6 +161,20 @@ def strict_tip_amount(raw, food_subtotal):
     return tip
 
 
+def strict_promo_code(raw):
+    """Strict checkout ``promo_code`` parse (next37 B carried).
+
+    Returns the normalised code ("" when absent), or None when the
+    value is not text: str() coerced a numeric code (123456) into
+    matching a digit promo the customer never typed as a code.
+    """
+    if raw is None or raw == "":
+        return ""
+    if not isinstance(raw, str):
+        return None
+    return raw.strip().upper()
+
+
 def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_type, total,
                               is_scheduled, payment_method, use_wallet_flag,
                               guest_cod=False, confirmation_cod=False):
@@ -859,7 +873,16 @@ def _idem_norm_money(value) -> str:
 
 
 def _idem_norm_text(value) -> str:
-    return re.sub(r"\s+", " ", str(value or "")).strip().lower()
+    # Next37 B fresh: str() collapsed garbage text lanes onto clean
+    # ones (customer_name 123 == "123"), so a same-key replay with a
+    # changed non-string lane returned the first order. Non-string
+    # lanes fingerprint distinctly; case/whitespace respellings of
+    # real text still match.
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        return f"bad:{value!r}"
+    return re.sub(r"\s+", " ", value).strip().lower()
 
 
 def _idem_norm_phone(value) -> str:
@@ -947,7 +970,7 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
                 _idem_norm_int(o, -1) for o in _raw_options
             })
         items.append([
-            str(entry.get("slug") or entry.get("dish_slug") or "").strip(),
+            _idem_norm_text(entry.get("slug") or entry.get("dish_slug")),
             _idem_norm_int(entry.get("qty"), 1),
             option_ids,
             _idem_norm_text(entry.get("note")),
@@ -985,7 +1008,8 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         # fingerprint as off (and are refused at checkout).
         "use_wallet": data.get("use_wallet") is True,
         "tip_amount": _idem_norm_money(data.get("tip_amount")),
-        "promo_code": str(data.get("promo_code") or "").strip().upper(),
+        # Next37 B carried: numeric promo fingerprinted as digit code.
+        "promo_code": _idem_norm_text(data.get("promo_code")).upper(),
         "redeem_points": _idem_norm_int(data.get("redeem_points"), 0),
         # next7-B: dropoff / attribution fields the first fingerprint
         # missed -- same key with a moved pin, a different landmark or
@@ -998,8 +1022,8 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "delivery_floor": _idem_norm_text(data.get("delivery_floor")),
         "delivery_instructions": _idem_norm_text(
             data.get("delivery_instructions")),
-        "delivery_location_url": str(
-            data.get("delivery_location_url") or "").strip(),
+        "delivery_location_url": _idem_norm_text(
+            data.get("delivery_location_url")),
         "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
         "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),
         "locale": _idem_norm_text(data.get("locale")),
