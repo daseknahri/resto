@@ -300,6 +300,19 @@ def _quote_text(raw) -> str:
     return " ".join(raw.split())
 
 
+def option_snapshot_label(snap) -> str:
+    """Store-A clothing: variant name + SKU for WhatsApp lines, so
+    the owner picks the exact combination off the shelf. Whitespace
+    collapsed like the quote line (no forged message lines)."""
+    if not isinstance(snap, dict):
+        return ""
+    text = _quote_text(snap.get("name"))
+    sku = _quote_text(snap.get("sku"))
+    if sku:
+        text += f" (SKU: {sku})"
+    return text
+
+
 def quote_request_line(dish, qty, option_snapshots, *,
                        options_label="Options", note="",
                        note_label="Note") -> str:

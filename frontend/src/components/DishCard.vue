@@ -353,7 +353,7 @@ import { useI18n } from '../composables/useI18n'
 import { withImageFallback } from '../lib/images'
 import { useCartStore } from '../stores/cart'
 import { useToastStore } from '../stores/toast'
-import { formatWeightQty, galleryImages, isPriceOnRequest, isQuoteMode, isWeightMode, packLineFields, weightLineFields } from '../lib/shopCatalog'
+import { dishVariantsSoldOut, formatWeightQty, galleryImages, isPriceOnRequest, isQuoteMode, isWeightMode, packLineFields, weightLineFields } from '../lib/shopCatalog'
 
 const props = defineProps({
   dish:         { type: Object,  required: true },
@@ -388,7 +388,7 @@ const tagBadgeClass = (tag) =>
   TAG_COLOURS[tag] ?? 'border-slate-700/50 bg-slate-900/60 text-slate-400'
 
 // ── Availability states ─────────────────────────────────────────────────────
-const isSoldOut          = computed(() => props.dish.is_available === false || props.dish.combo_unavailable === true)
+const isSoldOut          = computed(() => props.dish.is_available === false || props.dish.combo_unavailable === true || dishVariantsSoldOut(props.dish))
 const isScheduleUnavailable = computed(() => props.dish.is_schedule_available === false)
 
 const isQuote = computed(() => isQuoteMode(props.dish) || isPriceOnRequest(props.dish))
