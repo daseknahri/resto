@@ -390,9 +390,14 @@ class PublicSignupView(APIView):
         if len(restaurant_name) < 2:
             errors.setdefault(
                 "restaurant_name", "Restaurant name is required.")
-        elif len(restaurant_name) > 200:
-            # Tenant.name max_length: longer names 500'd in provisioning.
-            errors["restaurant_name"] = "Restaurant name is too long."
+        elif len(restaurant_name) > 150:
+            # Next51 A fresh: Lead.name max_length is 150 and signup
+            # stored restaurant_name[:150], provisioning then copied
+            # the truncated lead name onto the tenant -- a 151-200
+            # char name silently provisioned under a different name.
+            # Refuse over the lead bound; exact 150 passes.
+            errors["restaurant_name"] = (
+                "Restaurant name is too long (150 characters max).")
         if len(owner_name) > 150:
             errors["owner_name"] = "Owner name is too long."
         if len(password) > 256:
