@@ -19,6 +19,22 @@ export function storeTrackingToken(orderNumber, token) {
   }
 }
 
+// Heavy30-D: guest tracking tokens are bearer credentials for the
+// full order body; an explicit customer logout on a shared device
+// must not leave them behind for the next user of the browser.
+export function clearTrackingTokens() {
+  try {
+    const doomed = []
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (key && key.startsWith(KEY_PREFIX)) doomed.push(key)
+    }
+    doomed.forEach((key) => localStorage.removeItem(key))
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export function readTrackingToken(orderNumber) {
   if (!orderNumber) return "";
   try {

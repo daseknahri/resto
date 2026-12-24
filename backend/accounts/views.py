@@ -18706,6 +18706,7 @@ class CustomerDataExportView(APIView):
 
         response = Response(payload)
         response["Content-Disposition"] = 'attachment; filename="kepoli-data-export.json"'
+        response["Cache-Control"] = "private, no-store"  # Heavy30-D: authenticated download, never disk-cache on a shared device
         return response
 
 
