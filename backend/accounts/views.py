@@ -143,6 +143,24 @@ def _strict_text_value(data, key, limit):
     return raw.strip()[:limit], None
 
 
+def _strict_code_text(data, *keys):
+    """Next36 C carried: pickup/handover/return/delivery codes
+    str()-coerced a JSON number, so 1234 matched the digit string
+    "1234" without the client ever typing the code as text. Only a
+    real string can match; a non-string code reads as a wrong code
+    (truthy sentinel, never equal to a digit code) so it still
+    counts toward the lockout like any wrong guess. Absent/blank
+    keys fall through to the next alias, as before."""
+    for key in keys:
+        raw = data.get(key)
+        if raw is None or raw == "":
+            continue
+        if not isinstance(raw, str):
+            return "\x00bad-code"
+        return raw.strip()
+    return ""
+
+
 def _strict_money_value(raw):
     """Next35 B carried: admin money views quantize()d the raw
     amount before the wallet boundary, so a sub-cent amount rounded
@@ -5621,7 +5639,14 @@ class CustomerWalletRedeemVoucherView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        code = str(request.data.get("code") or "").strip().upper()
+        # Next36 C fresh: a numeric voucher code str()-coerced and
+        # matched a digit voucher. Codes are text (bad_code).
+        _code_raw = request.data.get("code")
+        if _code_raw is not None and not isinstance(_code_raw, str):
+            return Response(
+                {"detail": "code must be a string.", "code": "bad_code"},
+                status=status.HTTP_400_BAD_REQUEST)
+        code = (_code_raw or "").strip().upper()
         if not code:
             return Response({"detail": "Voucher code is required."}, status=status.HTTP_400_BAD_REQUEST)
         from accounts.wallet_service import wallet_real_money_enabled as _wrme
@@ -7173,6 +7198,15 @@ class MarketplacePlaceOrderView(APIView):
                  "code": "bad_use_wallet"},
                 status=status.HTTP_400_BAD_REQUEST)
         use_wallet = request.data.get("use_wallet") is True and _linked_customer is not None
+        # Next36 C carried: payment_method str()-coerced garbage
+        # (["cash"] / 123) into a silent non-cash lane instead of a
+        # refusal, so the order fell through to wallet/prepay rules
+        # the client never chose. Strict text only.
+        _mkt_payment_method, _err = _strict_text_value(
+            request.data, "payment_method", 30)
+        if _err is not None:
+            return _err
+        _mkt_payment_method = _mkt_payment_method.lower()
 
         delivery_lat = _parse_coord(request.data.get("delivery_lat"), -90, 90)
         delivery_lng = _parse_coord(request.data.get("delivery_lng"), -180, 180)
@@ -7185,7 +7219,7 @@ class MarketplacePlaceOrderView(APIView):
             _linked_customer is None
             and fulfillment_type in ("pickup", "delivery")
             and (
-                str(request.data.get("payment_method") or "").strip().lower() == "cash"
+                _mkt_payment_method == "cash"
                 or request.data.get("guest_cod") in (True, "true", "1", 1)
             )
         )
@@ -7739,7 +7773,7 @@ class MarketplacePlaceOrderView(APIView):
                             status=status.HTTP_403_FORBIDDEN,
                         )
                     from menu.views import _cod_eligible as _mkt_cod_eligible
-                    _mkt_pay_method = str(request.data.get("payment_method") or "").strip().lower()
+                    _mkt_pay_method = _mkt_payment_method
                     # Advance/scheduled orders are prepaid at placement (no cash-on-handover)
                     # so the slot is genuinely committed and no-shows can't tie up stock unpaid.
                     if (
@@ -13487,9 +13521,8 @@ class DriverJobStatusUpdateView(APIView):
                              "code": "pickup_code_locked"},
                             status=status.HTTP_429_TOO_MANY_REQUESTS,
                         )
-                    _provided_pickup = str(
-                        request.data.get("pickup_code")
-                        or request.data.get("handover_code") or "").strip()
+                    _provided_pickup = _strict_code_text(
+                        request.data, "pickup_code", "handover_code")
                     if _provided_pickup != _expected_pickup:
                         _attempts = job.pickup_code_attempts
                         job.pickup_code_attempts = (
@@ -13595,10 +13628,9 @@ class DriverJobStatusUpdateView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
             if new_status == DeliveryJob.Status.RETURNED:
-                _rcode = str(
-                    request.data.get("return_code")
-                    or request.data.get("pickup_code")
-                    or request.data.get("handover_code") or "").strip()
+                _rcode = _strict_code_text(
+                    request.data, "return_code", "pickup_code",
+                    "handover_code")
                 _expected_rcode = getattr(job, "pickup_handover_code", "") or ""
                 # Return code = same staff handover code, so it shares
                 # the pickup lockout (21 Dec 2026): unlimited return-code
@@ -13707,7 +13739,7 @@ class DriverJobStatusUpdateView(APIView):
                 #    an invalid photo upload.
                 _has_photo = bool(_proof_photo_url)
                 _code_verified = False
-                _provided_code = str(request.data.get("code") or "").strip()
+                _provided_code = _strict_code_text(request.data, "code")
                 _photo_bypass = _has_photo and not _provided_code
 
                 if not _photo_bypass:
@@ -14551,24 +14583,35 @@ class CustomerSavedAddressListCreateView(APIView):
                 {"detail": "Maximum 10 saved addresses allowed.", "code": "address_limit"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        address_text = str(request.data.get("address") or "").strip()[:300]
+        # Next36 C carried: address-book text str()-coerced JSON
+        # numbers/lists into stored reprs ("['Home']"). Strict text.
+        _addr_text = {}
+        for _key, _limit in (
+                ("address", 300), ("label", 60),
+                ("location_url", 500), ("quarter", 120),
+                ("landmark", 200), ("floor", 60),
+                ("instructions", 300)):
+            _val, _err = _strict_text_value(
+                request.data, _key, _limit)
+            if _err is not None:
+                return _err
+            _addr_text[_key] = _val
+        address_text = _addr_text["address"]
         if not address_text:
             return Response({"detail": "address is required.", "code": "missing_address"}, status=status.HTTP_400_BAD_REQUEST)
-        label = str(request.data.get("label") or "").strip()[:60]
-        location_url = str(request.data.get("location_url") or "").strip()[:500]
         lat = _parse_coord(request.data.get("lat"), -90, 90)
         lng = _parse_coord(request.data.get("lng"), -180, 180)
         addr = SavedAddress.objects.create(
             customer=customer,
-            label=label,
+            label=_addr_text["label"],
             address=address_text,
-            location_url=location_url,
+            location_url=_addr_text["location_url"],
             lat=lat,
             lng=lng,
-            quarter=str(request.data.get("quarter") or "").strip()[:120],
-            landmark=str(request.data.get("landmark") or "").strip()[:200],
-            floor=str(request.data.get("floor") or "").strip()[:60],
-            instructions=str(request.data.get("instructions") or "").strip()[:300],
+            quarter=_addr_text["quarter"],
+            landmark=_addr_text["landmark"],
+            floor=_addr_text["floor"],
+            instructions=_addr_text["instructions"],
         )
         return Response(_serialize_address(addr), status=status.HTTP_201_CREATED)
 
@@ -14607,23 +14650,32 @@ class CustomerSavedAddressDeleteView(APIView):
             return Response({"detail": "Address not found."}, status=status.HTTP_404_NOT_FOUND)
 
         data = request.data
-        if "address" in data:
-            address_text = str(data.get("address") or "").strip()[:300]
-            if not address_text:
+        # Next36 C carried: PATCH text fields strict like POST --
+        # validate all before mutating, so a bad field never leaves
+        # a half-updated address saved.
+        _patch_text = {}
+        for _key, _limit in (
+                ("address", 300), ("label", 60),
+                ("location_url", 500), ("quarter", 120),
+                ("landmark", 200), ("floor", 60),
+                ("instructions", 300)):
+            if _key in data:
+                _val, _err = _strict_text_value(data, _key, _limit)
+                if _err is not None:
+                    return _err
+                _patch_text[_key] = _val
+        if "address" in _patch_text:
+            if not _patch_text["address"]:
                 return Response({"detail": "address is required.", "code": "missing_address"}, status=status.HTTP_400_BAD_REQUEST)
-            addr.address = address_text
-        if "label" in data:
-            addr.label = str(data.get("label") or "").strip()[:60]
-        if "location_url" in data:
-            addr.location_url = str(data.get("location_url") or "").strip()[:500]
+            addr.address = _patch_text["address"]
+        for _key in ("label", "location_url", "quarter", "landmark",
+                     "floor", "instructions"):
+            if _key in _patch_text:
+                setattr(addr, _key, _patch_text[_key])
         if "lat" in data:
             addr.lat = _parse_coord(data.get("lat"), -90, 90)
         if "lng" in data:
             addr.lng = _parse_coord(data.get("lng"), -180, 180)
-        for _f, _max in (("quarter", 120), ("landmark", 200),
-                         ("floor", 60), ("instructions", 300)):
-            if _f in data:
-                setattr(addr, _f, str(data.get(_f) or "").strip()[:_max])
         addr.save()
         return Response(_serialize_address(addr))
 
