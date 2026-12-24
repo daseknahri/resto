@@ -37,7 +37,7 @@
         :style="dish.image_url ? 'height:min(70vw,400px)' : 'height:min(44vw,240px)'"
       >
         <DishImage
-          :src="selectedGalleryImage || dish.image_url"
+          :src="heroImage"
           :name="dish.name"
           :seed="dish.slug"
           img-class="h-full w-full object-cover transition-transform duration-500"
@@ -322,7 +322,7 @@
         >
           <h2 id="dish-lightbox-dialog-title" class="sr-only">{{ dish.name }}</h2>
           <img
-            :src="selectedGalleryImage || dish.image_url"
+            :src="heroImage"
             :alt="dish.name"
             loading="lazy"
             decoding="async"
@@ -427,10 +427,10 @@ import { useVisibility } from '../composables/useVisibility';
 import { useToastClearance } from '../composables/useToastClearance';
 import { canAddToCartNow } from '../lib/businessHours';
 import {
-  firstAvailableOption, formatWeightQty, galleryImages, isPriceOnRequest,
-  isQuoteMode, isWeightMode, nextWeightQty, optionDisplayPrice,
-  packLineFields, quoteLineFields, snapPackQty, snapWeightQty, variantAvailable,
-  variantUnitPrice, weightMinOf, weightStepOf,
+  dishVariantsSoldOut, firstAvailableOption, formatWeightQty, galleryImages,
+  isPriceOnRequest, isQuoteMode, isWeightMode, nextWeightQty,
+  optionDisplayPrice, packLineFields, quoteLineFields, selectedVariantImage, snapPackQty,
+  snapWeightQty, variantAvailable, variantUnitPrice, weightMinOf, weightStepOf,
 } from '../lib/shopCatalog';
 import { trackEvent } from '../lib/analytics';
 
@@ -590,7 +590,7 @@ const hasGroupMissing = computed(() =>
   dish.value?.option_groups?.some((g) => g.min_select > 0 && groupSelectedCount(g.id) < g.min_select) || false
 );
 const hasRequiredMissing  = computed(() => hasUngroupedRequiredMissing.value || hasGroupMissing.value);
-const isDishSoldOut       = computed(() => dish.value?.is_available === false);
+const isDishSoldOut       = computed(() => dish.value?.is_available === false || dishVariantsSoldOut(dish.value));
 // Heavy24 C: quote/service is request-only everywhere — the detail page
 // used to add it to the cart at a fixed price (checkout then refused).
 // Heavy30 C: price-on-request is request-only here too (was addable
@@ -602,6 +602,9 @@ const galleryCount        = computed(() => galleryList.value.length);
 const selectedGalleryIndex = ref(0);
 const selectedGalleryImage = computed(() =>
   galleryList.value[Math.min(selectedGalleryIndex.value, galleryList.value.length - 1)] || '');
+// Store-A clothing: picking a colour variant shows its own photo.
+const heroImage = computed(() =>
+  selectedVariantImage(selectedOptionObjects.value) || selectedGalleryImage.value || dish.value?.image_url || '');
 const isDishScheduleUnavailable = computed(() => dish.value?.is_schedule_available === false);
 const isComboUnavailable  = computed(() => dish.value?.combo_unavailable === true);
 const orderingDisabled    = computed(() => hasRequiredMissing.value || !isRestaurantOpen.value || dineInClosed.value || isBrowseOnlyPlan.value || isDishSoldOut.value || isDishScheduleUnavailable.value || isComboUnavailable.value);

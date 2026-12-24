@@ -8,9 +8,9 @@
       aria-labelledby="qa-sheet-title"
     >
       <!-- Hero image (4:3, object-cover) — keeps visual context when adding from a card -->
-      <div v-if="dish.image_url" class="relative w-full overflow-hidden rounded-t-3xl sm:rounded-t-2xl" style="aspect-ratio:4/3">
+      <div v-if="heroImage" class="relative w-full overflow-hidden rounded-t-3xl sm:rounded-t-2xl" style="aspect-ratio:4/3">
         <img
-          :src="dish.image_url"
+          :src="heroImage"
           :alt="dish.name"
           class="h-full w-full object-cover"
           loading="lazy"
@@ -181,8 +181,8 @@ import { useToastStore } from '../stores/toast';
 import {
   firstAvailableOption, formatWeightQty, isPriceOnRequest, isQuoteMode,
   isWeightMode, nextWeightQty, optionDisplayPrice, packLineFields,
-  packMinOf, packStepOf, quoteLineFields, snapPackQty, snapWeightQty, variantAvailable,
-  variantUnitPrice, weightMinOf, weightStepOf,
+  packMinOf, packStepOf, quoteLineFields, selectedVariantImage, snapPackQty, snapWeightQty,
+  variantAvailable, variantUnitPrice, weightMinOf, weightStepOf,
 } from '../lib/shopCatalog';
 
 const props = defineProps({
@@ -324,6 +324,9 @@ const selectedOptionObjects = computed(() => {
   return allSelectedOptionIdsSorted.value.map((id) => byId.get(id)).filter(Boolean);
 });
 
+// Store-A clothing: picking a colour variant shows its own photo.
+const heroImage = computed(() =>
+  selectedVariantImage(selectedOptionObjects.value) || props.dish.image_url || '');
 const selectedOptionNote = computed(() => {
   if (!selectedOptionObjects.value.length) return '';
   const bits = selectedOptionObjects.value.map((opt) => {

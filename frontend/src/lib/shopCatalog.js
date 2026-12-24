@@ -98,6 +98,100 @@ export function firstAvailableOption(options) {
   return (options || []).find((opt) => variantAvailable(opt)) || null;
 }
 
+/**
+ * Store-A clothing: the product cannot be ordered at all when a
+ * required variant group has no live variant left (every size/colour
+ * sold out) or a required flat variant is dead — cards must read
+ * sold out, not orderable-then-refused. Optional groups never block.
+ */
+export function dishVariantsSoldOut(dish) {
+  if (!dish || typeof dish !== "object") return false;
+  const groups = Array.isArray(dish.option_groups) ? dish.option_groups : [];
+  for (const group of groups) {
+    if (Number(group?.min_select) > 0
+        && !firstAvailableOption(Array.isArray(group?.options) ? group.options : [])) {
+      return true;
+    }
+  }
+  const flat = Array.isArray(dish.options) ? dish.options : [];
+  return flat.some((opt) => opt?.is_required && !variantAvailable(opt));
+}
+
+/** First safe per-variant photo among the selected variants, or "". */
+export function selectedVariantImage(options) {
+  for (const opt of Array.isArray(options) ? options : []) {
+    const url = String(opt?.image_url || "").trim();
+    if (!url) continue;
+    if (/^(javascript|data|vbscript):/i.test(url)) continue;
+    if (/[\s"'<>\\]/.test(url) || hasControlChar(url)) continue;
+    return url;
+  }
+  return "";
+}
+
+function parseVariantAxis(raw) {
+  const parts = Array.isArray(raw) ? raw : String(raw || "").split(/[,;\n]/);
+  const seen = new Set();
+  const out = [];
+  for (const part of parts) {
+    const value = String(part || "").trim().replace(/\s+/g, " ");
+    const key = value.toLowerCase();
+    if (!value || seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+  }
+  return out;
+}
+
+function variantSkuPart(raw) {
+  return String(raw || "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase().replace(/[^A-Z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * Store-A clothing: size x colour matrix rows for ONE required
+ * variant group, so each combination carries its own stock/SKU/
+ * price (two separate size+colour groups cannot track combination
+ * stock). Existing names are skipped, so re-generating after adding
+ * a size only appends the missing combinations. Capped at 200 rows.
+ */
+export function variantMatrixRows(sizes, colors, opts = {}) {
+  const sizeList = parseVariantAxis(sizes);
+  const colorList = parseVariantAxis(colors);
+  const existing = new Set(
+    (Array.isArray(opts.existingNames) ? opts.existingNames : [])
+      .map((n) => String(n || "").trim().toLowerCase()).filter(Boolean));
+  const stock = opts.stockQty != null && opts.stockQty !== ""
+    && Number.isFinite(Number(opts.stockQty))
+    ? Math.max(0, Math.trunc(Number(opts.stockQty))) : null;
+  const price = opts.priceAbsolute != null && opts.priceAbsolute !== ""
+    && Number.isFinite(Number(opts.priceAbsolute))
+    ? Math.max(0, Number(opts.priceAbsolute)) : null;
+  const prefix = variantSkuPart(opts.skuPrefix);
+  const rows = [];
+  const combos = [];
+  if (sizeList.length && colorList.length) {
+    for (const size of sizeList) for (const color of colorList) combos.push([size, color]);
+  } else {
+    for (const value of [...sizeList, ...colorList]) combos.push([value]);
+  }
+  for (const combo of combos) {
+    if (rows.length >= 200) break;
+    const name = combo.join(" / ");
+    if (existing.has(name.toLowerCase())) continue;
+    const skuParts = [prefix, ...combo.map(variantSkuPart)].filter(Boolean);
+    rows.push({
+      name,
+      sku: prefix ? skuParts.join("-").slice(0, 64) : "",
+      stock_qty: stock,
+      price_absolute: price,
+    });
+  }
+  return rows;
+}
+
 /** Append gallery URLs deduped, capped at max (backend holds max 8). */
 export function appendGalleryUrls(existing, urls, max = 8) {
   // Heavy33 C: a legacy string gallery spread into single chars.

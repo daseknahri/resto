@@ -842,6 +842,19 @@
                   </button>
                 </div>
 
+                <div class="rounded-lg border border-slate-700/60 bg-slate-900/60 p-3 space-y-2">
+                  <p class="text-sm font-semibold text-slate-100">{{ t("stepDishes.variantMatrixTitle") }}</p>
+                  <p class="text-xs text-slate-500">{{ t("stepDishes.variantMatrixHint") }}</p>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <input v-model.trim="matrixForm.sizes" type="text" class="ui-input w-44" :placeholder="t('stepDishes.variantMatrixSizes')" :aria-label="t('stepDishes.variantMatrixSizes')" />
+                    <input v-model.trim="matrixForm.colors" type="text" class="ui-input w-44" :placeholder="t('stepDishes.variantMatrixColors')" :aria-label="t('stepDishes.variantMatrixColors')" />
+                    <input v-model.trim="matrixForm.skuPrefix" type="text" class="ui-input w-32" :placeholder="t('stepDishes.variantMatrixSkuPrefix')" :aria-label="t('stepDishes.variantMatrixSkuPrefix')" />
+                    <input v-model.number="matrixForm.stockQty" type="number" min="0" step="1" class="ui-input w-28" :placeholder="t('stepDishes.variantMatrixStock')" :aria-label="t('stepDishes.variantMatrixStock')" />
+                    <input v-model.number="matrixForm.priceAbsolute" type="number" min="0" step="0.01" class="ui-input w-32" :placeholder="t('stepDishes.variantMatrixPrice')" :aria-label="t('stepDishes.variantMatrixPrice')" />
+                    <button type="button" class="ui-btn-outline ui-press px-3 py-1.5 text-xs" @click="generateVariantMatrix(editingDish)">{{ t("stepDishes.variantMatrixGenerate") }}</button>
+                  </div>
+                </div>
+
                 <div v-if="editingDish.option_groups?.length" class="space-y-3">
                   <div
                     v-for="(group, groupIdx) in editingDish.option_groups"
@@ -963,10 +976,21 @@
                             {{ t("stepDishes.remove") }}
                           </button>
                         </div>
-                        <div class="mt-1.5 flex flex-wrap gap-2">
+                        <div class="mt-1.5 flex flex-wrap items-center gap-2">
+                          <input v-model.trim="opt.sku" type="text" class="ui-input w-28" :placeholder="t('stepDishes.attrSku')" :aria-label="t('stepDishes.attrSku')" />
+                          <input v-model.trim="opt.barcode" type="text" class="ui-input w-28" :placeholder="t('stepDishes.attrBarcode')" :aria-label="t('stepDishes.attrBarcode')" />
+                          <input v-model.number="opt.stock_qty" type="number" min="0" step="1" class="ui-input w-24" :placeholder="t('stepDishes.variantStock')" :aria-label="t('stepDishes.variantStock')" />
                           <input v-model.number="opt.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" />
+                          <span class="inline-flex items-center gap-1.5">
+                            <img v-if="opt.image_url" :src="opt.image_url" alt="" loading="lazy" decoding="async" class="h-8 w-8 rounded-lg border border-slate-700 object-cover" @error="$event.target.style.display='none'" />
+                            <input v-model.trim="opt.image_url" type="url" class="ui-input w-40" :placeholder="t('stepDishes.variantImageUrl')" :aria-label="t('stepDishes.variantImageUrl')" />
+                          </span>
                           <input v-model.trim="opt.brand" type="text" class="ui-input w-28" :placeholder="t('stepDishes.variantBrand')" :aria-label="t('stepDishes.variantBrand')" />
                           <input v-model.trim="opt.unit_label" type="text" class="ui-input w-28" :placeholder="t('stepDishes.variantUnitLabel')" :aria-label="t('stepDishes.variantUnitLabel')" />
+                          <label class="inline-flex items-center gap-2 text-xs text-slate-300">
+                            <input v-model="opt.is_available" type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
+                            {{ t("stepDishes.variantAvailable") }}
+                          </label>
                         </div>
                         <p v-if="rowError(editingDish, groupOptionFieldKey(group, opt, 'name'))" :id="`step-dishes-group-opt-name-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupOptionFieldKey(group, opt, "name")) }}</p>
                         <p v-if="rowError(editingDish, groupOptionFieldKey(group, opt, 'price_delta'))" :id="`step-dishes-group-opt-price-error-${opt.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, groupOptionFieldKey(group, opt, "price_delta")) }}</p>
@@ -1329,6 +1353,14 @@
                       <input v-model.number="option.price_absolute" type="number" min="0" step="0.01" class="ui-input w-28" :placeholder="t('stepDishes.variantAbsolutePrice')" :aria-label="t('stepDishes.variantAbsolutePrice')" />
                       <input v-model.trim="option.brand" type="text" class="ui-input w-28" :placeholder="t('stepDishes.variantBrand')" :aria-label="t('stepDishes.variantBrand')" />
                       <input v-model.trim="option.unit_label" type="text" class="ui-input w-28" :placeholder="t('stepDishes.variantUnitLabel')" :aria-label="t('stepDishes.variantUnitLabel')" />
+                      <span class="inline-flex items-center gap-1.5">
+                        <img v-if="option.image_url" :src="option.image_url" alt="" loading="lazy" decoding="async" class="h-8 w-8 rounded-lg border border-slate-700 object-cover" @error="$event.target.style.display='none'" />
+                        <input v-model.trim="option.image_url" type="url" class="ui-input w-40" :placeholder="t('stepDishes.variantImageUrl')" :aria-label="t('stepDishes.variantImageUrl')" />
+                      </span>
+                      <label class="inline-flex items-center gap-2 text-xs text-slate-300">
+                        <input v-model="option.is_available" type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
+                        {{ t("stepDishes.variantAvailable") }}
+                      </label>
                     </div>
                   </div>
                 </div>
@@ -1658,7 +1690,7 @@ import { useEscapeDismiss, useFocusTrap } from "../composables/useFocusTrap";
 import { useTranslate } from "../composables/useTranslate";
 import { useVocabulary } from "../composables/useVocabulary";
 import { showsAllergens } from "../lib/verticals";
-import { appendGalleryUrls, dishMatchesSearch, findDuplicateCodes, moveGalleryUrl, normalizeGalleryUrls, variantHasData } from "../lib/shopCatalog";
+import { appendGalleryUrls, dishMatchesSearch, findDuplicateCodes, moveGalleryUrl, normalizeGalleryUrls, variantHasData, variantMatrixRows } from "../lib/shopCatalog";
 import { LOCALE_OPTIONS, normalizeLocale } from "../i18n/config";
 import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";
@@ -2366,6 +2398,42 @@ const clearRowErrorsWithPrefix = (localId, prefix) => {
     if (key.startsWith(prefix)) delete errors[key];
   });
   if (!Object.keys(errors).length) delete rowErrors[localId];
+};
+
+// Store-A clothing: size x colour matrix entry. Generates one
+// required group whose every combination carries its own stock/SKU/
+// price; re-generating only appends combinations not already there.
+const matrixForm = reactive({ sizes: "", colors: "", skuPrefix: "", stockQty: "", priceAbsolute: "" });
+
+const generateVariantMatrix = (dish) => {
+  if (!Array.isArray(dish.option_groups)) dish.option_groups = [];
+  const groupName = t("stepDishes.variantMatrixGroupName");
+  let group = dish.option_groups.find(
+    (g) => String(g.name || "").trim().toLowerCase() === groupName.toLowerCase());
+  const existingNames = group ? (group.options || []).map((o) => o.name) : [];
+  const rows = variantMatrixRows(matrixForm.sizes, matrixForm.colors, {
+    skuPrefix: matrixForm.skuPrefix,
+    stockQty: matrixForm.stockQty,
+    priceAbsolute: matrixForm.priceAbsolute,
+    existingNames,
+  });
+  if (!rows.length) {
+    toast.show(t("stepDishes.variantMatrixEmpty"), "error");
+    return;
+  }
+  if (!group) {
+    group = normalizeOptionGroup({ name: groupName, min_select: 1, max_select: 1 });
+    dish.option_groups.push(group);
+  }
+  group.min_select = Math.max(1, Number(group.min_select) || 1);
+  group.max_select = 1;
+  if (!Array.isArray(group.options)) group.options = [];
+  rows.forEach((row) => {
+    group.options.push(normalizeGroupOption({
+      ...row, price_delta: 0, position: group.options.length,
+    }));
+  });
+  toast.show(t("stepDishes.variantMatrixAdded", { count: rows.length }), "success");
 };
 
 const addOption = (dish) => {

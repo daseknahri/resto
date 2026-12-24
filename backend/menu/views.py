@@ -3212,6 +3212,7 @@ class OrderHandoffView(APIView):
             # total with the tolerance band named in the message.
             from menu.shop_pricing import (
                 estimate_weight_line as _est_wl,
+                option_snapshot_label as _opt_label,
                 is_price_on_request as _is_on_request,
                 is_quote_mode as _is_quote,
                 is_weight_mode as _is_weight,
@@ -3256,7 +3257,7 @@ class OrderHandoffView(APIView):
                         f"(~{line_total} {dish.currency}, "
                         f"{_est['low']}-{_est['high']} by final weight)")
                 if option_snapshots:
-                    line += f" | {L['options']}: {', '.join(snap['name'] for snap in option_snapshots)}"
+                    line += f" | {L['options']}: {', '.join(_opt_label(snap) for snap in option_snapshots)}"
                 if item.get("note"):
                     line += f" | {L['note']}: {item['note']}"
                 lines.append(line)
@@ -3273,7 +3274,7 @@ class OrderHandoffView(APIView):
                 )
             line = f"- {qty} x {dish.name} ({unit_price} {dish.currency})"
             if option_snapshots:
-                line += f" | {L['options']}: {', '.join(snap['name'] for snap in option_snapshots)}"
+                line += f" | {L['options']}: {', '.join(_opt_label(snap) for snap in option_snapshots)}"
             if item.get("note"):
                 line += f" | {L['note']}: {item['note']}"
             lines.append(line)
