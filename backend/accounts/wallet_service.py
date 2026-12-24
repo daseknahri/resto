@@ -1086,6 +1086,14 @@ def _platform_journal_sums(tenant_id, order_number):
     they never entered the MAD balance, so they must never be reversible
     out of it either.
     """
+    # Next55 C carried: raw tenant/order_number filtered
+    # directly -- a Decimal tenant truncated onto another
+    # tenant's sums (the reversal clamp) and a numeric
+    # order_number mapped onto a real order's journal.
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
+    if not isinstance(order_number, str) \
+            or not order_number or len(order_number) > 20:
+        raise WalletError("invalid order number")
     from .models import PlatformBalanceTransaction as _PBT
     rows = (
         _PBT.objects.filter(
@@ -1304,6 +1312,10 @@ def adjust_marketplace_commission_after_void_comp(order, *, tenant_id, old_commi
 
 def _delivery_journal_sums(job_id):
     """(captured, reversed, capture_count, reversal_count) for one job."""
+    # Next55 C carried: reference built from the raw job id --
+    # garbage ids silently read as empty sums. Boundary first;
+    # digit strings canonicalise.
+    job_id = _coerce_id(job_id, "job")
     from .models import PlatformBalanceTransaction as _PBT
 
     rows = _PBT.objects.filter(
