@@ -3829,13 +3829,24 @@ class AdminWalletBonusView(APIView):
                 status=status.HTTP_400_BAD_REQUEST)
         _raw_ids = request.data.get("customer_ids")
         if _raw_ids is not None:
+            # Heavy33 B: a >4300-digit string id crashed int() and a
+            # huge int overflowed the bigint pk lookup (500s). Ids
+            # are bigint-bounded, checked before any int() call.
+            def _bad_bonus_id(c):
+                if isinstance(c, bool):
+                    return True
+                if isinstance(c, int):
+                    return not 1 <= c <= 9223372036854775807
+                if isinstance(c, str):
+                    text = c.strip()
+                    return not (
+                        text and len(text) <= 19 and text.isascii()
+                        and text.isdigit()
+                        and 1 <= int(text) <= 9223372036854775807)
+                return True
+
             if not isinstance(_raw_ids, list) or any(
-                    isinstance(c, bool)
-                    or not (isinstance(c, int)
-                            or (isinstance(c, str) and c.strip().isdigit()
-                                and c.strip().isascii()))
-                    or int(c) < 1
-                    for c in _raw_ids):
+                    _bad_bonus_id(c) for c in _raw_ids):
                 return Response(
                     {"detail": "customer_ids must be a list of positive integers."},
                     status=status.HTTP_400_BAD_REQUEST)
@@ -5339,7 +5350,14 @@ class AdminWalletVoucherView(APIView):
 
         # Heavy28 B: garbage count coerced into a real mint
         # (count="abc" -> 1, 2.9 -> 2, True -> 1, 0/51 clamped).
-        note = str(request.data.get("note") or "").strip()[:200]
+        # Heavy33 B: the note was truncated at 200 BEFORE the batch
+        # fingerprint, aliasing notes differing only past the cut.
+        # Refuse overlong, never truncate (heavy32 law).
+        note = str(request.data.get("note") or "").strip()
+        if len(note) > 200:
+            return Response(
+                {"detail": "note must be 200 characters or fewer."},
+                status=status.HTTP_400_BAD_REQUEST)
 
         _raw_count = request.data.get("count")
         if _raw_count is None or _raw_count == "":
@@ -16075,12 +16093,20 @@ class DriverCashHandInView(APIView):
                  "code": "bad_amount"},
                 status=status.HTTP_400_BAD_REQUEST)
         _raw_tenant = request.data.get("tenant_id")
+        # Heavy33 B: int() on a >4300-digit tenant string crashed
+        # here (500) before the service could refuse it. Only a
+        # bigint-bounded digit string canonicalises; anything else
+        # fingerprints raw and the service refuses it cleanly.
+        _tenant_text = (
+            str(_raw_tenant).strip()
+            if isinstance(_raw_tenant, str) else "")
         _fp_tenant = (
-            int(str(_raw_tenant).strip())
+            _raw_tenant
             if isinstance(_raw_tenant, int)
             and not isinstance(_raw_tenant, bool)
-            or isinstance(_raw_tenant, str)
-            and str(_raw_tenant).strip().isdigit()
+            else int(_tenant_text)
+            if _tenant_text and len(_tenant_text) <= 19
+            and _tenant_text.isascii() and _tenant_text.isdigit()
             else _raw_tenant)
         from accounts.wallet_service import bounded_idempotency_key as _bik
         idem = _bik(str(request.data.get("idempotency_key") or "").strip()) or None
