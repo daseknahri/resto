@@ -120,13 +120,15 @@ class ReorderPoolTests(SimpleTestCase):
             Decimal(resp.data["items"][0]["current_price"]), Decimal("12.00"))
 
     def test_pool_huge_superscript_unicode_do_not_crash_or_alias(self):
+        # Heavy36 union pin flip: next54-B refuse-garbage wins over
+        # heavy35-B drop-stale -- a silently dropped pool entry
+        # reprices the reorder without its options. Refuse, never
+        # crash or alias onto a real option.
         for pool in ([HUGE_DIGITS], [SUPERSCRIPT_2], [ARABIC_1], [10 ** 30]):
             resp = self._request({"slugs": ["burger"], "option_ids": pool})
-            self.assertEqual(resp.status_code, status.HTTP_200_OK, pool)
-            line = resp.data["items"][0]
-            # Stale-option semantics: dropped, never priced as option 1.
-            self.assertEqual(Decimal(line["current_price"]), Decimal("10.00"))
-            self.assertEqual(line["current_option_ids"], [])
+            self.assertEqual(
+                resp.status_code, status.HTTP_400_BAD_REQUEST, pool)
+            self.assertEqual(resp.data["code"], "invalid_items")
 
     def test_pool_non_list_refused_not_char_iterated(self):
         for pool in ("1", 1, {"1": True}):

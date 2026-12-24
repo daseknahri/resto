@@ -3569,20 +3569,20 @@ class ReorderResolveView(OrderHandoffView):
             lines = list(ser.validated_data)
         else:
             slugs_in = request.data.get("slugs")
-            pool = request.data.get("option_ids") or []
+            pool = request.data.get("option_ids")
             if not isinstance(slugs_in, list) or not slugs_in:
                 return Response({"detail": "Provide items or slugs.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
-            # Heavy35 B (next53-b residual): the pool bypassed the items
-            # serializer -- a string pool iterated char-by-char ("12"
-            # priced options 1+2), a >4300-digit / superscript id
-            # crashed int(), and an Arabic-Indic digit priced a real
-            # option. Non-list refuses like the items lane; garbage
-            # entries keep stale-option drop semantics (never alias).
-            if not isinstance(pool, list):
+            # Next54 B carried: the pool int()ed any isdigit() entry
+            # and silently dropped the rest (a string read char by
+            # char, a >4300-digit id crashed int() as a 500,
+            # Arabic-Indic digits parsed onto a real option).
+            # Strict ids, same bound as the items serializer.
+            if pool is None:
+                pool = []
+            pool_ids = _strict_bulk_ids(pool) \
+                if isinstance(pool, list) and len(pool) <= 50 else None
+            if pool_ids is None:
                 return Response({"detail": "Invalid items.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
-            from menu.order_service import strict_option_id as _strict_pool_id
-            pool_ids = [oid for oid in (_strict_pool_id(o) for o in pool)
-                        if oid is not None]
             lines = [{"slug": str(s), "option_ids": list(pool_ids)} for s in slugs_in if str(s).strip()]
 
         if not lines:
@@ -18209,17 +18209,7 @@ class OwnerSectionDetailView(APIView):
         # Gap 15 Dec: id lists must be lists BEFORE any mutation — a
         # string iterated char-by-char ("123" -> tables 1,2,3) and an
         # int/dict 500'd after the name/color save had already landed.
-        # Heavy35 B (next53-b residual): entries were filtered with
-        # str(i).isdigit() -- garbage/negative/bool/float entries were
-        # silently dropped, so a malformed full-set replace CLEARED
-        # membership; a >4300-digit / superscript entry crashed int()
-        # after the name save; an Arabic-Indic digit aliased a real
-        # table/server. Validate every entry (strict int / ASCII digit
-        # string, int4 range -- the established bound) before any
-        # mutation and refuse the whole replace. An explicit empty
-        # list still clears (full-set semantics); foreign server ids
-        # keep the OPS-5-C silent-drop whitelist below.
-        _parsed_id_lists = {}
+        _strict_ids = {}
         for _id_field in ("table_ids", "server_user_ids"):
             if _id_field not in request.data:
                 continue
@@ -18229,30 +18219,20 @@ class OwnerSectionDetailView(APIView):
                     {"detail": f"{_id_field} must be a list.", "code": "invalid_ids"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            _clean_ids = []
-            for _raw_id in _raw_ids:
-                if isinstance(_raw_id, bool):
-                    _clean_ids = None
-                    break
-                if isinstance(_raw_id, int):
-                    _parsed_id = _raw_id
-                elif isinstance(_raw_id, str) and _raw_id.isascii() \
-                        and _raw_id.isdigit() and len(_raw_id) <= 10:
-                    _parsed_id = int(_raw_id)
-                else:
-                    _clean_ids = None
-                    break
-                if not 1 <= _parsed_id <= 2147483647:
-                    _clean_ids = None
-                    break
-                _clean_ids.append(_parsed_id)
-            if _clean_ids is None:
+            # Next54 B carried: garbage entries were silently
+            # dropped and the full-set replace then CLEARED the
+            # membership they meant to keep; a >4300-digit id
+            # crashed int(), Arabic-Indic digits parsed onto a
+            # real table/user, >500 truncated. Refuse before any
+            # mutation; empty list still clears intentionally.
+            _parsed = _strict_bulk_ids(_raw_ids) \
+                if len(_raw_ids) <= 500 else None
+            if _parsed is None or any(i > 2147483647 for i in _parsed):
                 return Response(
-                    {"detail": f"{_id_field} must be positive integer ids.",
-                     "code": "invalid_ids"},
+                    {"detail": f"{_id_field} must be a list of integers.", "code": "invalid_ids"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            _parsed_id_lists[_id_field] = _clean_ids[:500]
+            _strict_ids[_id_field] = _parsed
 
         fields = []
         if "name" in request.data:
@@ -18278,14 +18258,14 @@ class OwnerSectionDetailView(APIView):
 
         # Replace table membership when provided (full set).
         if "table_ids" in request.data:
-            ids = _parsed_id_lists["table_ids"]
+            ids = _strict_ids["table_ids"]
             TableLink.objects.filter(section_id=section.id).exclude(id__in=ids).update(section=None)
             if ids:
                 TableLink.objects.filter(id__in=ids).update(section=section)
 
         # Replace waiter assignments when provided (full set).
         if "server_user_ids" in request.data:
-            ids = _parsed_id_lists["server_user_ids"]
+            ids = _strict_ids["server_user_ids"]
             # SECURITY (OPS-5-C): whitelist — only accept user_ids that are members
             # of this tenant.  Foreign user_ids are silently dropped so an attacker
             # cannot inject a cross-tenant user into SectionServer (which feeds

@@ -485,10 +485,20 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         cleaned = (value or "").strip()
         if not cleaned:
             return ""
-        digits = "".join(ch for ch in cleaned if ch.isdigit())
+        # Next54 A fresh: bare isdigit() accepts Arabic-Indic /
+        # superscript digits -- such a phone stored fine, then
+        # normalize_e164 refused it and the signup-phone claim
+        # silently never landed. No maximum either, so a >15-digit
+        # (past E.164) dead contact stored. ASCII, 6-15 digits.
+        digits = "".join(ch for ch in cleaned
+                         if ch.isascii() and ch.isdigit())
         if len(digits) < 6:
             raise serializers.ValidationError("Phone number looks too short.", code="phone_too_short")
-        if any(ch for ch in cleaned if not (ch.isdigit() or ch in "+-() ")):
+        if len(digits) > 15:
+            raise serializers.ValidationError("Phone number looks too long.", code="phone_too_long")
+        if any(ch for ch in cleaned
+               if not ((ch.isascii() and ch.isdigit())
+                       or ch in "+-() ")):
             raise serializers.ValidationError("Phone can only contain digits and + - ( ) characters.", code="phone_invalid_chars")
         return cleaned
 
@@ -496,7 +506,9 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         cleaned = (value or "").strip()
         if not cleaned:
             return ""
-        if any(ch for ch in cleaned if not (ch.isdigit() or ch in "+-() ")):
+        if any(ch for ch in cleaned
+               if not ((ch.isascii() and ch.isdigit())
+                       or ch in "+-() ")):
             raise serializers.ValidationError("WhatsApp can only contain digits and + - ( ) characters.", code="whatsapp_invalid_chars")
         # The number must resolve to a wa.me link (same rule as the FE
         # contact link + order handoff): a bare national number with no
@@ -582,7 +594,9 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
         # tenants never issue factures); a partial ICE on a printed facture
         # is worse than none, so reject malformed values at the write.
         v = "".join(str(value or "").split())
-        if v and not (v.isdigit() and len(v) == 15):
+        # Next54 A fresh: Arabic-Indic digits passed isdigit() as a
+        # valid 15-digit fiscal ICE for printed factures.
+        if v and not (v.isascii() and v.isdigit() and len(v) == 15):
             raise serializers.ValidationError(
                 "ICE must be exactly 15 digits.", code="ice_invalid"
             )

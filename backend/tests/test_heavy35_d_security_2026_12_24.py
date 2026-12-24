@@ -109,7 +109,7 @@ class WalletTenantResidualTests(TransactionTestCase):
 
         order = SimpleNamespace(commission_amount=Decimal("10"),
                                 commission_captured=Decimal("0"))
-        for tenant in (Decimal("7.9"), "x", True, 0, -1, 2 ** 31, None):
+        for tenant in (Decimal("7.9"), "x", True, 0, -1, 2 ** 31):
             with self.subTest(tenant=tenant):
                 with self.assertRaises(WalletError):
                     adjust_marketplace_commission_after_void_comp(
@@ -117,6 +117,12 @@ class WalletTenantResidualTests(TransactionTestCase):
                         old_commission_amount=Decimal("10"),
                         item_id=1, kind="void")
         # Clean / digit-string tenant, never captured: still no-op.
+        # Heavy36 union pin flip: None tenant is the documented
+        # no-op (next54-C; callers pass request tenant id or None),
+        # garbage still refuses above.
+        self.assertIsNone(adjust_marketplace_commission_after_void_comp(
+            order, tenant_id=None, old_commission_amount=Decimal("10"),
+            item_id=1, kind="void"))
         self.assertIsNone(adjust_marketplace_commission_after_void_comp(
             order, tenant_id="7", old_commission_amount=Decimal("10"),
             item_id=1, kind="void"))
