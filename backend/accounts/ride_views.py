@@ -1465,7 +1465,15 @@ class DriverRideStatusView(APIView):
                                  "code": "code_locked"},
                                 status=status.HTTP_429_TOO_MANY_REQUESTS,
                             )
-                        _provided = str(request.data.get("code") or "").strip()
+                        # Next36 C carried: a numeric code matched
+                        # the digit string; only text can match, a
+                        # non-string counts as a wrong code.
+                        _code_raw = request.data.get("code")
+                        _provided = (
+                            _code_raw.strip()
+                            if isinstance(_code_raw, str)
+                            else "\x00bad-code" if _code_raw
+                            else "")
                         if _provided != _expected:
                             ride.code_attempts = (ride.code_attempts or 0) + 1
                             _f = ["code_attempts"]
