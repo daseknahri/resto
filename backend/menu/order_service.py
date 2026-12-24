@@ -507,21 +507,43 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
 
     invalid_option_ids = []
     bound_options = []
-    # Heavy35 B: a non-list container iterated char-by-char ("1" priced
-    # option 1, a dict priced its keys) or crashed (int). Refuse as
-    # stale, like any other invalid selection.
+    # Next55 B carried: str(oid).isdigit() parsed Arabic-Indic
+    # ids onto a real option (charging its price_delta), a
+    # >4300-digit id crashed int(), and a string container was
+    # read char-by-char. Strict list of bigint ids (ASCII digit
+    # strings canonicalise); garbage refuses as stale_options.
+    if option_ids is None:
+        option_ids = []
     if not isinstance(option_ids, (list, tuple)):
         return None, None, {
             "detail": f"Some selected options are no longer valid for '{dish.name}'.",
             "code": "stale_options",
             "dish_slug": dish.slug,
-            "invalid_option_ids": [option_ids],
+            "invalid_option_ids": [
+                option_ids[:64] if isinstance(option_ids, str)
+                else option_ids],
         }
     # An option is selected or not — a repeated id ([5, 5]) must not charge its price_delta
     # twice, nor count twice against max_select. Dedupe, keeping selection order.
-    for oid in dict.fromkeys(option_ids):
-        _strict_oid = strict_option_id(oid)
-        opt = options_map.get(_strict_oid) if _strict_oid is not None else None
+    _seen = set()
+    for oid in option_ids:
+        clean = None
+        if isinstance(oid, bool):
+            clean = None
+        elif isinstance(oid, int) and 1 <= oid <= 2 ** 63 - 1:
+            clean = oid
+        elif isinstance(oid, str) and len(oid) <= 19 \
+                and oid.isascii() and oid.isdigit() \
+                and 1 <= int(oid) <= 2 ** 63 - 1:
+            clean = int(oid)
+        if clean is None:
+            invalid_option_ids.append(
+                oid[:64] if isinstance(oid, str) else oid)
+            continue
+        if clean in _seen:
+            continue
+        _seen.add(clean)
+        opt = options_map.get(clean)
         opt_dish_slug = getattr(getattr(opt, "dish", None), "slug", None) if opt is not None else None
         if opt is None or opt_dish_slug != dish.slug:
             invalid_option_ids.append(oid)
