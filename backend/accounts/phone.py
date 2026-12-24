@@ -5,6 +5,27 @@ the OTP signup flow stores, so recipient lookups match reliably. For a money fea
 the rule is "normalize, never guess": if we can't produce a confident E.164 value we
 return "" and the caller rejects the input rather than risk crediting a wrong number.
 """
+import unicodedata
+
+
+def ascii_phone_digits(raw) -> str:
+    """Canonical ASCII decimal digits of a phone-ish value.
+
+    Heavy35-D: Arabic-Indic digits (Moroccan Arabic keyboards)
+    are digits to Python but a different string from the ASCII
+    spelling, so isdigit()/\\D phone keys split one person into
+    two buckets (guest-COD cap, phone_digits search, recipient
+    hash). Decimal digits (Unicode Nd) canonicalise to ASCII;
+    superscript/other digit-like characters are dropped, never
+    kept as a distinct spelling.
+    """
+    out = []
+    for ch in str(raw or ""):
+        try:
+            out.append(str(unicodedata.decimal(ch)))
+        except (TypeError, ValueError):
+            continue
+    return "".join(out)
 
 
 def normalize_e164(raw, default_dial_code: str = "") -> str:

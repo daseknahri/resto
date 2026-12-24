@@ -14,6 +14,8 @@ import re
 
 logger = logging.getLogger(__name__)
 
+from .phone import ascii_phone_digits
+
 # Heavy29-D: NotificationLog.recipient used to store raw phone/email
 # for 180 days, and erase/export matched on the raw value. Now the
 # row stores a masked recipient plus an HMAC of the normalized
@@ -23,7 +25,10 @@ logger = logging.getLogger(__name__)
 # "driver:12", "tenant:5") are not PII and stay verbatim.
 _EMAIL_RE = re.compile(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+")
 _PHONEISH_RE = re.compile(r"^\+?[\d\s().-]{7,}$")
-_DIGIT_RUN_RE = re.compile(r"\+?\d[\d\s().-]{7,}\d")
+_DIGIT_RUN_RE = re.compile(
+    r"\+?[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]"
+    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\s().-]{7,}"
+    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]")
 
 
 def _normalize_recipient(value: str) -> str:
@@ -31,7 +36,7 @@ def _normalize_recipient(value: str) -> str:
     raw = str(value or "").strip()
     if "@" in raw:
         return raw.lower()
-    return "".join(ch for ch in raw if ch.isdigit())
+    return ascii_phone_digits(raw)
 
 
 def recipient_hash_for(value) -> str:
@@ -53,7 +58,7 @@ def _mask_email_value(raw: str) -> str:
 
 
 def _mask_phone_value(raw: str) -> str:
-    digits = "".join(ch for ch in raw if ch.isdigit())
+    digits = ascii_phone_digits(raw)
     return f"***{digits[-2:]}" if len(digits) >= 2 else "***"
 
 
@@ -73,9 +78,12 @@ def mask_recipient(recipient) -> tuple[str, str]:
         return raw, ""
     if _EMAIL_RE.fullmatch(raw):
         return _mask_email_value(raw), recipient_hash_for(raw)
-    if _PHONEISH_RE.match(raw) and len(
-        "".join(ch for ch in raw if ch.isdigit())
-    ) >= 7:
+    # Heavy35-D: isdigit() alphabet, not \\d -- a superscript
+    # phone (isdigit, not \\d) was stored verbatim; an
+    # Arabic-Indic phone hashed apart from its ASCII spelling
+    # (erase/export miss). Mask both, hash the canonical form.
+    if sum(ch.isdigit() for ch in raw) >= 7 and all(
+            ch.isdigit() or ch in "+-(). " for ch in raw):
         return _mask_phone_value(raw), recipient_hash_for(raw)
     return raw, ""
 
@@ -86,8 +94,9 @@ def scrub_pii_text(text) -> str:
     raw = _EMAIL_RE.sub(lambda m: _mask_email_value(m.group(0)), raw)
 
     def _phone_sub(match):
-        digits = "".join(ch for ch in match.group(0) if ch.isdigit())
-        if len(digits) < 9:
+        digits = ascii_phone_digits(match.group(0))
+        if len(digits) < 9 and sum(
+                ch.isdigit() for ch in match.group(0)) < 9:
             return match.group(0)
         return _mask_phone_value(match.group(0))
 

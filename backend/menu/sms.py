@@ -9,6 +9,8 @@ import os
 
 logger = logging.getLogger(__name__)
 
+from accounts.phone import ascii_phone_digits
+
 
 class SmsProviderError(RuntimeError):
     """Raised by send_order_ready_sms on transient Twilio / network failures.
@@ -33,20 +35,25 @@ def _credentials() -> tuple[str, str, str] | None:
 
 
 def _normalize_phone(phone: str) -> str:
-    """Strip spaces/dashes; ensure leading +. Returns empty string on failure."""
-    digits = "".join(ch for ch in (phone or "") if ch.isdigit() or ch == "+")
-    if not digits:
+    """Canonical +<digits> recipient, or "" on failure.
+
+    Heavy35-D: Arabic-Indic digits reached Twilio verbatim
+    (dead recipient), an inner '+' was kept, and there was no
+    E.164 length bound. Decimal digits canonicalise to ASCII;
+    7-15 digits, '+' only leading.
+    """
+    raw = str(phone or "").strip()
+    if raw.count("+") > 1 or ("+" in raw and not raw.startswith("+")):
         return ""
-    if not digits.startswith("+"):
-        digits = "+" + digits
-    return digits if len(digits) >= 8 else ""
+    digits = ascii_phone_digits(raw)
+    return "+" + digits if 7 <= len(digits) <= 15 else ""
 
 
 def _scrub_phone(text, phone) -> str:
     """Heavy28-D: provider error text echoes the recipient number."""
     out = str(text or "")
-    for variant in {str(phone or ""), "".join(
-            c for c in str(phone or "") if c.isdigit())}:
+    _digits = ascii_phone_digits(phone)
+    for variant in {str(phone or ""), _digits, "+" + _digits}:
         if variant:
             out = out.replace(variant, _mask_phone(phone))
     return out
@@ -54,7 +61,7 @@ def _scrub_phone(text, phone) -> str:
 
 def _mask_phone(phone) -> str:
     """R13-G4 (L-18): mask a phone number for logs — last 4 digits only."""
-    digits = "".join(ch for ch in str(phone or "") if ch.isdigit())
+    digits = ascii_phone_digits(phone)
     if not digits:
         return "?"
     if len(digits) <= 4:
