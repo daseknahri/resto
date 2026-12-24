@@ -419,6 +419,30 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
     # NOT NULL column. Same MAD-only boundary at entry, before
     # any row or debit; blank/absent and respellings store "MAD".
     currency = _currency(currency)
+    # Next47 C carried: reference/note/idempotency_key were stored
+    # verbatim while the columns cap at 120/200/120 and the admin
+    # view strips+truncates -- an overlong/non-text value from any
+    # other caller crashed on the column, and an unstripped key a
+    # stripped retry would not replay could double-pay. Boundary
+    # at entry, before any row or debit: strip, blank is absent,
+    # exact bounds pass, overlong/non-text refuses (no truncation:
+    # a truncated idempotency key could collide with another
+    # settlement).
+    def _payout_text(value, field, limit):
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise WalletError(f"payout {field} must be text")
+        text = value.strip()
+        if len(text) > limit:
+            raise WalletError(
+                f"payout {field} must be {limit} characters or fewer")
+        return text
+
+    reference = _payout_text(reference, "reference", 120)
+    note = _payout_text(note, "note", 200)
+    idempotency_key = _payout_text(
+        idempotency_key, "idempotency_key", 120) or None
 
     def _replay_or_reject(existing):
         # DriverPayout.idempotency_key is a GLOBAL unique column on the shared schema and the
