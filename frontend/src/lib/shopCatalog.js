@@ -18,6 +18,15 @@ export function isQuoteMode(dish) {
   return mode === "quote" || mode === "service";
 }
 
+// Heavy33 C: backend refuses control chars in gallery URLs.
+function hasControlChar(text) {
+  for (const ch of text) {
+    const code = ch.codePointAt(0);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
 /** Cover + gallery, deduped, blanks dropped, max 9 (cover + 8). */
 export function galleryImages(dish) {
   const urls = [];
@@ -28,7 +37,8 @@ export function galleryImages(dish) {
     const url = String(raw || "").trim();
     // Heavy24 C: legacy rows may carry script/data URLs — never render.
     if (/^(javascript|data|vbscript):/i.test(url)) continue;
-    if (/[\s"'<>\\]/.test(url)) continue;
+    // Heavy33 C: control chars are malformed too (backend refuses).
+    if (/[\s"'<>\\]/.test(url) || hasControlChar(url)) continue;
     if (url && !urls.includes(url)) urls.push(url);
   }
   return urls.slice(0, 9);
@@ -74,7 +84,7 @@ export function nextWeightQty(dish, currentKg, direction) {
   const step = weightStepOf(dish);
   const current = snapWeightQty(dish, Number(currentKg) || weightMinOf(dish));
   const next = current + (direction < 0 ? -step : step);
-  return snapWeightQty(dish, Math.min(next, 999));
+  return snapWeightQty(dish, next);
 }
 
 /** 0.5 -> "0.5", 1.25 -> "1.25", 2 -> "2" (no trailing zeros). */
@@ -90,7 +100,16 @@ export function firstAvailableOption(options) {
 
 /** Append gallery URLs deduped, capped at max (backend holds max 8). */
 export function appendGalleryUrls(existing, urls, max = 8) {
-  return normalizeGalleryUrls([...(existing || []), ...(urls || [])], max);
+  // Heavy33 C: a legacy string gallery spread into single chars.
+  return normalizeGalleryUrls([
+    ...(Array.isArray(existing) ? existing : []),
+    ...(Array.isArray(urls) ? urls : []),
+  ], max);
+}
+
+/** Largest on-step kg qty the backend accepts (max 999, step multiple). */
+function weightCap(step) {
+  return Math.round(Math.floor(999 / step + 1e-9) * step * 1000) / 1000;
 }
 
 /** Snap a kg qty to the dish step, respecting the minimum. */
@@ -103,7 +122,10 @@ export function snapWeightQty(dish, qtyKg) {
   const effectiveMin = Math.ceil(minimum / step - 1e-9) * step;
   const qty = Number(qtyKg) || effectiveMin;
   const snapped = Math.round(qty / step) * step;
-  return Math.round(Math.max(effectiveMin, snapped) * 1000) / 1000;
+  // Heavy33 C: the 999 kg backend max landed off-step / above max
+  // (step 0.4 snapped 5000 to 1000) — cap on-step, like pack qty.
+  const cap = Math.max(effectiveMin, weightCap(step));
+  return Math.round(Math.min(cap, Math.max(effectiveMin, snapped)) * 1000) / 1000;
 }
 
 /** Heavy27 C: seed fields for a fractional-kg cart line, or null. */
@@ -134,13 +156,15 @@ export function stepLineQty(line, direction) {
     const min = Number(line.min_qty) > 0 ? Number(line.min_qty) : step;
     const current = Number(line.qty_decimal) || min;
     if (direction < 0 && current <= min + 1e-9) return null;
-    const next = Math.round(Math.min(Math.max(current + direction * step, min), 999) * 1000) / 1000;
+    // Heavy33 C: cap on-step <= 999 kg, never the raw 999.
+    const cap = Math.max(min, weightCap(step));
+    const next = Math.round(Math.min(Math.max(current + direction * step, min), cap) * 1000) / 1000;
     return { qty: 1, qty_decimal: next };
   }
   const qty = Number(line?.qty) || 1;
   // Heavy29 C R1: pack lines step by pack_step_qty, floor pack_min_qty.
-  const packStep = Number(line?.pack_step_qty) > 0 ? Number(line.pack_step_qty) : 1;
-  const packMin = Number(line?.pack_min_qty) > 0 ? Number(line.pack_min_qty) : 1;
+  const packStep = wholePackKnob(line?.pack_step_qty) || 1;
+  const packMin = wholePackKnob(line?.pack_min_qty) || 1;
   if (direction < 0 && qty <= packMin) return null;
   // Heavy32 C: the 999 cap landed off-step (996 + step 6 -> 999),
   // which checkout refuses; cap at the largest on-step qty <= 999.
@@ -151,7 +175,7 @@ export function stepLineQty(line, direction) {
 
 /** Move a gallery photo one slot; never wraps, never mutates. */
 export function moveGalleryUrl(urls, index, direction) {
-  const out = [...(urls || [])];
+  const out = Array.isArray(urls) ? [...urls] : [];
   const target = index + direction;
   if (index < 0 || index >= out.length || target < 0 || target >= out.length) return out;
   [out[index], out[target]] = [out[target], out[index]];
@@ -167,11 +191,12 @@ export function dishMatchesSearch(dish, query) {
     dish?.attributes?.sku, dish?.attributes?.barcode, dish?.attributes?.brand,
     dish?.attributes?.unit,
   ];
-  for (const opt of dish?.options || []) {
+  // Heavy33 C: legacy non-array options/groups crashed the search.
+  for (const opt of Array.isArray(dish?.options) ? dish.options : []) {
     values.push(opt?.sku, opt?.barcode, opt?.name, opt?.brand, opt?.unit_label);
   }
-  for (const grp of dish?.option_groups || []) {
-    for (const opt of grp?.options || []) {
+  for (const grp of Array.isArray(dish?.option_groups) ? dish.option_groups : []) {
+    for (const opt of Array.isArray(grp?.options) ? grp.options : []) {
       values.push(opt?.sku, opt?.barcode, opt?.name, opt?.brand, opt?.unit_label);
     }
   }
@@ -183,7 +208,9 @@ export function mergeWeightQty(dish, existingKg, addKg) {
   const base = Number(existingKg) > 0 ? snapWeightQty(dish, Number(existingKg)) : 0;
   const add = Number(addKg) > 0 ? snapWeightQty(dish, Number(addKg)) : weightMinOf(dish);
   if (!base) return add;
-  return Math.round(Math.min(base + add, 999) * 1000) / 1000;
+  // Heavy33 C: merged kg cap on-step <= 999 (raw 999 refused).
+  const step = Number(dish?.unit_step) > 0 ? Number(dish.unit_step) : 0.25;
+  return Math.round(Math.min(base + add, Math.max(base, weightCap(step))) * 1000) / 1000;
 }
 
 /**
@@ -228,7 +255,7 @@ export function normalizeGalleryUrls(urls, max = 8) {
   // Heavy32 C: a string iterated into single-char "URLs".
   for (const raw of Array.isArray(urls) ? urls : []) {
     const url = String(raw || "").trim();
-    if (!url || /[\s"'<>\\]/.test(url)) continue;
+    if (!url || /[\s"'<>\\]/.test(url) || hasControlChar(url)) continue;
     if (/^(javascript|data|vbscript):/i.test(url)) continue;
     if (!out.includes(url)) out.push(url);
   }
@@ -264,37 +291,49 @@ export function isPriceOnRequest(dish) {
  * options add their delta (mirrors backend price_line_options).
  */
 export function variantUnitPrice(basePrice, options) {
-  const opts = options || [];
+  const opts = Array.isArray(options) ? options : [];
+  // Heavy33 C: a garbage absolute ("abc") priced the line at 0 (free)
+  // and a negative total displayed as-is; only a finite absolute
+  // replaces the base, and the unit price never goes below zero.
   const absolute = opts.find(
-    (o) => o?.price_absolute != null && o.price_absolute !== "");
-  let unit = absolute ? Number(absolute.price_absolute) || 0
+    (o) => o?.price_absolute != null && o.price_absolute !== ""
+      && Number.isFinite(Number(o.price_absolute)));
+  let unit = absolute ? Number(absolute.price_absolute)
     : Number(basePrice) || 0;
   for (const opt of opts) {
-    if (opt?.price_absolute == null || opt.price_absolute === "") {
+    if (opt !== absolute) {
       unit += Number(opt?.price_delta) || 0;
     }
   }
-  return Math.round(unit * 100) / 100;
+  return Math.max(0, Math.round(unit * 100) / 100);
 }
 
 /** Display price of one variant: absolute (full) or delta (extra). */
 export function optionDisplayPrice(option) {
-  if (option?.price_absolute != null && option.price_absolute !== "") {
-    return { amount: Number(option.price_absolute) || 0, absolute: true };
+  if (option?.price_absolute != null && option.price_absolute !== ""
+      && Number.isFinite(Number(option.price_absolute))) {
+    return { amount: Math.max(0, Number(option.price_absolute)), absolute: true };
   }
   return { amount: Number(option?.price_delta) || 0, absolute: false };
 }
 
+// Heavy33 C: fractional legacy pack knobs (2.5) snapped to a
+// fractional piece qty checkout refuses; packs are whole numbers.
+const wholePackKnob = (raw) => {
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : null;
+};
+
 export function packStepOf(dish) {
-  return Number(dish?.pack_step_qty) > 0 ? Number(dish.pack_step_qty) : 1;
+  return wholePackKnob(dish?.pack_step_qty) || 1;
 }
 
 export function packMinOf(dish) {
-  return Number(dish?.pack_min_qty) > 0 ? Number(dish.pack_min_qty) : packStepOf(dish);
+  return wholePackKnob(dish?.pack_min_qty) || packStepOf(dish);
 }
 
 export function hasPackRules(dish) {
-  return Number(dish?.pack_step_qty) > 1 || Number(dish?.pack_min_qty) > 1;
+  return packStepOf(dish) > 1 || packMinOf(dish) > 1;
 }
 
 /** Snap a piece qty to pack min/step (backend refuses off-step). */

@@ -28,7 +28,7 @@ from rest_framework.views import APIView
 from .throttles import PublicLeadThrottle, UserLeadsThrottle
 
 from menu.commission import COMMISSIONABLE_STATUSES
-from menu.models import AnalyticsEvent, Category, ComboComponent, Dish, DishOption, Order, OrderItem, SuperCategory, TableLink
+from menu.models import AnalyticsEvent, Category, ComboComponent, Dish, DishOption, OptionGroup, Order, OrderItem, SuperCategory, TableLink
 from tenancy.models import Domain, FeatureFlag, Plan, Profile, Tenant
 from tenancy.serializers import ProfileSerializer
 from tenancy.tiering import (
@@ -113,7 +113,7 @@ DEFAULT_ADMIN_TENANT_PAGE_SIZE = 25
 MAX_ADMIN_TENANT_PAGE_SIZE = 200
 DEFAULT_ADMIN_TENANT_TIMELINE_PAGE_SIZE = 10
 MAX_ADMIN_TENANT_TIMELINE_PAGE_SIZE = 50
-TENANT_SETTINGS_EXPORT_VERSION = 2
+TENANT_SETTINGS_EXPORT_VERSION = 3
 logger = logging.getLogger(__name__)
 
 
@@ -280,12 +280,24 @@ def _build_tenant_settings_export_payload(tenant):
             Category.objects.select_related("super_category")
             .order_by("position", "name")
             .prefetch_related(
-                Prefetch("dishes__options", queryset=DishOption.objects.order_by("id"))
+                Prefetch("dishes__options", queryset=DishOption.objects.order_by("id")),
+                Prefetch("dishes__option_groups",
+                         queryset=OptionGroup.objects.order_by("position", "name", "id")),
             )
         )
         for category in categories:
             dishes_payload = []
             for dish in category.dishes.all():
+                # Heavy33 C: shop fields + option-group structure ride
+                # the export; dropping them round-tripped a quote /
+                # on-request / weight / pack product back as a plain
+                # priced piece dish (stored price public again).
+                groups = list(dish.option_groups.all())
+                group_index = {group.id: i for i, group in enumerate(groups)}
+
+                def _dec(value):
+                    return None if value is None else str(value)
+
                 options_payload = [
                     {
                         "name": option.name,
@@ -293,6 +305,16 @@ def _build_tenant_settings_export_payload(tenant):
                         "price_delta": str(option.price_delta),
                         "is_required": bool(option.is_required),
                         "max_select": int(option.max_select),
+                        "position": int(getattr(option, "position", 0) or 0),
+                        "group": group_index.get(getattr(option, "group_id", None)),
+                        "sku": getattr(option, "sku", "") or "",
+                        "barcode": getattr(option, "barcode", "") or "",
+                        "stock_qty": getattr(option, "stock_qty", None),
+                        "image_url": getattr(option, "image_url", "") or "",
+                        "is_available": bool(getattr(option, "is_available", True)),
+                        "price_absolute": _dec(getattr(option, "price_absolute", None)),
+                        "brand": getattr(option, "brand", "") or "",
+                        "unit_label": getattr(option, "unit_label", "") or "",
                     }
                     for option in dish.options.all()
                 ]
@@ -308,6 +330,41 @@ def _build_tenant_settings_export_payload(tenant):
                         "image_url": dish.image_url,
                         "position": int(dish.position),
                         "is_published": bool(dish.is_published),
+                        "tags": list(getattr(dish, "tags", None) or []),
+                        "allergens": list(getattr(dish, "allergens", None) or []),
+                        "is_available": bool(getattr(dish, "is_available", True)),
+                        "stock_qty": getattr(dish, "stock_qty", None),
+                        "low_stock_threshold": int(
+                            getattr(dish, "low_stock_threshold", 3) or 0),
+                        "cost_price": _dec(getattr(dish, "cost_price", None)),
+                        "availability_schedule": getattr(
+                            dish, "availability_schedule", None),
+                        "attributes": dict(getattr(dish, "attributes", None) or {}),
+                        "gallery_urls": list(getattr(dish, "gallery_urls", None) or []),
+                        "selling_mode": getattr(dish, "selling_mode", "piece") or "piece",
+                        "unit_step": _dec(getattr(dish, "unit_step", None)),
+                        "min_qty": _dec(getattr(dish, "min_qty", None)),
+                        "weight_tolerance_pct": _dec(
+                            getattr(dish, "weight_tolerance_pct", None)),
+                        "price_visibility": getattr(
+                            dish, "price_visibility", "public") or "public",
+                        "pack_min_qty": getattr(dish, "pack_min_qty", None),
+                        "pack_step_qty": getattr(dish, "pack_step_qty", None),
+                        "stock_on_confirmation": bool(
+                            getattr(dish, "stock_on_confirmation", False)),
+                        "is_demo": bool(getattr(dish, "is_demo", False)),
+                        "stock_auto_zeroed": bool(
+                            getattr(dish, "stock_auto_zeroed", False)),
+                        "option_groups": [
+                            {
+                                "name": group.name,
+                                "name_i18n": group.name_i18n or {},
+                                "min_select": int(group.min_select),
+                                "max_select": int(group.max_select),
+                                "position": int(group.position),
+                            }
+                            for group in groups
+                        ],
                         "options": options_payload,
                     }
                 )
@@ -393,6 +450,263 @@ def _coerce_i18n_dict(value, *, field_name: str, max_length: int):
             continue
         cleaned[locale] = text[:max_length]
     return cleaned
+
+
+def _settings_shop_dish_values(raw_dish, where):
+    """Heavy33 C: strict shop-field values for one imported dish.
+
+    Missing fields keep legacy defaults (pre-v3 exports import as
+    plain piece dishes, as before); present-but-garbage values refuse
+    BEFORE the menu wipe instead of silently downgrading a quote /
+    weight / pack product to a priced piece dish. Gallery /
+    attributes / tags / allergens / schedule reuse the DishSerializer
+    validators so import truth == API truth.
+    """
+    from decimal import Decimal, InvalidOperation
+
+    def _enum(field, allowed, default):
+        value = raw_dish.get(field)
+        if value is None:
+            return default
+        if not isinstance(value, str) or value.strip().lower() not in allowed:
+            raise ValueError(f"{where}.{field} is not a known value.")
+        return value.strip().lower()
+
+    def _bool(field, default):
+        if field not in raw_dish or raw_dish[field] is None:
+            return default
+        if not isinstance(raw_dish[field], bool):
+            raise ValueError(f"{where}.{field} must be a boolean.")
+        return raw_dish[field]
+
+    def _opt_int(field, *, lo, hi):
+        value = raw_dish.get(field)
+        if value is None:
+            return None
+        if isinstance(value, bool) or not (
+                isinstance(value, int)
+                or (isinstance(value, str)
+                    and value.strip().isascii()
+                    and value.strip().isdigit())):
+            raise ValueError(f"{where}.{field} must be an integer.")
+        value = int(value)
+        if not lo <= value <= hi:
+            raise ValueError(f"{where}.{field} is out of range.")
+        return value
+
+    def _opt_decimal(field, *, lo, hi, places, lo_exclusive=False):
+        value = raw_dish.get(field)
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise ValueError(f"{where}.{field} must be a number.")
+        try:
+            amount = Decimal(str(value).strip())
+        except (InvalidOperation, ValueError):
+            raise ValueError(f"{where}.{field} must be a number.") from None
+        quantum = Decimal(1).scaleb(-places)
+        if (not amount.is_finite()
+                or amount > Decimal(hi)
+                or (amount <= Decimal(lo) if lo_exclusive
+                    else amount < Decimal(lo))
+                or amount != amount.quantize(quantum)):
+            raise ValueError(f"{where}.{field} is out of range.")
+        return amount
+
+    from menu.serializers import DishSerializer
+    from rest_framework import serializers as _drf_serializers
+    _dish_ser = DishSerializer()
+
+    def _via_serializer(field, validator, default):
+        if field not in raw_dish or raw_dish[field] is None:
+            return default
+        try:
+            return validator(raw_dish[field])
+        except _drf_serializers.ValidationError as exc:
+            raise ValueError(f"{where}.{field}: {exc.detail}") from None
+
+    for _list_field in ("tags", "allergens"):
+        _raw_list = raw_dish.get(_list_field)
+        if _raw_list is not None and (
+                not isinstance(_raw_list, list)
+                or any(not isinstance(item, str) for item in _raw_list)):
+            raise ValueError(f"{where}.{_list_field} must be a list of text.")
+
+    selling_mode = _enum(
+        "selling_mode", ("piece", "weight", "quote", "service"), "piece")
+    unit_step = _opt_decimal(
+        "unit_step", lo="0", hi="100", places=3, lo_exclusive=True)
+    min_qty = _opt_decimal(
+        "min_qty", lo="0", hi="999", places=3, lo_exclusive=True)
+    tolerance = _opt_decimal(
+        "weight_tolerance_pct", lo="0", hi="50", places=2)
+    if selling_mode == "weight":
+        # Mirror DishSerializer.validate defaults + reachable minimum.
+        if unit_step is None:
+            unit_step = Decimal("0.250")
+        if min_qty is None:
+            min_qty = unit_step
+        if tolerance is None:
+            tolerance = Decimal("10.00")
+        if min_qty < unit_step or (min_qty % unit_step) != 0:
+            raise ValueError(
+                f"{where}.min_qty must be a multiple of the weight step.")
+    else:
+        # Stale weight knobs never leak into a piece/quote product.
+        unit_step = min_qty = tolerance = None
+
+    pack_min = _opt_int("pack_min_qty", lo=1, hi=9999)
+    pack_step = _opt_int("pack_step_qty", lo=1, hi=9999)
+    if pack_min is not None and pack_min % (pack_step or 1) != 0:
+        raise ValueError(
+            f"{where}.pack_min_qty must be a multiple of the pack step.")
+
+    low_stock = _opt_int("low_stock_threshold", lo=0, hi=32767)
+    return {
+        "tags": _via_serializer("tags", _dish_ser.validate_tags, []),
+        "allergens": _via_serializer(
+            "allergens", _dish_ser.validate_allergens, []),
+        "is_available": _bool("is_available", True),
+        "stock_qty": _opt_int("stock_qty", lo=0, hi=2147483647),
+        "low_stock_threshold": 3 if low_stock is None else low_stock,
+        "cost_price": _opt_decimal(
+            "cost_price", lo="0", hi="999999.99", places=2),
+        "availability_schedule": _via_serializer(
+            "availability_schedule",
+            _dish_ser.validate_availability_schedule, None),
+        "attributes": _via_serializer(
+            "attributes", _dish_ser.validate_attributes, {}),
+        "gallery_urls": _via_serializer(
+            "gallery_urls", _dish_ser.validate_gallery_urls, []),
+        "selling_mode": selling_mode,
+        "unit_step": unit_step,
+        "min_qty": min_qty,
+        "weight_tolerance_pct": tolerance,
+        "price_visibility": _enum(
+            "price_visibility", ("public", "on_request"), "public"),
+        "pack_min_qty": pack_min,
+        "pack_step_qty": pack_step,
+        "stock_on_confirmation": _bool("stock_on_confirmation", False),
+        "is_demo": _bool("is_demo", False),
+        "stock_auto_zeroed": _bool("stock_auto_zeroed", False),
+    }
+
+
+def _settings_shop_groups(raw_dish, where):
+    """Heavy33 C: option-group rows for one imported dish (strict)."""
+    groups = raw_dish.get("option_groups")
+    if groups is None:
+        return []
+    if not isinstance(groups, list):
+        raise ValueError(f"{where}.option_groups must be a list.")
+    cleaned = []
+    for index, raw_group in enumerate(groups):
+        gwhere = f"{where}.option_groups[{index}]"
+        if not isinstance(raw_group, dict):
+            raise ValueError(f"{gwhere} must be an object.")
+        name = raw_group.get("name")
+        if name is not None and not isinstance(name, str):
+            raise ValueError(f"{gwhere}.name must be text.")
+        values = {"name": (name or "").strip()[:150] or f"Group {index + 1}",
+                  "name_i18n": _coerce_i18n_dict(
+                      raw_group.get("name_i18n"),
+                      field_name=f"{gwhere}.name_i18n", max_length=150)}
+        for field in ("min_select", "max_select", "position"):
+            value = raw_group.get(field)
+            if value is None:
+                values[field] = 0 if field == "position" else 1
+                continue
+            if isinstance(value, bool) or not (
+                    isinstance(value, int)
+                    or (isinstance(value, str) and value.strip().isascii()
+                        and value.strip().isdigit())):
+                raise ValueError(f"{gwhere}.{field} must be an integer.")
+            if not 0 <= int(value) <= 2147483647:
+                raise ValueError(f"{gwhere}.{field} is out of range.")
+            values[field] = int(value)
+        cleaned.append(values)
+    return cleaned
+
+
+def _settings_shop_option_values(raw_option, where, group_count):
+    """Heavy33 C: variant values for one imported option (strict).
+
+    Returns (create_kwargs, group_index_or_None). Codes/brand/unit
+    mirror the serializer caps + control-char refusal (they ride the
+    WhatsApp quote line); a group index outside the dish's groups
+    refuses instead of silently ungrouping the variant.
+    """
+    from decimal import Decimal, InvalidOperation
+
+    def _code(field, max_len):
+        value = raw_option.get(field)
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError(f"{where}.{field} must be text.")
+        text = value.strip()
+        if len(text) > max_len:
+            raise ValueError(f"{where}.{field} is too long.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            raise ValueError(f"{where}.{field} must not contain control characters.")
+        return text
+
+    stock = raw_option.get("stock_qty")
+    if stock is not None:
+        if isinstance(stock, bool) or not (
+                isinstance(stock, int)
+                or (isinstance(stock, str) and stock.strip().isascii()
+                    and stock.strip().isdigit())):
+            raise ValueError(f"{where}.stock_qty must be an integer.")
+        stock = int(stock)
+        if not 0 <= stock <= 2147483647:
+            raise ValueError(f"{where}.stock_qty is out of range.")
+
+    absolute = raw_option.get("price_absolute")
+    if absolute is not None:
+        if isinstance(absolute, bool) or not isinstance(
+                absolute, (int, float, str)):
+            raise ValueError(f"{where}.price_absolute must be a number.")
+        try:
+            absolute = Decimal(str(absolute).strip())
+        except (InvalidOperation, ValueError):
+            raise ValueError(
+                f"{where}.price_absolute must be a number.") from None
+        if (not absolute.is_finite() or absolute < 0
+                or absolute > Decimal("999999.99")
+                or absolute != absolute.quantize(Decimal("0.01"))):
+            raise ValueError(f"{where}.price_absolute is out of range.")
+
+    is_available = raw_option.get("is_available", True)
+    if not isinstance(is_available, bool):
+        raise ValueError(f"{where}.is_available must be a boolean.")
+    position = raw_option.get("position")
+    if position is not None and (
+            isinstance(position, bool) or not isinstance(position, int)
+            or not 0 <= position <= 2147483647):
+        raise ValueError(f"{where}.position must be an integer.")
+    image_url = raw_option.get("image_url")
+    if image_url is not None and (
+            not isinstance(image_url, str) or len(image_url.strip()) > 200):
+        raise ValueError(f"{where}.image_url must be text.")
+
+    group = raw_option.get("group")
+    if group is not None:
+        if isinstance(group, bool) or not isinstance(group, int) \
+                or not 0 <= group < group_count:
+            raise ValueError(f"{where}.group is out of range.")
+
+    return {
+        "position": position or 0,
+        "sku": _code("sku", 64),
+        "barcode": _code("barcode", 64),
+        "stock_qty": stock,
+        "image_url": (image_url or "").strip(),
+        "is_available": is_available,
+        "price_absolute": absolute,
+        "brand": _code("brand", 80),
+        "unit_label": _code("unit_label", 40),
+    }, group
 
 
 def _validate_settings_import_payload(categories_payload, table_links_payload):
@@ -501,6 +815,9 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
             _coerce_i18n_dict(raw_dish.get("description_i18n"),
                               field_name=f"{dwhere}.description_i18n",
                               max_length=1500)
+            # Heavy33 C: shop fields/groups/variants strict pre-wipe.
+            _settings_shop_dish_values(raw_dish, dwhere)
+            _shop_groups = _settings_shop_groups(raw_dish, dwhere)
             options = raw_dish.get("options")
             if options is None:
                 options = []
@@ -518,6 +835,8 @@ def _validate_settings_import_payload(categories_payload, table_links_payload):
                 _coerce_i18n_dict(raw_option.get("name_i18n"),
                                   field_name=f"{owhere}.name_i18n",
                                   max_length=150)
+                _settings_shop_option_values(
+                    raw_option, owhere, len(_shop_groups))
     for index, raw_table in enumerate(table_links_payload or []):
         where = f"table_links[{index}]"
         if not isinstance(raw_table, dict):
@@ -547,6 +866,7 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
         "categories": 0,
         "dishes": 0,
         "options": 0,
+        "option_groups": 0,
         "table_links": 0,
     }
     with schema_context(getattr(tenant, "schema_name", get_public_schema_name())):
@@ -630,6 +950,9 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                             used=dish_slugs,
                         )
                         dish = Dish.objects.create(
+                            **_settings_shop_dish_values(
+                                raw_dish,
+                                f"categories[{index - 1}].dishes[{dish_index - 1}]"),
                             category=category,
                             name=dish_name[:200],
                             name_i18n=_coerce_i18n_dict(
@@ -652,6 +975,16 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                         )
                         summary["dishes"] += 1
 
+                        # Heavy33 C: recreate option groups so variants
+                        # keep their size/colour structure (was flattened).
+                        created_groups = [
+                            OptionGroup.objects.create(dish=dish, **group_values)
+                            for group_values in _settings_shop_groups(
+                                raw_dish,
+                                f"categories[{index - 1}].dishes[{dish_index - 1}]")
+                        ]
+                        summary["option_groups"] += len(created_groups)
+
                         options_payload = raw_dish.get("options") or []
                         if not isinstance(options_payload, list):
                             raise ValueError(
@@ -667,7 +1000,17 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                                     )
                                 )
                             option_name = str(raw_option.get("name", "")).strip() or f"Option {option_index}"
+                            _opt_values, _group_index = \
+                                _settings_shop_option_values(
+                                    raw_option,
+                                    "categories[{0}].dishes[{1}].options[{2}]".format(
+                                        index - 1, dish_index - 1,
+                                        option_index - 1),
+                                    len(created_groups))
                             DishOption.objects.create(
+                                **_opt_values,
+                                group=(created_groups[_group_index]
+                                       if _group_index is not None else None),
                                 dish=dish,
                                 name=option_name[:150],
                                 name_i18n=_coerce_i18n_dict(
