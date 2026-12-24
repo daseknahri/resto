@@ -130,10 +130,8 @@ class Command(BaseCommand):
             notification_q_parts.append(original_email)
 
         if notification_q_parts:
-            from django.db.models import Q
-            notif_q = Q()
-            for val in notification_q_parts:
-                notif_q |= Q(recipient=val)
+            from accounts.notifications import notification_recipient_q
+            notif_q = notification_recipient_q(original_phone, original_email)
             export["notification_logs"] = _rows(NotificationLog.objects.filter(notif_q))
         else:
             export["notification_logs"] = []
@@ -189,7 +187,12 @@ class Command(BaseCommand):
 
         output_path = options.get("output")
         if output_path:
-            with open(output_path, "w", encoding="utf-8") as f:
+            # Heavy29-D: the export is a full PII dump -- owner-only
+            # file perms (POSIX), never the process default umask.
+            import os
+
+            fd = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(payload)
             self.stdout.write(
                 self.style.SUCCESS(f"\n[DONE] Export for customer {customer_id} written to {output_path}")
@@ -205,10 +208,37 @@ class Command(BaseCommand):
 # Helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Heavy29-D: never export credential material, even to the data
+# subject -- push endpoint/auth are live capabilities, hashes and
+# idempotency keys are replay material. The subject's own PII
+# (phone/email/address) is the point of the export and stays.
+_REDACTED_EXPORT_FIELDS = frozenset({
+    "auth", "auth_encrypted", "endpoint", "p256dh",
+    "password", "staff_pin_hash", "idempotency_key",
+    "recipient_hash", "secret_encrypted", "backup_codes",
+})
+
+
+def _is_redacted_export_field(name: str) -> bool:
+    return (
+        name in _REDACTED_EXPORT_FIELDS
+        or name.endswith("_hash")
+        or "token" in name
+        or "secret" in name
+        or "password" in name
+    )
+
+
 def _model_to_dict(instance) -> dict:
-    """Serialize a single model instance's concrete fields to a plain dict."""
+    """Serialize a single model instance's concrete fields to a plain dict.
+
+    Credential fields are redacted (heavy29-D, see above).
+    """
     return {
-        field.name: getattr(instance, field.attname)
+        field.name: (
+            "***" if _is_redacted_export_field(field.name)
+            else getattr(instance, field.attname)
+        )
         for field in instance._meta.concrete_fields
     }
 

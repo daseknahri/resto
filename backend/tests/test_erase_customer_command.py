@@ -407,12 +407,13 @@ class TestEraseCustomerIntegration:
     def test_customer_push_subscription_deleted(self):
         from accounts.models import CustomerPushSubscription
         customer = self._make_customer(phone="+212600100005", email="push@example.com")
-        CustomerPushSubscription.objects.create(
+        _sub = CustomerPushSubscription(
             customer=customer,
             endpoint="https://push.example.com/sub/1",
             p256dh="dGVzdA==",
-            auth="YXV0aA==",
         )
+        _sub.auth = "YXV0aA=="
+        _sub.save()
         cid = customer.pk
         call_command("erase_customer", cid, "--force-erase", "--force")
         assert not CustomerPushSubscription.objects.filter(customer_id=cid).exists()

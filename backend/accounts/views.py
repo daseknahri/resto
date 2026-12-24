@@ -3429,11 +3429,15 @@ class CustomerPushSubscribeView(APIView):
         # constraint then rejects the insert for a foreign-owned endpoint —
         # surface that as a 409 (parity with the owner side), not a 500.
         from django.db import IntegrityError as _IntegrityError
+        from config.secret_crypto import encrypt_push_auth
         try:
             CustomerPushSubscription.objects.update_or_create(
                 customer_id=customer_id,
                 endpoint=endpoint,
-                defaults={"customer_id": customer_id, "p256dh": p256dh, "auth": auth},
+                defaults={
+                    "customer_id": customer_id, "p256dh": p256dh,
+                    "auth_encrypted": encrypt_push_auth(auth),
+                },
             )
         except _IntegrityError:
             return Response(

@@ -382,7 +382,12 @@ class OwnerPushSubscribeViewTests(SimpleTestCase):
         _, kwargs = mock_ps.objects.update_or_create.call_args
         self.assertEqual(kwargs["endpoint"], "https://fcm.googleapis.com/push/abc")
         self.assertEqual(kwargs["defaults"]["p256dh"], "BNtest_key_here")
-        self.assertEqual(kwargs["defaults"]["auth"], "auth_secret")
+        # Heavy29-D: auth secret stored Fernet-encrypted, not raw.
+        stored_auth = kwargs["defaults"]["auth_encrypted"]
+        self.assertTrue(stored_auth.startswith("enc:v1:"))
+        self.assertNotIn("auth_secret", stored_auth)
+        from config.secret_crypto import decrypt_push_auth
+        self.assertEqual(decrypt_push_auth(stored_auth), "auth_secret")
 
     # ── DELETE ────────────────────────────────────────────────────────────────
 

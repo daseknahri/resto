@@ -1497,10 +1497,27 @@ class PushSubscription(models.Model):
 
     # Loose integer reference to accounts.User — avoids cross-app FK at model level.
     user_id = models.IntegerField(db_index=True, help_text="accounts.User pk")
-    # W3C Push API subscription fields
+    # W3C Push API subscription fields. Heavy29-D: auth secret is
+    # Fernet-encrypted at rest (auth_encrypted; auth property keeps
+    # the API, legacy plaintext rows still read).
     endpoint = models.TextField(unique=True)
     p256dh = models.TextField(help_text="Client public key (URL-safe base64)")
-    auth = models.CharField(max_length=200, help_text="Auth secret (URL-safe base64)")
+    auth_encrypted = models.CharField(
+        max_length=512, blank=True, default="",
+        help_text="Auth secret, Fernet-encrypted (heavy29-D)",
+    )
+
+    @property
+    def auth(self) -> str:
+        from config.secret_crypto import decrypt_push_auth
+
+        return decrypt_push_auth(self.auth_encrypted)
+
+    @auth.setter
+    def auth(self, raw) -> None:
+        from config.secret_crypto import encrypt_push_auth
+
+        self.auth_encrypted = encrypt_push_auth(raw)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

@@ -153,10 +153,8 @@ class Command(BaseCommand):
             notification_q_parts.append(original_email)
 
         if notification_q_parts:
-            from django.db.models import Q
-            notif_q = Q()
-            for val in notification_q_parts:
-                notif_q |= Q(recipient=val)
+            from accounts.notifications import notification_recipient_q
+            notif_q = notification_recipient_q(original_phone, original_email)
             counts["notification_logs"] = NotificationLog.objects.filter(notif_q).count()
         else:
             counts["notification_logs"] = 0
@@ -293,13 +291,14 @@ class Command(BaseCommand):
             # Scrub WalletChargeRequest.note (RETAIN rows — financial).
             WalletChargeRequest.objects.filter(customer_id=customer_id).update(note="")
 
-            # 1g. Blank NotificationLog.recipient where it matches original phone/email.
+            # 1g. Blank NotificationLog recipient + hash where it matches
+            # original phone/email (heavy29-D: hash match, legacy raw too).
             if notification_q_parts:
-                from django.db.models import Q as _Q
-                notif_q2 = _Q()
-                for val in notification_q_parts:
-                    notif_q2 |= _Q(recipient=val)
-                NotificationLog.objects.filter(notif_q2).update(recipient="")
+                from accounts.notifications import notification_recipient_q
+                notif_q2 = notification_recipient_q(original_phone, original_email)
+                NotificationLog.objects.filter(notif_q2).update(
+                    recipient="", recipient_hash="",
+                )
 
             # 1h. DELETE: CustomerPushSubscription, SavedAddress, WinbackNudge,
             # CustomerRating, CustomerServiceProfile (per-service prefs).

@@ -820,12 +820,32 @@ class CustomerPushSubscription(models.Model):
 
     Parallels menu.PushSubscription (owner/staff, tenant schema). Used to nudge a customer
     to approve a pending wallet charge even when the app is backgrounded or closed.
+
+    Heavy29-D: the auth secret is Fernet-encrypted at rest
+    (``auth_encrypted``; ``auth`` property keeps the API, legacy
+    plaintext rows still read). Endpoint stays plaintext -- it is the
+    unique upsert key; it is redacted from customer exports.
     """
 
     customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name="push_subscriptions")
     endpoint = models.TextField(unique=True)
     p256dh = models.TextField(help_text="Client public key (URL-safe base64)")
-    auth = models.CharField(max_length=200, help_text="Auth secret (URL-safe base64)")
+    auth_encrypted = models.CharField(
+        max_length=512, blank=True, default="",
+        help_text="Auth secret, Fernet-encrypted (heavy29-D)",
+    )
+
+    @property
+    def auth(self) -> str:
+        from config.secret_crypto import decrypt_push_auth
+
+        return decrypt_push_auth(self.auth_encrypted)
+
+    @auth.setter
+    def auth(self, raw) -> None:
+        from config.secret_crypto import encrypt_push_auth
+
+        self.auth_encrypted = encrypt_push_auth(raw)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -2374,7 +2394,12 @@ class NotificationLog(models.Model):
     channel = models.CharField(max_length=12, choices=Channel.choices, db_index=True)
     event = models.CharField(max_length=40, blank=True, help_text="e.g. order.new, order.ready, review_prompt, driver.dispatch")
     status = models.CharField(max_length=10, choices=Status.choices, db_index=True)
-    recipient = models.CharField(max_length=120, blank=True, help_text="Phone / email / subscriber count — never sensitive payload.")
+    # Heavy29-D: recipient is stored MASKED (***@domain / ***last2);
+    # recipient_hash is the HMAC of the normalized phone/email so
+    # erase/export can match without raw PII at rest. Operational
+    # labels ("3/5 subs", "driver:12") are kept verbatim, hash blank.
+    recipient = models.CharField(max_length=120, blank=True, help_text="Masked phone/email or subscriber count — never raw PII.")
+    recipient_hash = models.CharField(max_length=64, blank=True, default="", db_index=True)
     detail = models.CharField(max_length=200, blank=True)
     reference = models.CharField(max_length=40, blank=True, db_index=True, help_text="Related order number, if any.")
     error = models.CharField(max_length=300, blank=True)
