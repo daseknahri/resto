@@ -553,6 +553,7 @@ import { useConfirmModal } from "../composables/useConfirmModal";
 import { useToastStore } from "../stores/toast";
 import { useTenantStore } from "../stores/tenant";
 import api from "../lib/api";
+import { boundIdempotencyKey } from "../lib/idempotency";
 import { formatCurrencyString } from "../lib/intlFormatters";
 import { zReportExtras } from "../lib/dailyReadiness";
 
@@ -580,6 +581,10 @@ const drawerError = ref(false);
 
 // Close-shift inline state
 const closingDrawer = ref(false);
+// Heavy31 B: close key bound to session + counted total, retained
+// across a failed attempt so a lost-response retry replays the
+// closed session instead of closing a newer one; cleared on success.
+let drawerCloseKey = null;
 const closeDrawerCounted = ref("");
 // B-44: inline validation error for the counted total — a typed negative enables
 // the close button (it is only disabled while the field is empty), so an invalid
@@ -606,9 +611,16 @@ const closeShiftAndPrint = async () => {
     danger: true,
   });
   if (!ok) return;
+  drawerCloseKey = boundIdempotencyKey(drawerCloseKey, [
+    openDrawerSession.value?.id ?? null, counted.toFixed(2),
+  ]);
   closingDrawer.value = true;
   try {
-    await api.post("/owner/drawer/close/", { counted_total: counted.toFixed(2) });
+    await api.post("/owner/drawer/close/", {
+      counted_total: counted.toFixed(2),
+      idempotency_key: drawerCloseKey.key,
+    });
+    drawerCloseKey = null;
     toast.show(t("zReport.closeDrawerSuccess"), "success");
     closeDrawerCounted.value = "";
     // Refresh the full report + drawer state after close

@@ -23892,7 +23892,10 @@ class DrawerOpenView(APIView):
                 {"detail": "note must be text."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        note = str(_note_raw or "").strip()[:300]
+        # Heavy31 B: fingerprint binds the FULL note; truncating
+        # before hashing aliased notes differing only past 300.
+        _note_full = str(_note_raw or "").strip()
+        note = _note_full[:300]
         _key_raw = request.data.get("idempotency_key")
         if _key_raw is not None and not isinstance(_key_raw, str):
             return Response(
@@ -23903,7 +23906,7 @@ class DrawerOpenView(APIView):
         _open_key = _bik_open(str(_key_raw or "").strip(), 128) or None
         # Fingerprint, not the note column: close overwrites note.
         _open_fp = hashlib.sha256(
-            f"{opening_float}|{note}".encode()).hexdigest() if _open_key else ""
+            f"{opening_float}|{_note_full}".encode()).hexdigest() if _open_key else ""
         user = request.user
         user_name = getattr(user, "get_full_name", lambda: "")() or getattr(user, "username", "") or ""
 
@@ -23981,8 +23984,16 @@ class DrawerTransactionView(APIView):
     permission_classes = [IsTenantOwner]
 
     def post(self, request, *args, **kwargs):
+        # Heavy31 B: strict text lanes -- str() coercion stored a
+        # list/int key or reason as its repr (key 123 aliased "123").
+        _key_raw = request.data.get("idempotency_key")
+        if _key_raw is not None and not isinstance(_key_raw, str):
+            return Response(
+                {"detail": "idempotency_key must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         # Next29 B carried: reserved-prefix block (see append lane).
-        _raw_idem = str(request.data.get("idempotency_key") or "")
+        _raw_idem = str(_key_raw or "")
         if _raw_idem and _raw_idem.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
                 "refundhandedback:", "voiditem:", "compitem:", "sesspay:", "markpaid:", "staffpay:")):
@@ -23991,7 +24002,7 @@ class DrawerTransactionView(APIView):
                  "code": "reserved_idempotency_key"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if not str(request.data.get("idempotency_key") or "").strip():
+        if not _raw_idem.strip():
             _any_session = DrawerSession.objects.filter(
                 status=DrawerSession.Status.OPEN).order_by(
                     "-opened_at").first()
@@ -24000,7 +24011,13 @@ class DrawerTransactionView(APIView):
                     {"detail": "No drawer session is currently open.", "code": "no_open_session"},
                     status=status.HTTP_404_NOT_FOUND,
                 )
-        kind = str(request.data.get("kind") or "").strip()
+        _kind_raw = request.data.get("kind")
+        if _kind_raw is not None and not isinstance(_kind_raw, str):
+            return Response(
+                {"detail": "kind must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        kind = str(_kind_raw or "").strip()
         if kind not in (DrawerTransaction.Kind.PAY_IN, DrawerTransaction.Kind.PAY_OUT):
             return Response(
                 {"detail": "kind must be 'pay_in' or 'pay_out'."},
@@ -24040,7 +24057,20 @@ class DrawerTransactionView(APIView):
             )
         amount = _amt.validated_data["amount"]
 
-        reason = str(request.data.get("reason") or "").strip()[:200]
+        _reason_raw = request.data.get("reason")
+        if _reason_raw is not None and not isinstance(_reason_raw, str):
+            return Response(
+                {"detail": "reason must be text."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        reason = str(_reason_raw or "").strip()
+        if len(reason) > 200:
+            # Refuse, never truncate: truncation aliased reasons
+            # differing only past the cut in the replay comparison.
+            return Response(
+                {"detail": "reason must be at most 200 characters."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         user = request.user
         user_name = getattr(user, "get_full_name", lambda: "")() or getattr(user, "username", "") or ""
 
@@ -24052,8 +24082,7 @@ class DrawerTransactionView(APIView):
         # (unique per tenant schema); replay is checked pre-lock and
         # again under the session lock, and a changed
         # session/kind/amount/reason refuses idempotency_mismatch.
-        _drawer_raw_key = str(
-            request.data.get("idempotency_key") or "").strip() or None
+        _drawer_raw_key = _raw_idem.strip() or None
         # Heavy27 B: no server fingerprint fallback exists for drawer
         # movements, so a keyless exact retry double-recorded cash.
         # The FE always sends a payload-bound key (heavy26).
@@ -24193,7 +24222,9 @@ class DrawerCloseView(APIView):
                 {"detail": "note must be text."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        note = str(_note_raw or "").strip()[:300]
+        # Heavy31 B: fingerprint binds the FULL note (see open).
+        _note_full = str(_note_raw or "").strip()
+        note = _note_full[:300]
         _key_raw = request.data.get("idempotency_key")
         if _key_raw is not None and not isinstance(_key_raw, str):
             return Response(
@@ -24203,7 +24234,7 @@ class DrawerCloseView(APIView):
         from accounts.wallet_service import bounded_idempotency_key as _bik_close
         _close_key = _bik_close(str(_key_raw or "").strip(), 128) or None
         _close_fp = hashlib.sha256(
-            f"{counted_total}|{note}".encode()).hexdigest() if _close_key else ""
+            f"{counted_total}|{_note_full}".encode()).hexdigest() if _close_key else ""
         user = request.user
         user_name = getattr(user, "get_full_name", lambda: "")() or getattr(user, "username", "") or ""
 

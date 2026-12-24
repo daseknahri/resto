@@ -1350,6 +1350,10 @@ const movementAmount = ref("");
 const movementReason = ref("");
 const recordingMovement = ref(false);
 let movementKey = null;
+// Heavy31 B: drawer open key, bound to the float. Retained across a
+// failed attempt so a lost-response retry replays the same session
+// server-side instead of 409 already_open; cleared on success.
+let drawerOpenKey = null;
 // B-02: the opening float the owner types (was hardcoded "0.00" in the POST).
 const openingFloatInput = ref("0.00");
 // Most recent session's opening float, from /owner/drawer/history/ (today's
@@ -1412,9 +1416,16 @@ const handleOpenDrawer = async () => {
     toast.show(t("cashDrawer.openFloatInvalid"), "error");
     return;
   }
+  drawerOpenKey = boundIdempotencyKey(drawerOpenKey, [
+    floatVal.toFixed(2),
+  ]);
   openingDrawer.value = true;
   try {
-    const { data } = await api.post("/owner/drawer/open/", { opening_float: floatVal.toFixed(2) });
+    const { data } = await api.post("/owner/drawer/open/", {
+      opening_float: floatVal.toFixed(2),
+      idempotency_key: drawerOpenKey.key,
+    });
+    drawerOpenKey = null;
     drawerOpen.value = true;
     drawerSession.value = data;
     drawerLoaded.value = true;
