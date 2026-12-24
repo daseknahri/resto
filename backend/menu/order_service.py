@@ -984,14 +984,21 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
             _idem_norm_int(entry.get("qty"), 1),
             option_ids,
             _idem_norm_text(entry.get("note")),
-            _idem_norm_int(entry.get("seat"), 0),
+            # Next46 B fresh: the marketplace lane never reads an
+            # item's seat / course (course is snapshotted from the
+            # category), yet both fingerprinted distinct there, so
+            # a same-key retry respelling either false-mismatched.
+            0 if source == "marketplace"
+            else _idem_norm_int(entry.get("seat"), 0),
             # Next39 B fresh: course "1"/True/1.0/list collapsed
             # onto missing (None); garbage fingerprints distinctly.
-            entry.get("course") if isinstance(entry.get("course"), int)
-            and not isinstance(entry.get("course"), bool)
-            and abs(entry.get("course")) <= 10 ** 15
-            else (None if entry.get("course") is None
-                  else f"bad:{_idem_bad_repr(entry.get('course'))}"),
+            None if source == "marketplace"
+            else (entry.get("course")
+                  if isinstance(entry.get("course"), int)
+                  and not isinstance(entry.get("course"), bool)
+                  and abs(entry.get("course")) <= 10 ** 15
+                  else (None if entry.get("course") is None
+                        else f"bad:{_idem_bad_repr(entry.get('course'))}")),
         ])
     items.sort(key=lambda row: json.dumps(row, sort_keys=True))
     # Next45 B carried+fresh: canonicalise exactly what each lane
@@ -1019,13 +1026,22 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
                 r"[-a-zA-Z0-9_]+", _table_slug_raw.strip()) and \
                 not _fulfillment.startswith("bad:"):
             _fulfillment = "table"
+    # Next46 B fresh: the marketplace lane never reads table_slug /
+    # table_label / promo_code / participant_token / fired_course /
+    # promo_opt_out (no table context, no promo-code entry, promos
+    # auto-apply), yet each fingerprinted distinct there -- a
+    # same-key retry respelling any of them false-mismatched
+    # instead of replaying, the next45 locale failure. Canonicalise
+    # exactly what the lane ignores; direct reads them all.
+    _mkt = source == "marketplace"
     canonical = {
         "source": str(source or "direct"),
         "customer_id": customer_id or None,
         "restaurant": _idem_norm_text(data.get("restaurant")),
         "items": items,
         "fulfillment_type": _fulfillment,
-        "table_slug": _idem_norm_text(data.get("table_slug")),
+        "table_slug": "" if _mkt
+        else _idem_norm_text(data.get("table_slug")),
         "branch": _idem_norm_slug(data.get("branch")),
         "customer_name": _idem_norm_text(data.get("customer_name")),
         "customer_phone": _idem_norm_phone(data.get("customer_phone")),
@@ -1038,14 +1054,16 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "use_wallet": data.get("use_wallet") is True,
         "tip_amount": _idem_norm_money(data.get("tip_amount")),
         # Next37 B carried: numeric promo fingerprinted as digit code.
-        "promo_code": _idem_norm_code(data.get("promo_code")),
+        "promo_code": "" if _mkt
+        else _idem_norm_code(data.get("promo_code")),
         "redeem_points": _idem_norm_int(data.get("redeem_points"), 0),
         # next7-B: dropoff / attribution fields the first fingerprint
         # missed -- same key with a moved pin, a different landmark or
         # another table participant replayed the first order (driver
         # sent to the old pin, round owned by the wrong phone).
         "customer_note": _idem_norm_text(data.get("customer_note")),
-        "table_label": _idem_norm_text(data.get("table_label")),
+        "table_label": "" if _mkt
+        else _idem_norm_text(data.get("table_label")),
         "delivery_quarter": _idem_norm_text(data.get("delivery_quarter")),
         "delivery_landmark": _idem_norm_text(data.get("delivery_landmark")),
         "delivery_floor": _idem_norm_text(data.get("delivery_floor")),
@@ -1056,11 +1074,13 @@ def checkout_idempotency_fingerprint(data, *, customer_id=None,
         "delivery_lat": _idem_norm_coord(data.get("delivery_lat")),
         "delivery_lng": _idem_norm_coord(data.get("delivery_lng")),
         "locale": _locale,
-        "promo_opt_out": _idem_norm_bool(data.get("promo_opt_out")),
-        "fired_course": (
+        "promo_opt_out": False if _mkt
+        else _idem_norm_bool(data.get("promo_opt_out")),
+        "fired_course": None if _mkt else (
             _idem_norm_int(data.get("fired_course"), 0)
             if data.get("fired_course") is not None else None),
-        "participant_token": _idem_norm_token(data.get("participant_token")),
+        "participant_token": "" if _mkt
+        else _idem_norm_token(data.get("participant_token")),
     }
     blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
