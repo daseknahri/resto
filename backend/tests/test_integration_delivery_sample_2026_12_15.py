@@ -32,6 +32,7 @@ def _profile(**over):
         delivery_enabled=True, delivery_fee=Decimal("0"),
         delivery_base_fee=Decimal("0"), delivery_per_km=Decimal("0"),
         delivery_free_over=Decimal("0"), delivery_minimum_order=Decimal("0"),
+        delivery_provider="", platform_delivery_enabled=False,
         menu_only_mode=False, is_menu_published=False,
         is_menu_temporarily_disabled=False, menu_disabled_note="",
         city="", lat=None, lng=None, directory_opt_in=False,
@@ -136,7 +137,11 @@ class FreshPublishDeliveryGateTests(SimpleTestCase):
 
 class OwnerDeliveryFeeWriteTests(SimpleTestCase):
     def test_full_pos_owner_fee_reverts_to_admin_value(self):
-        inst = _profile(delivery_fee=Decimal("10"), delivery_minimum_order=Decimal("30"))
+        # Heavy37 C: revert now scopes to PLATFORM-carried delivery;
+        # own-carrier owners price their own delivery (proof file).
+        inst = _profile(delivery_fee=Decimal("10"), delivery_minimum_order=Decimal("30"),
+                        delivery_provider="platform",
+                        platform_delivery_enabled=True)
         out = ProfileSerializer(instance=inst).validate(
             {"delivery_fee": Decimal("0"), "delivery_minimum_order": Decimal("0")})
         self.assertEqual(out["delivery_fee"], Decimal("10"))
