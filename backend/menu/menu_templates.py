@@ -1608,10 +1608,10 @@ TEMPLATES = {
             {
                 "name": "Vitamins & Supplements",
                 "dishes": [
-                    {"name": "Vitamin C 1000mg (30 tabs)", "price": "55", "description": "High-dose vitamin C for daily immune support."},
-                    {"name": "Vitamin D3 2000 IU (60 caps)", "price": "75", "description": "Supports bone health and immune function."},
-                    {"name": "Omega-3 Fish Oil (90 caps)", "price": "120", "description": "Purified EPA & DHA for cardiovascular wellness."},
-                    {"name": "Magnesium 300mg (60 tabs)", "price": "65", "description": "Helps reduce fatigue and muscle cramps."},
+                    {"name": "Vitamin C 1000mg (30 tabs)", "price": "55", "description": "Vitamin C food supplement, 30 tablets."},
+                    {"name": "Vitamin D3 2000 IU (60 caps)", "price": "75", "description": "Vitamin D3 food supplement, 60 capsules."},
+                    {"name": "Omega-3 Fish Oil (90 caps)", "price": "120", "description": "Omega-3 fish oil food supplement, 90 capsules."},
+                    {"name": "Magnesium 300mg (60 tabs)", "price": "65", "description": "Magnesium food supplement, 60 tablets."},
                 ],
             },
             {
@@ -1626,10 +1626,10 @@ TEMPLATES = {
             {
                 "name": "Baby & Mother",
                 "dishes": [
-                    {"name": "Baby Physiological Saline (18 units)", "price": "40", "description": "Sterile saline unidoses for nasal hygiene."},
+                    {"name": "Baby Physiological Saline (18 units)", "price": "40", "description": "Sterile saline unidoses."},
                     {"name": "Baby Moisturising Lotion 200ml", "price": "70", "description": "Dermatologically tested, hypoallergenic."},
-                    {"name": "Folic Acid 400mcg (90 tabs)", "price": "60", "description": "Essential B-vitamin for pregnancy preparation."},
-                    {"name": "Nipple Cream 30ml", "price": "80", "description": "Lanolin-based, safe for breastfeeding."},
+                    {"name": "Folic Acid 400mcg (90 tabs)", "price": "60", "description": "Folic acid food supplement, 90 tablets."},
+                    {"name": "Nipple Cream 30ml", "price": "80", "description": "Lanolin-based nipple cream."},
                 ],
             },
             {
@@ -1657,10 +1657,10 @@ TEMPLATES = {
             {
                 "name": "Face Care",
                 "dishes": [
-                    {"name": "Hyaluronic Serum 30ml", "price": "180", "description": "Deep hydration, plumps fine lines."},
+                    {"name": "Hyaluronic Serum 30ml", "price": "180", "description": "Hydrating face serum."},
                     {"name": "Vitamin C Cream 50ml", "price": "160", "description": "Brightening antioxidant day cream."},
                     {"name": "Cleansing Foam 150ml", "price": "95", "description": "Gentle daily face wash, non-drying."},
-                    {"name": "Eye Contour Gel 15ml", "price": "120", "description": "Reduces puffiness and dark circles."},
+                    {"name": "Eye Contour Gel 15ml", "price": "120", "description": "Gel for the eye contour area."},
                 ],
             },
             {
@@ -1668,15 +1668,15 @@ TEMPLATES = {
                 "dishes": [
                     {"name": "Nourishing Body Milk 400ml", "price": "90", "description": "24h hydration, fast absorbing."},
                     {"name": "SPF 50+ Face Fluid 40ml", "price": "130", "description": "Anti-ageing, non-greasy sun protection."},
-                    {"name": "Repair Cica Balm 40ml", "price": "75", "description": "Soothes and repairs irritated skin."},
+                    {"name": "Repair Cica Balm 40ml", "price": "75", "description": "Balm for dry, sensitive skin."},
                 ],
             },
             {
                 "name": "Hair Care",
                 "dishes": [
-                    {"name": "Anti-Hair-Loss Shampoo 200ml", "price": "110", "description": "Strengthens roots, stimulates growth."},
+                    {"name": "Anti-Hair-Loss Shampoo 200ml", "price": "110", "description": "Shampoo for weakened hair."},
                     {"name": "Argan Hair Oil 100ml", "price": "85", "description": "Nourishing, adds shine and softness."},
-                    {"name": "Anti-Dandruff Treatment 125ml", "price": "95", "description": "Soothes scalp, reduces flaking."},
+                    {"name": "Anti-Dandruff Treatment 125ml", "price": "95", "description": "Shampoo for flaky scalps."},
                 ],
             },
         ],
@@ -1695,18 +1695,18 @@ TEMPLATES = {
             {
                 "name": "Herbs & Teas",
                 "dishes": [
-                    {"name": "Verbena Loose Leaf 100g", "price": "35", "description": "Calming herbal infusion."},
-                    {"name": "Chamomile Flowers 100g", "price": "30", "description": "Soothing before-sleep tea."},
+                    {"name": "Verbena Loose Leaf 100g", "price": "35", "description": "Herbal infusion leaves."},
+                    {"name": "Chamomile Flowers 100g", "price": "30", "description": "Dried chamomile flowers for infusions."},
                     {"name": "Green Tea Gunpowder 200g", "price": "45", "description": "Classic Moroccan mint-tea base."},
-                    {"name": "Sage Leaves 100g", "price": "28", "description": "Digestive and warming infusion."},
+                    {"name": "Sage Leaves 100g", "price": "28", "description": "Herbal infusion leaves."},
                 ],
             },
             {
                 "name": "Natural Oils",
                 "dishes": [
                     {"name": "Pure Argan Oil 100ml", "price": "120", "description": "Cosmetic-grade, cold-pressed."},
-                    {"name": "Black Seed Oil 100ml", "price": "90", "description": "Nigella sativa, traditional tonic."},
-                    {"name": "Eucalyptus Essential Oil 30ml", "price": "60", "description": "Respiratory comfort, aromatherapy."},
+                    {"name": "Black Seed Oil 100ml", "price": "90", "description": "Cold-pressed nigella seed oil."},
+                    {"name": "Eucalyptus Essential Oil 30ml", "price": "60", "description": "Essential oil for aromatherapy."},
                     {"name": "Prickly Pear Seed Oil 30ml", "price": "220", "description": "Rich in vitamin E, anti-ageing."},
                 ],
             },
@@ -1714,9 +1714,9 @@ TEMPLATES = {
                 "name": "Spices & Remedies",
                 "dishes": [
                     {"name": "Ras el Hanout 100g", "price": "40", "description": "Blend of 20+ traditional spices."},
-                    {"name": "Ground Turmeric 100g", "price": "25", "description": "Anti-inflammatory golden spice."},
-                    {"name": "Raw Honey with Nigella 250g", "price": "95", "description": "Immune-supporting daily tonic."},
-                    {"name": "Ginger Root Powder 100g", "price": "30", "description": "Warming digestive aid."},
+                    {"name": "Ground Turmeric 100g", "price": "25", "description": "Golden spice for cooking and infusions."},
+                    {"name": "Raw Honey with Nigella 250g", "price": "95", "description": "Raw honey blended with nigella seeds."},
+                    {"name": "Ginger Root Powder 100g", "price": "30", "description": "Ground ginger for infusions and cooking."},
                 ],
             },
         ],

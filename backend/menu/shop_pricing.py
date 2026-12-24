@@ -209,6 +209,14 @@ def price_shop_line(dish, unit_price, *, qty, qty_decimal_raw) -> dict:
     Weight: fractional kg, estimated subtotal + tolerance band snapshot,
     qty stays 1. Quote/service: never priced. Piece: qty_decimal refused.
     """
+    # Store B: medicines / expired / age-restricted products are
+    # never priced into an online order (law 17-04; see
+    # menu.pharmacy_guard). Covers marketplace + staff append;
+    # direct checkout is gated in resolve_available_dishes.
+    from menu.pharmacy_guard import BLOCK_DETAILS, product_block_reason
+    _block = product_block_reason(dish)
+    if _block:
+        raise ShopLineError(BLOCK_DETAILS[_block], _block)
     mode = selling_mode_of(dish)
     if is_price_on_request(dish):
         raise ShopLineError(
@@ -258,6 +266,11 @@ def reorder_resolved_price(dish, options, base_price):
     mirroring price_line_options at checkout.
     """
     if is_price_on_request(dish) or is_quote_mode(dish):
+        return None
+    # Store B: never seed a cart line checkout will refuse as a
+    # medicine / expired / age-restricted product.
+    from menu.pharmacy_guard import product_block_reason
+    if product_block_reason(dish):
         return None
     absolutes = []
     delta_total = Decimal("0")

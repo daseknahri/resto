@@ -2740,6 +2740,8 @@ _WA_LABELS = {
         "fee_pending": "Delivery fee: to be confirmed by the restaurant",
         "total": "Total", "customer_note": "Customer note",
         "confirm": "Please confirm availability and the total. Thank you!",
+        "medicine_info": "information only - medicines are not sold or delivered online, please ask in store",
+        "unavailable_info": "not available to order online",
     },
     "fr": {
         "hello": "Bonjour, je souhaite passer une commande chez {name}.",
@@ -2753,6 +2755,8 @@ _WA_LABELS = {
         "fee_pending": "Frais de livraison : a confirmer par le restaurant",
         "total": "Total", "customer_note": "Note du client",
         "confirm": "Merci de confirmer la disponibilite et le total. Merci !",
+        "medicine_info": "information uniquement - les medicaments ne sont ni vendus ni livres en ligne, demandez en pharmacie",
+        "unavailable_info": "non disponible a la commande en ligne",
     },
     "ar": {
         "hello": "مرحبا، أريد تقديم طلب لدى {name}.",
@@ -2766,6 +2770,8 @@ _WA_LABELS = {
         "fee_pending": "رسوم التوصيل: يؤكدها المطعم",
         "total": "المجموع", "customer_note": "ملاحظة الزبون",
         "confirm": "المرجو تأكيد التوفر والمجموع. شكرا!",
+        "medicine_info": "معلومات فقط - الأدوية لا تباع ولا توصّل عبر الإنترنت، اسأل داخل الصيدلية",
+        "unavailable_info": "غير متاح للطلب عبر الإنترنت",
     },
 }
 
@@ -3223,6 +3229,25 @@ class OrderHandoffView(APIView):
             # used to fall through to the priced branch, leaking the
             # stored price into the message, total and delivery
             # minimum check.
+            # Store B: a medicine (or expired/age-restricted product)
+            # in a WhatsApp cart becomes an information-only line -
+            # no qty, no price, no total, no delivery fee (law 17-04:
+            # no online medicine sale/delivery). Parapharmacy lines
+            # in the same cart order normally.
+            from menu.pharmacy_guard import (
+                MEDICINE_CODE as _MED_CODE,
+                product_block_reason as _block_reason,
+            )
+            _blocked = _block_reason(dish)
+            if _blocked:
+                quote_lines += 1
+                if currency is None:
+                    currency = dish.currency or "USD"
+                _info = (L.get("medicine_info") if _blocked == _MED_CODE
+                         else L.get("unavailable_info"))
+                lines.append(
+                    f"- {dish.name} ({_info or 'information only'})")
+                continue
             if _is_quote(dish) or _is_on_request(dish):
                 quote_lines += 1
                 if currency is None:
@@ -3467,6 +3492,18 @@ class CheckoutIntentView(OrderHandoffView):
                 is_weight_mode as _is_weight2,
                 validate_weight_qty as _val_wq2,
             )
+            # Store B: never price a medicine / expired /
+            # age-restricted product into a checkout intent.
+            from menu.pharmacy_guard import (
+                BLOCK_DETAILS as _BLOCK_DETAILS2,
+                product_block_reason as _block_reason2,
+            )
+            _blocked2 = _block_reason2(dish)
+            if _blocked2:
+                return Response(
+                    {"detail": _BLOCK_DETAILS2[_blocked2],
+                     "code": _blocked2, "dish_slug": dish.slug},
+                    status=status.HTTP_400_BAD_REQUEST)
             if _is_quote2(dish):
                 return Response(
                     {"detail": "Quote/service products are request-only.",
