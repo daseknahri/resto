@@ -174,16 +174,18 @@ class BoolLaneFingerprintPinTests(Heavy31BBase):
         from menu.order_service import checkout_idempotency_fingerprint as fp
 
         base = {"items": [{"slug": "x", "qty": 1}]}
-        # Direct checkout honours boolean True only (menu/views.py
-        # guest_cod / promo_opt_out `is True`): every other spelling
-        # fingerprints as off, so it can never alias a True order.
+        # Union heavy31+next40: direct honours True only; garbage
+        # spellings fingerprint distinct from on AND off (next40
+        # stronger lane), None reads as off.
         for lane in ("guest_cod", "promo_opt_out"):
             on = fp({**base, lane: True})
             off = fp({**base, lane: False})
             self.assertNotEqual(on, off)
-            for spelling in ("true", "True", "1", 1, 1.0, ["true"], None):
-                self.assertEqual(fp({**base, lane: spelling}), off,
-                                 (lane, spelling))
+            self.assertEqual(fp({**base, lane: None}), off, lane)
+            for spelling in ("true", "True", "1", 1, 1.0, ["true"]):
+                changed = fp({**base, lane: spelling})
+                self.assertNotEqual(changed, off, (lane, spelling))
+                self.assertNotEqual(changed, on, (lane, spelling))
         # Marketplace honours True/"true"/"1"/1 for guest_cod
         # (accounts/views.py) and ignores promo_opt_out entirely.
         mkt_on = fp({**base, "guest_cod": True}, source="marketplace")
@@ -193,10 +195,14 @@ class BoolLaneFingerprintPinTests(Heavy31BBase):
             self.assertEqual(
                 fp({**base, "guest_cod": spelling}, source="marketplace"),
                 mkt_on, spelling)
-        for spelling in ("True", "yes", 2, ["true"], None):
-            self.assertEqual(
-                fp({**base, "guest_cod": spelling}, source="marketplace"),
-                mkt_off, spelling)
+        self.assertEqual(
+            fp({**base, "guest_cod": None}, source="marketplace"),
+            mkt_off)
+        for spelling in ("True", "yes", 2, ["true"]):
+            changed = fp({**base, "guest_cod": spelling},
+                         source="marketplace")
+            self.assertNotEqual(changed, mkt_off, spelling)
+            self.assertNotEqual(changed, mkt_on, spelling)
         self.assertEqual(
             fp({**base, "promo_opt_out": True}, source="marketplace"),
             fp({**base, "promo_opt_out": False}, source="marketplace"))
