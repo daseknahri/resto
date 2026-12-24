@@ -443,6 +443,42 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
     note = _payout_text(note, "note", 200)
     idempotency_key = _payout_text(
         idempotency_key, "idempotency_key", 120) or None
+    # Next48 C carried: actor_user_id was stored verbatim into an
+    # IntegerField (1.9/True truncated to actor 1, "x"/[1]/huge
+    # crashed on the column), method read through
+    # ``method in dict(choices)`` (an unhashable method crashed; a
+    # " Transfer " respelling silently settled as cash, the wrong
+    # settlement identity on replay), and a garbage driver_id
+    # crashed the lock query. Boundary at entry, before any row
+    # or debit: ids are positive ints in column range (digit
+    # strings canonicalise, a blank actor is absent), method is
+    # text normalised strip/lower with unknown text still
+    # reading as cash (pinned), non-text refuses.
+    def _payout_id(value, field, limit, *, optional=False):
+        if value is None or (optional and isinstance(value, str)
+                             and not value.strip()):
+            if optional:
+                return None
+            raise WalletError(f"payout {field} must be a positive id")
+        if isinstance(value, str) and len(value.strip()) <= 19                 and value.strip().isascii()                 and value.strip().isdigit():
+            value = int(value.strip())
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or not 1 <= value <= limit:
+            raise WalletError(f"payout {field} must be a positive id")
+        return value
+
+    driver_id = _payout_id(driver_id, "driver_id", 2 ** 63 - 1)
+    actor_user_id = _payout_id(
+        actor_user_id, "actor_user_id", 2 ** 31 - 1, optional=True)
+    if method is None:
+        method = DriverPayout.Method.CASH
+    elif not isinstance(method, str):
+        raise WalletError("payout method must be text")
+    else:
+        _method_text = method.strip().lower()
+        method = (_method_text
+                  if _method_text in dict(DriverPayout.Method.choices)
+                  else DriverPayout.Method.CASH)
 
     def _replay_or_reject(existing):
         # DriverPayout.idempotency_key is a GLOBAL unique column on the shared schema and the
