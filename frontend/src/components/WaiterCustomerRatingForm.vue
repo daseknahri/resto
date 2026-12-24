@@ -13,17 +13,19 @@
       :class="n <= score ? 'text-amber-400' : 'text-slate-600'"
       :aria-label="t('common.rateNStars', { n })"
       :aria-pressed="n <= score"
+      :disabled="busy"
       @click="score = n"
     >★</button>
   </div>
   <input
     v-model="note" type="text" maxlength="200"
+    :disabled="busy"
     class="ui-input"
     :aria-label="t('ownerOrders.customerRatingNote')"
     :placeholder="t('ownerOrders.customerRatingNote')"
   />
   <div class="flex items-center justify-end gap-2 pt-1">
-    <button class="ui-press ui-touch-target px-3 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/60" @click="emit('close')">
+    <button class="ui-press ui-touch-target px-3 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/60 disabled:opacity-50" :disabled="busy" @click="emit('close')">
       {{ t('common.cancel') }}
     </button>
     <button

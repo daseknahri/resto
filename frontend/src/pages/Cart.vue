@@ -30,10 +30,15 @@
     <CartEmptyState v-else-if="!cart.items.length" />
 
     <!-- ── Main ─────────────────────────────────────────────────────────────── -->
-    <div
+    <!-- Heavy37 A: fieldset-disabled locks EVERY form control (name/
+         phone/fulfillment/schedule/address/tip/payment/loyalty/auth)
+         while an order/handoff/checkout is in flight; buildPayload()
+         reads them after the tip/HH awaits. -->
+    <fieldset
       v-else
-      class="grid gap-3 xl:grid-cols-[minmax(0,1.15fr),minmax(21rem,0.85fr)] xl:items-start"
+      class="grid gap-3 xl:grid-cols-[minmax(0,1.15fr),minmax(21rem,0.85fr)] xl:items-start m-0 min-w-0 border-0 p-0"
       :aria-busy="cartBusy"
+      :disabled="cartBusy"
     >
 
       <!-- ── Left: item list ─────────────────────────────────────────────── -->
@@ -908,7 +913,7 @@
 
         </section>
       </aside>
-    </div>
+    </fieldset>
 
     <!-- ── Modals ─────────────────────────────────────────────────────────── -->
     <CustomerAuthModal
@@ -1108,6 +1113,7 @@ const tipAmount = computed(() => {
 });
 
 const setTipPercent = (val) => {
+  if (cartBusy.value) return;
   tipPercent.value = val;
   if (val !== 'custom') customTipInput.value = '';
 };
@@ -1166,6 +1172,7 @@ const {
 const appliedSavedAddressId = ref(null);
 
 const applySavedAddress = (addr) => {
+  if (cartBusy.value) return;
   deliveryAddress.value = addr.address;
   deliveryQuarter.value = addr.quarter || '';
   deliveryLandmark.value = addr.landmark || '';
@@ -1180,11 +1187,12 @@ const applySavedAddress = (addr) => {
 };
 
 const deleteSavedAddress = async (id) => {
+  if (cartBusy.value) return;
   const ok = await confirm({
     title: t('cartPage.deleteAddressConfirm'),
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || cartBusy.value) return;
   try {
     await removeSavedAddress(id);
     if (appliedSavedAddressId.value === id) {
@@ -1285,6 +1293,7 @@ const expressCheckout = ref(cart.isExpressCheckoutEnabled());
 // "Pre-filled from your last order" hint.
 const expressApplied = ref(false);
 const toggleExpressCheckout = () => {
+  if (cartBusy.value) return;
   expressCheckout.value = !expressCheckout.value;
   cart.setExpressCheckoutEnabled(expressCheckout.value);
   if (!expressCheckout.value) expressApplied.value = false;
@@ -1908,6 +1917,7 @@ const initLeafletMap = async () => {
 };
 
 const openInAppMapPicker = () => {
+  if (cartBusy.value) return;
   // Remember the trigger so focus returns here when the dialog closes (APG).
   mapTriggerEl.value =
     typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
@@ -1925,6 +1935,7 @@ const closeMapModal = () => {
 };
 
 const applyMapSelection = () => {
+  if (cartBusy.value) return;
   const lat = parseCoordinateValue(temporaryMapLat.value);
   const lng = parseCoordinateValue(temporaryMapLng.value);
   if (lat === null || lng === null) {
@@ -1944,6 +1955,7 @@ const applyMapSelection = () => {
 };
 
 const clearLocation = () => {
+  if (cartBusy.value) return;
   deliveryLocationUrl.value = '';
   deliveryLat.value = null;
   deliveryLng.value = null;
@@ -2055,6 +2067,7 @@ watch(showMapModal, async (value) => {
 });
 
 const useCurrentLocation = () => {
+  if (cartBusy.value) return;
   locationError.value = '';
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
     locationError.value = t('cartPage.locationNotSupported');
@@ -2063,6 +2076,7 @@ const useCurrentLocation = () => {
   locating.value = true;
   navigator.geolocation.getCurrentPosition(
     (position) => {
+      if (cartBusy.value) { locating.value = false; return; }
       const lat = position?.coords?.latitude;
       const lng = position?.coords?.longitude;
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
@@ -2126,11 +2140,13 @@ const openExternalMap = () => {
 };
 
 const pasteMapLink = async () => {
+  if (cartBusy.value) return;
   waitingForPaste.value = false;
   clearTimeout(waitingForPasteTimer);
   try {
     if (navigator.clipboard?.readText) {
       const text = await navigator.clipboard.readText();
+      if (cartBusy.value) return;
       if (!text?.trim()) {
         deliveryUrlInputRef.value?.focus();
         toast.show(t('cartPage.clipboardEmpty'), 'info');

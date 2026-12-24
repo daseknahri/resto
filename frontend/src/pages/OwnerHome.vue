@@ -409,8 +409,8 @@
         <div class="flex items-center justify-between gap-2">
           <p class="ui-stat-label">{{ t('ownerHome.goalTitle') }}</p>
           <button
-            class="text-[11px] font-medium text-slate-500 hover:text-slate-300 transition-colors"
-            @click="editingGoal ? cancelGoalEdit() : startGoalEdit()"
+            class="text-[11px] font-medium text-slate-500 hover:text-slate-300 transition-colors disabled:opacity-50"
+            :disabled="savingGoal" @click="editingGoal ? cancelGoalEdit() : startGoalEdit()"
           >{{ editingGoal ? t('common.cancel') : t('ownerHome.goalEdit') }}</button>
         </div>
         <template v-if="!editingGoal">
@@ -440,13 +440,12 @@
             class="ui-input flex-1 text-sm"
             :disabled="savingGoal"
             @keyup.enter="saveGoal"
-            @keyup.escape="cancelGoalEdit"
           />
           <button class="ui-btn-primary shrink-0 px-3 py-2 text-xs" :disabled="savingGoal" @click="saveGoal">
             <svg v-if="savingGoal" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3.5 w-3.5 animate-spin shrink-0"><path d="M3 8a5 5 0 1 0 1.2-3.2M3 5v3h3"/></svg>
             <span v-else>{{ t('common.save') }}</span>
           </button>
-          <button v-if="goalValue > 0" class="shrink-0 text-[11px] text-red-400/80 hover:text-red-400 transition-colors" @click="clearGoal">{{ t('ownerHome.goalClear') }}</button>
+          <button v-if="goalValue > 0" class="shrink-0 text-[11px] text-red-400/80 hover:text-red-400 transition-colors disabled:opacity-50" :disabled="savingGoal" @click="clearGoal">{{ t('ownerHome.goalClear') }}</button>
         </div>
       </div>
       <button
@@ -783,6 +782,7 @@ import OwnerNextAction from "../components/OwnerNextAction.vue";
 import BusyModeControl from "../components/BusyModeControl.vue";
 import { useI18n } from "../composables/useI18n";
 import { useConfirmModal } from "../composables/useConfirmModal";
+import { useEscapeDismiss } from "../composables/useFocusTrap";
 import { useNowTicker } from "../composables/useNowTicker";
 import { upcomingOrders, minutesUntilScheduled } from "../lib/ownerLiveFocus";
 import { openState } from '../lib/dailyReadiness';
@@ -948,9 +948,13 @@ const goalFormattedTarget = computed(() => {
   }
 });
 
-const startGoalEdit = () => { goalInput.value = goalValue.value || 0; editingGoal.value = true; };
-const cancelGoalEdit = () => { editingGoal.value = false; };
+const startGoalEdit = () => { if (!savingGoal.value) { goalInput.value = goalValue.value || 0; editingGoal.value = true; } };
+// Heavy37 A: cancel/clear/Escape while saving closed or raced a
+// second POST; Escape was input-subtree only.
+const cancelGoalEdit = () => { if (!savingGoal.value) editingGoal.value = false; };
+useEscapeDismiss(() => editingGoal.value, () => cancelGoalEdit());
 const saveGoal = async () => {
+  if (savingGoal.value) return;
   const val = Number(goalInput.value) || null;
   if (val !== null && val < 0) return;
   savingGoal.value = true;
@@ -965,7 +969,7 @@ const saveGoal = async () => {
     savingGoal.value = false;
   }
 };
-const clearGoal = async () => { goalInput.value = 0; await saveGoal(); };
+const clearGoal = async () => { if (savingGoal.value) return; goalInput.value = 0; await saveGoal(); };
 
 const canCheckout = computed(() => tenant.entitlements?.can_checkout === true);
 const canWhatsapp = computed(() => tenant.entitlements?.can_whatsapp_order === true);

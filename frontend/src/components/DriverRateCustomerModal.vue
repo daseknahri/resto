@@ -6,6 +6,7 @@
     v-if="job"
     class="ui-panel space-y-3 p-4 ui-reveal"
     :aria-label="t('driver.rateCustomerTitle')"
+    :aria-busy="busy"
     data-testid="driver-rating-card"
   >
     <div>
@@ -19,17 +20,20 @@
         class="ui-press flex min-h-[48px] min-w-[48px] items-center justify-center text-3xl leading-none transition-transform hover:scale-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
         :class="n <= score ? 'text-amber-400' : 'text-slate-600'"
         :aria-label="t('common.rateNStars', { n })"
+        :aria-pressed="n <= score"
+        :disabled="busy"
         @click="score = n"
       >★</button>
     </div>
     <input
       v-model="note" type="text" maxlength="200"
+      :disabled="busy"
       class="ui-input"
       :aria-label="t('driver.rateCustomerNote')"
       :placeholder="t('driver.rateCustomerNote')"
     />
     <div class="flex items-center justify-end gap-2 pt-1">
-      <button class="ui-btn-outline ui-press min-h-[48px] px-4 text-sm" @click="emit('close')">
+      <button class="ui-btn-outline ui-press min-h-[48px] px-4 text-sm disabled:opacity-50" :disabled="busy" @click="emit('close')">
         {{ t('driver.rateLater') }}
       </button>
       <button
