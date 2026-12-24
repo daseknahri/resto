@@ -64,6 +64,10 @@ def _clean_price(value):
         value = cleaned
     if isinstance(value, bool):
         return None
+    # Heavy37 B: a unicode/underscore model read parsed onto a
+    # price; never invent -- unreadable spelling is price_missing.
+    if isinstance(value, str) and (not value.isascii() or "_" in value):
+        return None
     try:
         price = Decimal(str(value))
     except (InvalidOperation, ValueError, TypeError):

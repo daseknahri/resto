@@ -176,7 +176,12 @@ def _money(value) -> Decimal:
     # commission capture+reversal/settlement/cash hand-in/cash-out).
     # Reject non-finite + bool + magnitudes beyond any ledger column
     # (max_digits=12) here, once, at the service boundary.
-    if isinstance(value, bool):
+    if isinstance(value, bool) or (isinstance(value, str)
+                                   and (not value.isascii()
+                                        or "_" in value)):
+        # Heavy37 B: service boundary parsed unicode/underscore
+        # spellings the view lanes refuse (heavy36 B); stored
+        # balances are Decimal, never respelled strings.
         raise WalletError("invalid amount")
     try:
         amount = Decimal(str(value if value is not None else 0))

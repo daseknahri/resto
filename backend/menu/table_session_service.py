@@ -49,6 +49,10 @@ def _finite_money(v):
     quantize (Decimal('NaN') parses fine, then explodes downstream)."""
     if isinstance(v, bool) or v is None:
         return None
+    # Heavy37 B: unicode/underscore tender spellings parsed onto
+    # session money the staff-pay lane refuses (heavy36 B shape).
+    if isinstance(v, str) and (not v.isascii() or "_" in v):
+        return None
     try:
         d = Decimal(str(v))
     except Exception:

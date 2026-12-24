@@ -9228,11 +9228,18 @@ def _parse_flash_sale_max_redemptions(raw):
         if not raw.is_integer():
             return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
         raw = int(raw)
+    # Heavy37 B: int() parses Arabic-Indic/fullwidth digits and
+    # "1_0" underscore spellings; a respelled cap nobody typed in
+    # ASCII bounded redemptions, and an unbounded cap overflowed
+    # the PositiveIntegerField column (500).
+    if isinstance(raw, str) and (not raw.isascii() or "_" in raw):
+        return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
     try:
         value = int(raw) if isinstance(raw, str) else raw
     except (TypeError, ValueError):
         return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+    if isinstance(value, int) and not isinstance(value, bool) \
+            and 1 <= value <= 2147483647:
         return value
     return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
 
@@ -9242,9 +9249,18 @@ def _parse_flash_sale_discount(raw):
     or out of range. Shared by the flash-sale create (POST) and edit (PATCH) so both enforce
     the same bound — a bad value would otherwise render a nonsense discount badge."""
     from decimal import Decimal
+    # Heavy37 B: unicode/underscore spellings parsed onto a discount
+    # never typed in ASCII, bool/list/dict str()-coerced, and a
+    # sub-cent percent (12.345) was silently rounded by the
+    # decimal_places=2 column. Refuse all three shapes.
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)) \
+            or (isinstance(raw, str)
+                and (not raw.isascii() or "_" in raw)):
+        return None
     try:
         discount = Decimal(str(raw))
-        if 0 < discount <= 100:
+        if discount.is_finite() and 0 < discount <= 100 \
+                and discount == discount.quantize(Decimal("0.01")):
             return discount
     except Exception:
         # Not a number (or NaN, whose comparison raises InvalidOperation) → rejected below.
@@ -13496,7 +13512,12 @@ class DriverJobStatusUpdateView(APIView):
             if _raw_cash is not None and str(_raw_cash).strip() != "":
                 try:
                     from decimal import Decimal as _D
-                    if isinstance(_raw_cash, bool):
+                    if isinstance(_raw_cash, bool) or (
+                            isinstance(_raw_cash, str)
+                            and (not _raw_cash.isascii()
+                                 or "_" in _raw_cash)):
+                        # Heavy37 B: unicode/underscore respelling
+                        # recorded COD cash never typed in ASCII.
                         raise ValueError("bool cash_collected")
                     _cash_collected_input = _D(str(_raw_cash).strip())
                     if not _cash_collected_input.is_finite() or (
