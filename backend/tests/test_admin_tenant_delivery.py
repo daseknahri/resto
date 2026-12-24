@@ -58,10 +58,15 @@ def _profile(**kw):
 
 
 class ProfileSerializerDeliveryReadOnlyTests(SimpleTestCase):
+    # Heavy37 C: owner prices OWN-carried delivery, so pricing fields are
+    # writable here (platform-carried values revert in validate()); only
+    # commission + platform enrolment stay admin-only read-only.
     READ_ONLY = (
-        "delivery_fee", "delivery_base_fee", "delivery_per_km", "delivery_free_over",
-        "delivery_minimum_order", "delivery_radius_km", "delivery_zone_description",
         "delivery_commission_pct", "platform_delivery_enabled",
+    )
+    OWNER_WRITABLE = (
+        "delivery_base_fee", "delivery_per_km",
+        "delivery_radius_km", "delivery_zone_description",
     )
 
     def test_owner_cannot_write_delivery_pricing(self):
@@ -77,6 +82,8 @@ class ProfileSerializerDeliveryReadOnlyTests(SimpleTestCase):
         s.is_valid()
         for f in self.READ_ONLY:
             self.assertNotIn(f, s.validated_data, f"{f} should be read-only for the owner")
+        for f in self.OWNER_WRITABLE:
+            self.assertIn(f, s.validated_data, f"{f} should be owner-writable (heavy37 C)")
 
     def test_owner_keeps_operational_delivery_toggle(self):
         s = ProfileSerializer(data={"delivery_enabled": False}, partial=True)

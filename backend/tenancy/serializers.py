@@ -403,26 +403,17 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             "prep_eta_min",
             "prep_eta_max",
         ]
-        # Delivery PRICING + platform enrollment are a platform-admin concern (the
-        # delivery network is separate), so the restaurant owner cannot edit them
-        # here. They remain readable (the customer checkout computes the fee from
-        # them) and are set by the admin via AdminTenantDeliveryView. The owner
-        # keeps the operational `delivery_enabled` on/off toggle (not read-only).
-        # EXCEPTION (15 Dec free-delivery trap): a menu-only owner runs their own
-        # delivery over WhatsApp and no admin ever prices it, so delivery_fee +
-        # delivery_minimum_order are writable here and validate() accepts them
-        # only for menu-only tenants (or a platform admin) — for full-POS
-        # tenants any submitted value is reverted to the stored admin-set one,
-        # preserving the read-only behaviour incl. whole-profile wizard PUTs.
+        # Delivery PRICING is owner-editable when the owner carries their
+        # own delivery (heavy37 C: P1 WhatsApp + P2/P3 own rider) - no
+        # admin ever prices that. When platform riders carry it, pricing
+        # is the platform network's and validate() reverts submitted
+        # values to the admin-set ones (AdminTenantDeliveryView), so
+        # whole-profile wizard PUTs stay safe. Platform enrollment +
+        # commission stay admin-only read-only below.
         read_only_fields = [
             # Product-mode switch is platform-set (billing/product change),
             # owner-readable so the SPA can render the minimal surface.
             "menu_only_mode",
-            "delivery_base_fee",
-            "delivery_per_km",
-            "delivery_free_over",
-            "delivery_radius_km",
-            "delivery_zone_description",
             "delivery_commission_pct",
             "platform_delivery_enabled",
         ]
@@ -699,10 +690,12 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
-        # Delivery fee/minimum: menu-only owner (own WhatsApp delivery) or a
-        # platform admin may set them; anyone else's submitted values revert
-        # to the stored admin-set ones (see read_only_fields note).
-        _menu_only = bool(getattr(self.instance, "menu_only_mode", False))
+        # Delivery pricing (heavy37 C): the owner prices their OWN
+        # delivery (P1 WhatsApp, P2/P3 own rider); a platform admin may
+        # always set it. Platform-carried pricing is admin-set, so an
+        # owner's submitted values revert to the stored ones (whole-
+        # profile PUT safe). Effective provider includes this payload,
+        # so switching carrier + pricing in one save behaves.
         _req = self.context.get("request") if hasattr(self, "context") else None
         _req_user = getattr(_req, "user", None)
         _is_admin = bool(
@@ -711,20 +704,54 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             and (getattr(_req_user, "is_superuser", False)
                  or getattr(_req_user, "is_platform_admin", False))
         )
-        for _field in ("delivery_fee", "delivery_minimum_order"):
-            if _field not in attrs:
-                continue
-            if _menu_only or _is_admin:
-                _val = attrs[_field]
-                if _val is None or _val < 0 or _val > 10000:
-                    raise serializers.ValidationError(
-                        {_field: "Enter an amount between 0 and 10000."},
-                        code="delivery_amount_range",
-                    )
-            elif self.instance is not None:
+        _eff_provider = attrs.get(
+            "delivery_provider",
+            getattr(self.instance, "delivery_provider", "") if self.instance else "",
+        )
+        _owner_pricing = _is_admin or str(_eff_provider or "").strip().lower() != "platform"
+
+        def _revert(_field):
+            if self.instance is not None:
                 attrs[_field] = getattr(self.instance, _field)
             else:
                 attrs.pop(_field, None)
+
+        for _field, _max in (
+            ("delivery_fee", 10000), ("delivery_base_fee", 10000),
+            ("delivery_per_km", 10000), ("delivery_free_over", 100000),
+            ("delivery_minimum_order", 10000),
+        ):
+            if _field not in attrs:
+                continue
+            if not _owner_pricing:
+                _revert(_field)
+                continue
+            _val = attrs[_field]
+            if (_val is None or not _val.is_finite()
+                    or _val < 0 or _val > _max):
+                raise serializers.ValidationError(
+                    {_field: f"Enter an amount between 0 and {_max}."},
+                    code="delivery_amount_range",
+                )
+        if "delivery_radius_km" in attrs:
+            if not _owner_pricing:
+                _revert("delivery_radius_km")
+            elif attrs["delivery_radius_km"] is not None:
+                import math as _math
+                _radius = attrs["delivery_radius_km"]
+                if (isinstance(_radius, bool)
+                        or not _math.isfinite(float(_radius))
+                        or _radius < 0 or _radius > 100):
+                    raise serializers.ValidationError(
+                        {"delivery_radius_km": "Enter a distance between 0 and 100 km, or leave it empty."},
+                        code="delivery_radius_range",
+                    )
+        if "delivery_zone_description" in attrs:
+            if not _owner_pricing:
+                _revert("delivery_zone_description")
+            else:
+                attrs["delivery_zone_description"] = str(
+                    attrs["delivery_zone_description"] or "").strip()[:200]
         disabled_in_payload = "is_menu_temporarily_disabled" in attrs
         note_in_payload = "menu_disabled_note" in attrs
         disabled_value = attrs.get(
@@ -821,8 +848,14 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
                         "delivery_fee",
                         getattr(self.instance, "delivery_fee", 0) if self.instance else 0,
                     ),
-                    delivery_base_fee=getattr(self.instance, "delivery_base_fee", 0) if self.instance else 0,
-                    delivery_per_km=getattr(self.instance, "delivery_per_km", 0) if self.instance else 0,
+                    delivery_base_fee=attrs.get(
+                        "delivery_base_fee",
+                        getattr(self.instance, "delivery_base_fee", 0) if self.instance else 0,
+                    ),
+                    delivery_per_km=attrs.get(
+                        "delivery_per_km",
+                        getattr(self.instance, "delivery_per_km", 0) if self.instance else 0,
+                    ),
                 )
                 if _eff_enabled and not delivery_pricing_configured(_eff_pricing):
                     raise serializers.ValidationError(

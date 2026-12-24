@@ -342,42 +342,49 @@
             <input id="sp-account-required" v-model="form.account_required_pickup_delivery" type="checkbox" class="h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
           </label>
 
-          <!-- Delivery pricing (per-km, fees, radius) + platform enrollment are
-               admin-managed; the owner only toggles whether delivery is offered.
-               Menu-only exception: the owner runs their own WhatsApp delivery,
-               so they set the flat fee + minimum here (backend accepts these
-               two fields only for menu-only tenants). Without a fee the menu
-               cannot publish — delivery would quote as free. -->
-          <div v-if="form.delivery_enabled && isMenuOnlyMode" class="grid gap-3 sm:grid-cols-2">
-            <div class="space-y-1">
-              <label for="sp-delivery-fee" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryFeeOwn") }}</label>
-              <p class="text-[11px] text-slate-500">{{ t("stepPublish.deliveryFeeOwnHint") }}</p>
-              <input
-                id="sp-delivery-fee"
-                v-model.number="form.delivery_fee"
-                type="number"
-                min="0"
-                max="10000"
-                step="0.5"
-                class="w-full ui-input tabular-nums"
-              />
+          <!-- Delivery pricing (heavy37 C): the owner prices their OWN
+               delivery (P1 WhatsApp + P2/P3 own rider) - flat fee,
+               distance pricing, free-over, minimum, radius, zone.
+               Platform-carried pricing stays admin-managed (backend
+               reverts owner-submitted values for platform carrier). -->
+          <div v-if="showsOwnerDeliveryPricing" class="space-y-3">
+            <p class="text-[11px] leading-relaxed text-slate-500">{{ t("stepPublish.deliveryPricingOwnHint") }}</p>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <div class="space-y-1">
+                <label for="sp-delivery-fee" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryFeeOwn") }}</label>
+                <p class="text-[11px] text-slate-500">{{ t("stepPublish.deliveryFeeOwnHint") }}</p>
+                <input id="sp-delivery-fee" v-model.number="form.delivery_fee" type="number" min="0" max="10000" step="0.5" class="w-full ui-input tabular-nums" />
+              </div>
+              <div class="space-y-1">
+                <label for="sp-delivery-minimum" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryMinimumOwn") }}</label>
+                <p class="text-[11px] text-slate-500">{{ t("stepPublish.deliveryMinimumOwnHint") }}</p>
+                <input id="sp-delivery-minimum" v-model.number="form.delivery_minimum_order" type="number" min="0" max="10000" step="1" class="w-full ui-input tabular-nums" />
+              </div>
+              <div class="space-y-1">
+                <label for="sp-delivery-base-fee" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryBaseFee") }}</label>
+                <input id="sp-delivery-base-fee" v-model.number="form.delivery_base_fee" type="number" min="0" max="10000" step="0.5" class="w-full ui-input tabular-nums" />
+              </div>
+              <div class="space-y-1">
+                <label for="sp-delivery-per-km" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryPerKm") }}</label>
+                <input id="sp-delivery-per-km" v-model.number="form.delivery_per_km" type="number" min="0" max="10000" step="0.5" class="w-full ui-input tabular-nums" />
+              </div>
+              <div class="space-y-1">
+                <label for="sp-delivery-free-over" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryFreeOver") }}</label>
+                <input id="sp-delivery-free-over" v-model.number="form.delivery_free_over" type="number" min="0" max="100000" step="1" class="w-full ui-input tabular-nums" />
+              </div>
+              <div class="space-y-1">
+                <label for="sp-delivery-radius" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryRadiusKm") }}</label>
+                <input id="sp-delivery-radius" v-model.number="form.delivery_radius_km" type="number" min="0" max="100" step="0.5" class="w-full ui-input tabular-nums" />
+              </div>
             </div>
             <div class="space-y-1">
-              <label for="sp-delivery-minimum" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryMinimumOwn") }}</label>
-              <p class="text-[11px] text-slate-500">{{ t("stepPublish.deliveryMinimumOwnHint") }}</p>
-              <input
-                id="sp-delivery-minimum"
-                v-model.number="form.delivery_minimum_order"
-                type="number"
-                min="0"
-                max="10000"
-                step="1"
-                class="w-full ui-input tabular-nums"
-              />
+              <label for="sp-delivery-zone" class="text-xs font-medium text-slate-300">{{ t("stepPublish.deliveryZoneDescription") }}</label>
+              <p class="text-[11px] text-slate-500">{{ t("stepPublish.deliveryZoneDescriptionHint") }}</p>
+              <input id="sp-delivery-zone" v-model="form.delivery_zone_description" type="text" maxlength="200" :placeholder="t('stepPublish.deliveryZoneDescriptionPlaceholder')" class="w-full ui-input" />
             </div>
           </div>
           <p
-            v-else-if="form.delivery_enabled"
+            v-else-if="form.delivery_enabled && form.delivery_provider === 'platform'"
             class="rounded-xl border border-slate-800 bg-slate-900/40 px-3 py-2.5 text-[11px] leading-relaxed text-slate-400"
           >
             {{ t("stepPublish.deliveryPricingAdminNote") }}
@@ -855,6 +862,8 @@ const isBrowseOnlyPlan = computed(() => tenant.isBrowseOnlyPlan === true);
 // capacity/directory controls cannot do anything — hide them (values still
 // round-trip unchanged in the save payload).
 const isMenuOnlyMode = computed(() => tenant.isMenuOnlyMode === true);
+// Heavy37 C: owner prices own-carried delivery; platform carrier = admin note.
+const showsOwnerDeliveryPricing = computed(() => form.delivery_enabled && form.delivery_provider !== "platform");
 const sectionPanelClass = computed(() => "ui-panel space-y-4 p-5");
 
 // Brand readiness — the same definition the readiness list shows (A3-46: tagline
