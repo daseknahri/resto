@@ -130,6 +130,14 @@ def strict_redeem_points(raw):
     if isinstance(raw, int):
         return raw if raw >= 0 else None
     if isinstance(raw, str) and raw.strip().isdigit():
+        # Next52 B fresh: any digit string int()ed blindly -- a
+        # >4300-digit redeem raised ValueError (int-conversion
+        # cap) as a checkout 500 instead of invalid_redeem_points,
+        # and a merely huge one sized against a balance it could
+        # never meet. Points beyond the fingerprint lane bound
+        # (15 digits) refuse; clean digit strings still parse.
+        if len(raw.strip()) > 15:
+            return None
         return int(raw.strip())
     return None
 
@@ -153,7 +161,14 @@ def strict_tip_amount(raw, food_subtotal):
         return None
     if not tip.is_finite() or tip < Decimal("0"):
         return None
-    if tip != tip.quantize(Decimal("0.01")):
+    try:
+        # Next52 B fresh: quantize() on a huge exponent tip
+        # ("1e999", a 30-digit amount) raised InvalidOperation --
+        # a checkout 500 instead of invalid_tip_amount. Bound by
+        # refusal, like the absorb helper above.
+        if tip != tip.quantize(Decimal("0.01")):
+            return None
+    except Exception:
         return None
     tip = tip.quantize(Decimal("0.01"))
     if food_subtotal > Decimal("0") and tip > food_subtotal:

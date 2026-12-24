@@ -1128,8 +1128,11 @@ def capture_marketplace_commission(order, *, tenant_id):
 def _capture_marketplace_commission(order, *, tenant_id):
     """Atomic capture body — see capture_marketplace_commission."""
     from .models import PlatformBalanceTransaction as _PBT
-    if tenant_id is None:
-        raise WalletError("tenant_id is required to capture commission")
+    # Next52 C carried: commission lanes were not swept by
+    # next50/51 -- a Decimal tenant truncated in journal sums /
+    # stored verbatim into the IntegerField, a string or >int4
+    # tenant crashed the create. Boundary at entry.
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
     amount = _money(order.commission_amount or 0)
     if amount <= 0:
         return None
@@ -1193,8 +1196,8 @@ def reverse_marketplace_commission(order, *, tenant_id, amount, reason, referenc
     logged if the clamp fires (it means the journal and the counter
     disagree — reconcile must see it, §7)."""
     from .models import PlatformBalanceTransaction as _PBT
-    if tenant_id is None:
-        raise WalletError("tenant_id is required to reverse commission")
+    # Next52 C carried: see _capture_marketplace_commission.
+    tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
     amount = _money(amount)
     if amount <= 0:
         return None
