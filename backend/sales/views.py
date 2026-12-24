@@ -390,6 +390,15 @@ def _coerce_i18n_dict(value, *, field_name: str, max_length: int):
         text = (raw_text or "").strip()
         if not text:
             continue
+        # Next47 A fresh: locale keys normalise (strip/lower/
+        # underscore->hyphen), so {"EN": ..., "en": ...} or
+        # {"en_US": ..., "en-us": ...} silently overwrote the first
+        # translation and the wipe imported with one lost. Two real
+        # texts for one normalised locale refuse pre-wipe; an empty
+        # side is dropped above and still passes.
+        if locale in cleaned:
+            raise ValueError(
+                f"'{field_name}' has duplicate locale '{locale}'.")
         cleaned[locale] = text[:max_length]
     return cleaned
 
