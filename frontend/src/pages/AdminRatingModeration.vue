@@ -31,14 +31,14 @@
         <button
           type="button"
           class="ui-btn-outline ui-touch-target px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
-          :disabled="actingId === r.id"
+          :disabled="actingId !== null"
           data-testid="admin-rating-restore"
           @click="act(r, 'restore')"
         >{{ t("adminRatings.restore") }}</button>
         <button
           type="button"
           class="ui-touch-target rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-300 disabled:opacity-40"
-          :disabled="actingId === r.id"
+          :disabled="actingId !== null"
           data-testid="admin-rating-hide"
           @click="act(r, 'confirm_hide')"
         >{{ t("adminRatings.confirmHide") }}</button>
@@ -74,20 +74,31 @@ const formatDate = (iso) => {
   } catch { return iso || ""; }
 };
 
+// Heavy47-A: load sequence guard — the unawaited reload after a
+// failed action landed after a later successful moderation and
+// resurrected the removed report. Only the latest load may apply;
+// act() invalidates loads already in flight.
+let _loadSeq = 0;
 const load = async () => {
+  const seq = ++_loadSeq;
   loading.value = true;
   error.value = false;
   try {
     const res = await api.get("/admin/rating-moderation/");
+    if (seq !== _loadSeq) return;
     reports.value = res.data?.results ?? [];
   } catch {
-    error.value = true;
+    if (seq === _loadSeq) error.value = true;
   } finally {
-    loading.value = false;
+    if (seq === _loadSeq) loading.value = false;
   }
 };
 
 const act = async (r, action) => {
+  // Heavy47-A: serialize moderation — actingId was overwritten by a
+  // second report's action and cleared by the first action's
+  // finally, letting restore and confirm-hide race mid-POST.
+  if (actingId.value !== null) return;
   if (action === "confirm_hide") {
     const ok = await confirm({
       title: t("adminRatings.confirmHide"),
@@ -97,6 +108,8 @@ const act = async (r, action) => {
     });
     if (!ok) return;
   }
+  if (actingId.value !== null) return;
+  _loadSeq += 1;
   actingId.value = r.id;
   try {
     await api.post(`/admin/rating-moderation/${r.id}/action/`, { action });
@@ -106,7 +119,7 @@ const act = async (r, action) => {
     toast.show(t("adminRatings.error"), "error");
     load();
   } finally {
-    actingId.value = null;
+    if (actingId.value === r.id) actingId.value = null;
   }
 };
 

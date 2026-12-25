@@ -99,7 +99,7 @@
             v-if="!inv.period_invalid && !inv.amount_invalid"
             type="button"
             class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="recordingId === inv.id || voidingId === inv.id || healingId === inv.id"
+            :disabled="_actionBusy"
             @click="recordCash(inv)"
           >
             {{ recordingId === inv.id ? t("adminBilling.recording") : t("adminBilling.recordPayment") }}
@@ -110,7 +110,7 @@
             v-if="inv.period_invalid || inv.due_date_invalid"
             type="button"
             class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="healingId === inv.id || voidingId === inv.id"
+            :disabled="_actionBusy"
             @click="healInvoice(inv)"
           >
             {{ healingId === inv.id ? t("adminBilling.healing") : t("adminBilling.healPeriod") }}
@@ -122,7 +122,7 @@
             v-if="inv.amount_invalid"
             type="button"
             class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="healingAmountId === inv.id || voidingId === inv.id"
+            :disabled="_actionBusy"
             @click="healAmount(inv)"
           >
             {{ healingAmountId === inv.id ? t("adminBilling.healingAmount") : t("adminBilling.healAmount") }}
@@ -130,7 +130,7 @@
           <button
             type="button"
             class="ui-btn-outline ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="voidingId === inv.id || recordingId === inv.id || healingId === inv.id"
+            :disabled="_actionBusy"
             @click="voidInvoice(inv)"
           >
             {{ voidingId === inv.id ? t("adminBilling.voiding") : t("adminBilling.voidInvoice") }}
@@ -146,7 +146,7 @@
             v-if="inv.period_invalid || inv.due_date_invalid"
             type="button"
             class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="healingId === inv.id || reissuingId === inv.id"
+            :disabled="_actionBusy"
             @click="healInvoice(inv)"
           >
             {{ healingId === inv.id ? t("adminBilling.healing") : t("adminBilling.healPeriod") }}
@@ -155,7 +155,7 @@
             v-if="inv.amount_invalid"
             type="button"
             class="ui-btn-primary ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="healingAmountId === inv.id || reissuingId === inv.id"
+            :disabled="_actionBusy"
             @click="healAmount(inv)"
           >
             {{ healingAmountId === inv.id ? t("adminBilling.healingAmount") : t("adminBilling.healAmount") }}
@@ -164,7 +164,7 @@
             v-if="!inv.period_invalid && !inv.amount_invalid"
             type="button"
             class="ui-btn-outline ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="reissuingId === inv.id || healingId === inv.id"
+            :disabled="_actionBusy"
             @click="reissueInvoice(inv)"
           >
             {{ reissuingId === inv.id ? t("adminBilling.reissuing") : t("adminBilling.reissueInvoice") }}
@@ -178,7 +178,7 @@
           <button
             type="button"
             class="ui-btn-outline ui-touch-target px-4 py-2 text-sm disabled:opacity-60"
-            :disabled="reversingId === inv.id"
+            :disabled="_actionBusy"
             @click="reversePayment(inv)"
           >
             {{ reversingId === inv.id ? t("adminBilling.reversing") : t("adminBilling.reversePayment") }}
@@ -190,7 +190,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import api from "../lib/api";
 import { useI18n } from "../composables/useI18n";
 import { useConfirmModal } from "../composables/useConfirmModal";
@@ -211,6 +211,15 @@ const healingId = ref(null);
 const healingAmountId = ref(null);
 const reissuingId = ref(null);
 const reversingId = ref(null);
+// Heavy47-A: the six per-action locks let record/void/heal/reissue/
+// reverse run concurrently across invoices (and same-invoice combos
+// the disabled matrix missed, e.g. reverse while heal-amount ran).
+// Serialize every ledger action on any lock being held; the prompt
+// phase re-checks because a dialog can settle after another action
+// started. Buttons disable on the same computed.
+const _actionBusy = computed(() =>
+  [recordingId, voidingId, healingId, healingAmountId, reissuingId,
+    reversingId].some((v) => v.value !== null));
 
 // Raw status codes are English; label them through i18n (uiux23-d).
 const STATUS_KEYS = {
@@ -237,7 +246,13 @@ const PAGE_LIMIT = 500;
 // ledger endpoint returns unpaid-oldest-first and pages; filtering a
 // flat latest-200 client-side hid the oldest suspended arrears once
 // the ledger grew past one page.
+// Heavy47-A: load sequence guard — a slow filter/search response
+// overwrote the newer filter's ledger, and a slow load-more append
+// grafted old-filter rows + cursor onto the new filter. Only the
+// latest load may apply rows/total/cursor/error/loading.
+let _loadSeq = 0;
 const load = async (append = false) => {
+  const seq = ++_loadSeq;
   loading.value = true;
   error.value = "";
   try {
@@ -250,15 +265,16 @@ const load = async (append = false) => {
     if (filter.value) params.status = filter.value;
     if (search.value) params.q = search.value;
     const { data } = await api.get("/admin/billing/invoices/", { params });
+    if (seq !== _loadSeq) return;
     const rows = data.invoices || [];
     invoices.value = append ? [...invoices.value, ...rows] : rows;
     total.value = data.total ?? invoices.value.length;
     hasMore.value = Boolean(data.has_more);
     nextCursor.value = data.next_cursor || null;
   } catch {
-    error.value = t("adminBilling.failed");
+    if (seq === _loadSeq) error.value = t("adminBilling.failed");
   } finally {
-    loading.value = false;
+    if (seq === _loadSeq) loading.value = false;
   }
 };
 
@@ -275,6 +291,7 @@ const setSearch = () => {
 };
 
 const recordCash = async (inv) => {
+  if (_actionBusy.value) return;
   // A misclick must not become a ledger entry (undoing one takes
   // an audited reverse): confirm tenant + amount + method first.
   const method = methods[inv.id] || "cash";
@@ -286,7 +303,7 @@ const recordCash = async (inv) => {
     confirmLabel: t("adminBilling.recordPayment"),
     danger: false,
   });
-  if (!ok) return;
+  if (!ok || _actionBusy.value) return;
   recordingId.value = inv.id;
   message.value = "";
   error.value = "";
@@ -303,11 +320,12 @@ const recordCash = async (inv) => {
     // method) instead of a generic failure the admin cannot act on.
     error.value = err?.response?.data?.detail || t("adminBilling.failed");
   } finally {
-    recordingId.value = null;
+    if (recordingId.value === inv.id) recordingId.value = null;
   }
 };
 
 const voidInvoice = async (inv) => {
+  if (_actionBusy.value) return;
   // Voiding writes off the period (audited, reason required by the
   // backend): prompt for the reason, which doubles as confirmation.
   const reason = await prompt({
@@ -318,7 +336,7 @@ const voidInvoice = async (inv) => {
     confirmLabel: t("adminBilling.voidInvoice"),
     danger: true,
   });
-  if (!reason || !reason.trim()) return;
+  if (!reason || !reason.trim() || _actionBusy.value) return;
   voidingId.value = inv.id;
   message.value = "";
   error.value = "";
@@ -331,11 +349,12 @@ const voidInvoice = async (inv) => {
   } catch (err) {
     error.value = err?.response?.data?.detail || t("adminBilling.failed");
   } finally {
-    voidingId.value = null;
+    if (voidingId.value === inv.id) voidingId.value = null;
   }
 };
 
 const healInvoice = async (inv) => {
+  if (_actionBusy.value) return;
   // next24 heal surface: next25 A added the flag/banner + heal door
   // with an explicit corrected period end; uiux23-d moved admin
   // dialogs onto the app PromptModal. Integrator union: ask the
@@ -361,7 +380,7 @@ const healInvoice = async (inv) => {
     confirmLabel: t("adminBilling.healPeriod"),
     danger: false,
   });
-  if (!reason || !reason.trim()) return;
+  if (!reason || !reason.trim() || _actionBusy.value) return;
   healingId.value = inv.id;
   message.value = "";
   error.value = "";
@@ -375,11 +394,12 @@ const healInvoice = async (inv) => {
   } catch (err) {
     error.value = err?.response?.data?.detail || t("adminBilling.failed");
   } finally {
-    healingId.value = null;
+    if (healingId.value === inv.id) healingId.value = null;
   }
 };
 
 const reissueInvoice = async (inv) => {
+  if (_actionBusy.value) return;
   // Next25 A fresh: the reissue API exists since next19 but void
   // rows had no door back from this page, so an admin void was
   // final here. Prompt for the audited reason (app modal, uiux23-d).
@@ -391,7 +411,7 @@ const reissueInvoice = async (inv) => {
     confirmLabel: t("adminBilling.reissueInvoice"),
     danger: false,
   });
-  if (!reason || !reason.trim()) return;
+  if (!reason || !reason.trim() || _actionBusy.value) return;
   reissuingId.value = inv.id;
   message.value = "";
   error.value = "";
@@ -404,11 +424,12 @@ const reissueInvoice = async (inv) => {
   } catch (err) {
     error.value = err?.response?.data?.detail || t("adminBilling.failed");
   } finally {
-    reissuingId.value = null;
+    if (reissuingId.value === inv.id) reissuingId.value = null;
   }
 };
 
 const reversePayment = async (inv) => {
+  if (_actionBusy.value) return;
   // Next26 A carried: prompt for the audited reason, like void.
   // Integrator union (uiux23-d): app PromptModal, not window.prompt.
   const reason = await prompt({
@@ -419,7 +440,7 @@ const reversePayment = async (inv) => {
     confirmLabel: t("adminBilling.reversePayment"),
     danger: true,
   });
-  if (!reason || !reason.trim()) return;
+  if (!reason || !reason.trim() || _actionBusy.value) return;
   reversingId.value = inv.id;
   message.value = "";
   error.value = "";
@@ -432,11 +453,12 @@ const reversePayment = async (inv) => {
   } catch (err) {
     error.value = err?.response?.data?.detail || t("adminBilling.failed");
   } finally {
-    reversingId.value = null;
+    if (reversingId.value === inv.id) reversingId.value = null;
   }
 };
 
 const healAmount = async (inv) => {
+  if (_actionBusy.value) return;
   // Next27 A fresh: prompt for the corrected amount, then the
   // audited reason, like heal-period. Integrator union (uiux23-d):
   // app PromptModal, not window.prompt.
@@ -457,7 +479,7 @@ const healAmount = async (inv) => {
     confirmLabel: t("adminBilling.healAmount"),
     danger: false,
   });
-  if (!reason || !reason.trim()) return;
+  if (!reason || !reason.trim() || _actionBusy.value) return;
   healingAmountId.value = inv.id;
   message.value = "";
   error.value = "";
@@ -471,7 +493,7 @@ const healAmount = async (inv) => {
   } catch (err) {
     error.value = err?.response?.data?.detail || t("adminBilling.failed");
   } finally {
-    healingAmountId.value = null;
+    if (healingAmountId.value === inv.id) healingAmountId.value = null;
   }
 };
 
