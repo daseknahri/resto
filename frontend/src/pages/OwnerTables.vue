@@ -289,20 +289,20 @@
               <AppIcon name="copy" class="owner-table-icon" aria-hidden="true" />
               {{ t("ownerTables.copyQr") }}
             </button>
-            <button class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs disabled:opacity-60" :disabled="togglingId === table.id" @click.stop="toggleTable(table)">
+            <button class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs disabled:opacity-60" :disabled="togglingId !== null || deletingId !== null" @click.stop="toggleTable(table)">
               {{ togglingId === table.id ? t("ownerTables.loading") : table.is_active ? t("ownerTables.disable") : t("ownerTables.enable") }}
             </button>
             <button class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs" @click.stop="printSingleTable(table)">
               <AppIcon name="print" class="owner-table-icon" aria-hidden="true" />
               {{ t("ownerTables.printSingle") }}
             </button>
-            <button class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs" @click.stop="openRename(table)">
+            <button class="ui-btn-outline owner-table-btn px-3 py-1.5 text-xs" :disabled="setupBusy" @click.stop="openRename(table)">
               {{ t("ownerTables.rename") }}
             </button>
           </div>
           <!-- POS-UX-44: destructive action lives apart from the copy buttons. -->
           <div class="mt-2.5 border-t border-slate-800/60 pt-2.5">
-            <button class="ui-btn-outline owner-table-btn w-full px-3 py-1.5 text-xs text-red-300 hover:border-red-400/60 disabled:opacity-60" :disabled="deletingId === table.id" @click.stop="removeTable(table)">
+            <button class="ui-btn-outline owner-table-btn w-full px-3 py-1.5 text-xs text-red-300 hover:border-red-400/60 disabled:opacity-60" :disabled="deletingId !== null || togglingId !== null" @click.stop="removeTable(table)">
               {{ t("ownerTables.delete") }}
             </button>
           </div>
@@ -326,16 +326,16 @@
             <AppIcon name="print" class="owner-table-icon" aria-hidden="true" />
             {{ t("ownerTables.printSingle") }}
           </button>
-          <button class="ui-btn-outline px-3 py-1.5 text-xs" @click.stop="openRename(table)">
+          <button class="ui-btn-outline px-3 py-1.5 text-xs" :disabled="setupBusy" @click.stop="openRename(table)">
             {{ t("ownerTables.rename") }}
           </button>
-          <button class="ui-btn-outline px-3 py-1.5 text-xs disabled:opacity-60" :disabled="togglingId === table.id" @click.stop="toggleTable(table)">
+          <button class="ui-btn-outline px-3 py-1.5 text-xs disabled:opacity-60" :disabled="togglingId !== null || deletingId !== null" @click.stop="toggleTable(table)">
             {{ togglingId === table.id ? t("ownerTables.loading") : table.is_active ? t("ownerTables.disable") : t("ownerTables.enable") }}
           </button>
         </div>
         <!-- POS-UX-44: destructive action lives apart from the copy buttons. -->
         <div class="no-print mt-2 flex justify-end border-t border-slate-800/60 pt-2">
-          <button class="ui-btn-outline px-3 py-1.5 text-xs text-red-300 hover:border-red-400/60 disabled:opacity-60" :disabled="deletingId === table.id" @click.stop="removeTable(table)">
+          <button class="ui-btn-outline px-3 py-1.5 text-xs text-red-300 hover:border-red-400/60 disabled:opacity-60" :disabled="deletingId !== null || togglingId !== null" @click.stop="removeTable(table)">
             {{ t("ownerTables.delete") }}
           </button>
         </div>
@@ -662,6 +662,15 @@ const tableStatusDotClass = (status) => TABLE_STATUS_DOT_CLASSES[status] || TABL
 const tableShortUrl = (table) => `${typeof window === "undefined" ? "" : window.location.origin}/t/${encodeURIComponent(table.slug)}`;
 const tableQrSrc = (table) => qrDataUrls.value[table.id] || "";
 
+// Heavy50-A: fetch + QR-batch sequence guards — a slow refresh
+// landing after a toggle/delete/rename overwrote the mutated list
+// (deleted table resurrected), and a slow QR batch overwrote the
+// newer batch's codes. Only the latest may apply; a successful
+// local mutation invalidates fetches in flight.
+let _fetchSeq = 0;
+let _qrSeq = 0;
+const _invalidateFetch = () => { _fetchSeq += 1; loading.value = false; updating.value = false; };
+
 const generateQrForTable = async (table) => {
   if (!table?.id) return false;
   // R9-17: an inactive table's code is dead (the table page 404s it) — never
@@ -691,6 +700,7 @@ const generateQrForTable = async (table) => {
 };
 
 const generateQrBatch = async () => {
+  const seq = ++_qrSeq;
   const rows = Array.isArray(tables.value) ? tables.value : [];
   const nextQrs = {};
   const QRCode = (await import("qrcode")).default;  // lazy — load the QR lib once per batch
@@ -710,7 +720,7 @@ const generateQrBatch = async () => {
       // Keep card usable even if one QR render fails.
     }
   }
-  qrDataUrls.value = nextQrs;
+  if (seq === _qrSeq) qrDataUrls.value = nextQrs;
 };
 
 const applyTables = async (list) => {
@@ -719,9 +729,11 @@ const applyTables = async (list) => {
 };
 
 const fetchTables = async () => {
+  const seq = ++_fetchSeq;
   const cached = readCache(TABLES_CACHE_KEY);
   if (cached) {
     await applyTables(cached);
+    if (seq !== _fetchSeq) return;
     if (isFresh(TABLES_CACHE_KEY, TABLES_TTL_MS)) return;
     updating.value = true;
   } else {
@@ -730,19 +742,24 @@ const fetchTables = async () => {
   error.value = "";
   try {
     const { data } = await api.get("/tables/");
+    if (seq !== _fetchSeq) return;
     const list = Array.isArray(data) ? data : [];
     await applyTables(list);
+    if (seq !== _fetchSeq) return;
     writeCache(TABLES_CACHE_KEY, list);
   } catch (err) {
+    if (seq !== _fetchSeq) return;
     if (!cached) error.value = parseError(err, t("ownerTables.loadFailed"));
   } finally {
-    loading.value = false;
-    updating.value = false;
+    if (seq === _fetchSeq) {
+      loading.value = false;
+      updating.value = false;
+    }
   }
 };
 
 const createTable = async () => {
-  if (creating.value) return;
+  if (setupBusy.value) return;
   if (!newTable.label.trim()) {
     error.value = t("ownerTables.labelRequired");
     errorField.value = "label";
@@ -775,7 +792,7 @@ const createTable = async () => {
 };
 
 const generateTables = async () => {
-  if (generating.value) return;
+  if (setupBusy.value) return;
   if (!bulk.prefix.trim()) {
     error.value = t("ownerTables.prefixRequired");
     errorField.value = "prefix";
@@ -793,22 +810,25 @@ const generateTables = async () => {
     toast.show(error.value, "error");
     return;
   }
+  // Heavy50-A: arm generating BEFORE the confirm — it was set only
+  // after, so a double click opened two confirms and both fired a
+  // bulk POST. Payload is captured up front for the same reason.
+  const payload = {
+    prefix: bulk.prefix.trim(),
+    start: Number(bulk.start) || 1,
+    count: Number(bulk.count) || 1,
+    position_start: Number(bulk.position_start) || 0,
+    is_active: bulk.is_active === true,
+  };
+  generating.value = true;
   const ok = await confirm({
-    title: t("ownerTables.generateConfirm", { count, prefix: bulk.prefix.trim() }),
+    title: t("ownerTables.generateConfirm", { count, prefix: payload.prefix }),
     confirmLabel: t("ownerTables.generate"),
   });
-  if (!ok) return;
-  generating.value = true;
+  if (!ok) { generating.value = false; return; }
   error.value = "";
   errorField.value = "";
   try {
-    const payload = {
-      prefix: bulk.prefix.trim(),
-      start: Number(bulk.start) || 1,
-      count: Number(bulk.count) || 1,
-      position_start: Number(bulk.position_start) || 0,
-      is_active: bulk.is_active === true,
-    };
     const { data } = await api.post("/tables/bulk-generate/", payload);
     toast.show(data?.detail || t("ownerTables.generated"), "success");
     bustCache(TABLES_CACHE_KEY);
@@ -828,25 +848,34 @@ const generateTables = async () => {
 };
 
 const toggleTable = async (table) => {
-  if (togglingId.value === table.id) return;
+  // Heavy50-A: serialize across rows/actions — the single togglingId
+  // was overwritten by a second row (two PUTs racing, first finally
+  // re-enabled the second mid-PUT) and toggle/delete/rename raced
+  // each other with stale spreads.
+  if (togglingId.value !== null || deletingId.value !== null || setupBusy.value) return;
   togglingId.value = table.id;
   try {
     await api.put(`/tables/${table.id}/`, {
       ...table,
       is_active: !table.is_active,
     });
+    _invalidateFetch();
     table.is_active = !table.is_active;
     writeCache(TABLES_CACHE_KEY, tables.value);
     toast.show(table.is_active ? t("ownerTables.enabledToast") : t("ownerTables.disabledToast"), "success");
   } catch (err) {
     toast.show(parseError(err, t("ownerTables.updateFailed")), "error");
   } finally {
-    togglingId.value = null;
+    if (togglingId.value === table.id) togglingId.value = null;
   }
 };
 
 const removeTable = async (table) => {
-  if (deletingId.value === table.id) return;
+  // Heavy50-A: arm deletingId BEFORE the confirm and serialize
+  // against toggle/setup — the confirm was unarmed, so a second
+  // delete/toggle raced it from stale state.
+  if (deletingId.value !== null || togglingId.value !== null || setupBusy.value) return;
+  deletingId.value = table.id;
   const ok = await confirm({
     title: t("ownerTables.deleteConfirm", { label: table.label }),
     // POS-UX-47: the /tables/ list now carries open_orders per table, so the
@@ -858,17 +887,17 @@ const removeTable = async (table) => {
     confirmLabel: t("ownerTables.delete"),
     danger: true,
   });
-  if (!ok) return;
-  deletingId.value = table.id;
+  if (!ok) { if (deletingId.value === table.id) deletingId.value = null; return; }
   try {
     await api.delete(`/tables/${table.id}/`);
+    _invalidateFetch();
     tables.value = tables.value.filter((item) => item.id !== table.id);
     writeCache(TABLES_CACHE_KEY, tables.value);
     toast.show(t("ownerTables.deleted"), "success");
   } catch (err) {
     toast.show(parseError(err, t("ownerTables.deleteFailed")), "error");
   } finally {
-    deletingId.value = null;
+    if (deletingId.value === table.id) deletingId.value = null;
   }
 };
 
@@ -876,6 +905,9 @@ const removeTable = async (table) => {
 // immutable (TableLinkSerializer.update pops it), so the printed QR code and
 // short link keep working — only the label changes.
 const openRename = (table) => {
+  // Heavy50-A: no form switch while create/bulk/rename is in flight
+  // (the completion force-closed the newly opened form).
+  if (setupBusy.value) return;
   _setupTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   error.value = "";
   errorField.value = "";
@@ -887,7 +919,8 @@ const openRename = (table) => {
 };
 
 const renameTable = async () => {
-  if (!renameTarget.value || renaming.value) return;
+  if (!renameTarget.value || setupBusy.value) return;
+  if (togglingId.value !== null || deletingId.value !== null) return;
   const label = renameLabel.value.trim();
   if (!label) {
     error.value = t("ownerTables.labelRequired");
@@ -899,15 +932,17 @@ const renameTable = async () => {
     closeSetup();
     return;
   }
+  const target = renameTarget.value;
   renaming.value = true;
   error.value = "";
   errorField.value = "";
   try {
-    await api.put(`/tables/${renameTarget.value.id}/`, {
-      ...renameTarget.value,
+    await api.put(`/tables/${target.id}/`, {
+      ...target,
       label,
     });
-    renameTarget.value.label = label;
+    _invalidateFetch();
+    target.label = label;
     writeCache(TABLES_CACHE_KEY, tables.value);
     toast.show(t("ownerTables.renamed"), "success");
     closeSetup(true);
@@ -1199,6 +1234,7 @@ const printSingleTable = async (table) => {
 let _setupTriggerEl = null;
 
 const openSetup = (mode = "create") => {
+  if (setupBusy.value) return;
   _setupTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   error.value = "";
   errorField.value = "";

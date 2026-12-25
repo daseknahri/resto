@@ -68,7 +68,8 @@
           </button>
           <button
             class="ui-btn-outline ui-press inline-flex items-center gap-1 px-3 py-1.5 text-xs"
-            @click="creating = false"
+            :disabled="busy"
+            @click="cancelCreate"
           >
             {{ t('common.cancel') }}
           </button>
@@ -128,6 +129,7 @@
             :aria-label="editId === s.id ? `${t('common.close')} ${s.name}` : `${t('common.edit')} ${s.name}`"
             :aria-expanded="editId === s.id"
             :aria-controls="`section-edit-${s.id}`"
+            :disabled="busy"
             @click="toggleEdit(s, $event.currentTarget)"
           >
             <AppIcon name="pencil" class="h-3.5 w-3.5" aria-hidden="true" />
@@ -136,7 +138,8 @@
           <button
             class="ui-btn-outline ui-press ui-touch-target inline-flex items-center gap-1 px-2.5 py-1 text-xs text-red-300 border-[var(--color-danger)]/25 hover:border-[var(--color-danger)]/50"
             :aria-label="`${t('common.delete')} ${s.name}`"
-            @click="deletingId = s.id"
+            :disabled="busy"
+            @click="openDelete(s)"
           >
             <AppIcon name="trash" class="h-3.5 w-3.5" aria-hidden="true" />
             <span class="hidden sm:inline">{{ t('common.delete') }}</span>
@@ -239,6 +242,7 @@
             </button>
             <button
               class="ui-btn-outline ui-press inline-flex items-center gap-1 px-3 py-1.5 text-xs"
+              :disabled="busy"
               @click="cancelEdit"
             >
               {{ t('common.cancel') }}
@@ -286,45 +290,74 @@ const editServers = ref([]);
 const editTables = ref([]);
 let _editTriggerEl = null;
 
+// Heavy50-A: fetch sequence guards — a slow initial/retry fetch
+// landing after a create/save/delete overwrote the mutated list
+// (new section wiped, deleted section resurrected), and the first
+// retry to finish cleared `loading` for a newer one still pending.
+// Only the latest fetch may apply; a successful mutation
+// invalidates fetches in flight.
+let _sectionsSeq = 0;
+let _staffSeq = 0;
+let _loadSeq = 0;
+const _invalidateFetch = () => { _sectionsSeq += 1; _loadSeq += 1; loading.value = false; };
+
 const fetchSections = async () => {
+  const seq = ++_sectionsSeq;
   sectionsError.value = false;
   try {
     const { data } = await api.get('/owner/sections/');
+    if (seq !== _sectionsSeq) return;
     sections.value = data.sections || [];
   } catch {
+    if (seq !== _sectionsSeq) return;
     sectionsError.value = true;
   }
 };
 
 const fetchStaff = async () => {
+  const seq = ++_staffSeq;
   staffError.value = false;
   try {
     const { data } = await api.get('/owner/staff/');
+    if (seq !== _staffSeq) return;
     staff.value = data.staff || data.results || (Array.isArray(data) ? data : []);
   } catch {
+    if (seq !== _staffSeq) return;
     staffError.value = true;
   }
 };
 
 // Retry both loads after a failure (also the mount path).
 const retryLoad = async () => {
+  const seq = ++_loadSeq;
   loading.value = true;
   await Promise.all([fetchSections(), fetchStaff()]);
-  loading.value = false;
+  if (seq === _loadSeq) loading.value = false;
 };
 
 const startCreate = () => {
+  // Heavy50-A: no create/edit/delete switch while a mutation is in
+  // flight — toggleEdit switched the form mid-save (completion
+  // wiped the new edit) and the delete panel opened mid-DELETE.
+  if (busy.value) return;
   creating.value = true;
   newName.value = '';
   newColor.value = '#f59e0b';
   nextTick(() => newNameInputRef.value?.focus());
 };
 
+const cancelCreate = () => {
+  if (busy.value) return;
+  creating.value = false;
+};
+
 const createSection = async () => {
   if (!newName.value.trim() || busy.value) return;
+  const payload = { name: newName.value.trim(), color: newColor.value };
   busy.value = true;
   try {
-    await api.post('/owner/sections/', { name: newName.value.trim(), color: newColor.value });
+    await api.post('/owner/sections/', payload);
+    _invalidateFetch();
     creating.value = false;
     await fetchSections();
   } catch {
@@ -335,6 +368,7 @@ const createSection = async () => {
 };
 
 const toggleEdit = (s, triggerEl) => {
+  if (busy.value) return;
   if (editId.value === s.id) { editId.value = null; return; }
   _editTriggerEl = triggerEl || null;
   editId.value = s.id;
@@ -345,21 +379,25 @@ const toggleEdit = (s, triggerEl) => {
 };
 
 const cancelEdit = () => {
+  if (busy.value) return;
   editId.value = null;
   nextTick(() => { _editTriggerEl?.focus(); _editTriggerEl = null; });
 };
 
 const saveSection = async (s) => {
   if (busy.value || !editName.value.trim()) return;
+  const sectionId = s.id;
+  const payload = {
+    name: editName.value.trim(),
+    color: editColor.value,
+    table_ids: [...editTables.value],
+    server_user_ids: [...editServers.value],
+  };
   busy.value = true;
   try {
-    await api.patch(`/owner/sections/${s.id}/`, {
-      name: editName.value.trim(),
-      color: editColor.value,
-      table_ids: editTables.value,
-      server_user_ids: editServers.value,
-    });
-    editId.value = null;
+    await api.patch(`/owner/sections/${sectionId}/`, payload);
+    _invalidateFetch();
+    if (editId.value === sectionId) editId.value = null;
     nextTick(() => { _editTriggerEl?.focus(); _editTriggerEl = null; });
     await fetchSections();
   } catch {
@@ -370,15 +408,24 @@ const saveSection = async (s) => {
 };
 
 const deletingId = ref(null);
+const openDelete = (s) => {
+  if (busy.value) return;
+  deletingId.value = s.id;
+};
 const removeSection = async (s) => {
+  // Heavy50-A: removeSection had no busy guard at all — a
+  // double-click fired two DELETEs and a second row's panel could
+  // open mid-DELETE. Serialize on the shared busy lock.
+  if (busy.value) return;
   busy.value = true;
   try {
     await api.delete(`/owner/sections/${s.id}/`);
-    deletingId.value = null;
+    _invalidateFetch();
+    if (deletingId.value === s.id) deletingId.value = null;
     await fetchSections();
   } catch {
     toast.show(t('ownerSections.deleteError'), 'error');
-    deletingId.value = null;
+    if (deletingId.value === s.id) deletingId.value = null;
   } finally {
     busy.value = false;
   }
