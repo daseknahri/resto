@@ -487,7 +487,9 @@ const fetch86Dishes = async () => {
 };
 
 const toggle86Dish = async (dish) => {
-  if (eightySixTogglingId.value === dish.id) return;
+  // Heavy42-A: serialize (single lock was overwritten by a second
+  // toggle, then cleared by the first finally — mid-PATCH re-toggle).
+  if (eightySixTogglingId.value !== null) return;
   eightySixTogglingId.value = dish.id;
   const newVal = !dish.is_available;
   try {
@@ -502,7 +504,7 @@ const toggle86Dish = async (dish) => {
       toast.show(t("kitchen.eightySixToggleFailed"), "error");
     }
   } finally {
-    eightySixTogglingId.value = null;
+    if (eightySixTogglingId.value === dish.id) eightySixTogglingId.value = null;
   }
 };
 

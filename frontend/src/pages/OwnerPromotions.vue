@@ -314,7 +314,9 @@ const openCreate = () => {
 };
 
 const togglePromoActive = async (promo) => {
-  if (togglingId.value === promo.id) return;
+  // Heavy42-A: serialize (single lock overwritten/cleared cross-toggle;
+  // optimistic flip + out-of-order PATCHes could leave server != UI).
+  if (togglingId.value !== null) return;
   togglingId.value = promo.id;
   // Optimistic update
   promo.is_active = !promo.is_active;
@@ -326,7 +328,7 @@ const togglePromoActive = async (promo) => {
     promo.is_active = !promo.is_active;
     toast.show(t('ownerPromotions.toggleActiveFailed'), 'error');
   } finally {
-    togglingId.value = null;
+    if (togglingId.value === promo.id) togglingId.value = null;
   }
 };
 

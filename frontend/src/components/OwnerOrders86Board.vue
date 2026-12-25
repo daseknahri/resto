@@ -50,14 +50,14 @@
               <button
                 v-if="hasAvailable"
                 class="ui-press rounded-full border border-red-500/40 px-2.5 py-1 text-[10px] font-semibold text-red-300 hover:bg-red-500/10 disabled:opacity-50"
-                :disabled="markingUnavailable"
+                :disabled="markingUnavailable || resetting || togglingId !== null"
                 @click="emit('markAllUnavailable')"
               >{{ markingUnavailable ? t('common.loading') : t('kitchen.markAllUnavailable') }}</button>
               <span v-else />
               <button
                 v-if="soldOutCount > 0"
                 class="ui-press rounded-full border border-emerald-500/40 px-2.5 py-1 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50"
-                :disabled="resetting"
+                :disabled="resetting || markingUnavailable || togglingId !== null"
                 @click="emit('resetAll')"
               >{{ resetting ? t('common.loading') : t('ownerHome.resetAllAvailable') }}</button>
             </div>
@@ -88,7 +88,7 @@
                   :class="dish.is_available
                     ? 'border-emerald-500/40 text-emerald-300 hover:border-red-400/50 hover:bg-red-500/10 hover:text-red-300'
                     : 'border-red-500/40 bg-red-500/10 text-red-300 hover:border-emerald-400/50 hover:bg-emerald-500/10 hover:text-emerald-300'"
-                  :disabled="togglingId === dish.id"
+                  :disabled="togglingId !== null || markingUnavailable || resetting"
                   :aria-checked="dish.is_available"
                   :aria-busy="togglingId === dish.id"
                   :aria-label="`${dish.name} — ${dish.is_available ? t('kitchen.eightySixAvailable') : t('kitchen.eightySixSoldOut')}`"

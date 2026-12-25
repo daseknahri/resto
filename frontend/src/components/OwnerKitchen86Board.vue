@@ -71,7 +71,7 @@
                   :class="dish.is_available
                     ? 'border-emerald-500/40 text-emerald-300 hover:border-red-400/50 hover:bg-red-500/10 hover:text-red-300'
                     : 'border-red-500/40 bg-red-500/10 text-red-300 hover:border-emerald-400/50 hover:bg-emerald-500/10 hover:text-emerald-300'"
-                  :disabled="togglingId === dish.id"
+                  :disabled="togglingId !== null"
                   :aria-checked="dish.is_available"
                   :aria-busy="togglingId === dish.id"
                   :aria-label="`${dish.name} — ${dish.is_available ? t('kitchen.eightySixAvailable') : t('kitchen.eightySixSoldOut')}`"
