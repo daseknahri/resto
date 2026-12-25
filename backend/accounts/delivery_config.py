@@ -23,14 +23,41 @@ _CENT = Decimal("0.01")
 _ZERO = Decimal("0.00")
 
 
+def _typed_money(value):
+    """Quantized Decimal for cfg/payout money, None if typed text
+    is respelled or sub-cent (next66 C, next65 residual).
+
+    Decimal(str(...)).quantize(HALF_UP) coerced underscore (2_0),
+    exponent (1e1) and Arabic-Indic/fullwidth cfg text and rounded
+    sub-cent text (20.005 -> 20.01), silently moving min-payout /
+    return-pct. Plain exact decimal text only for strings;
+    int/float/computed Decimal keep the quantize (internal math).
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        body = text[1:] if text[:1] in "+-" else text
+        if not text.isascii() or body.count(".") > 1 \
+                or not body.replace(".", "", 1).isdigit():
+            return None
+        try:
+            amount = Decimal(text)
+            quantized = amount.quantize(_CENT)
+        except Exception:
+            return None
+        return quantized if amount == quantized else None
+    try:
+        return Decimal(str(value or "0")).quantize(
+            _CENT, rounding=ROUND_HALF_UP)
+    except Exception:
+        return None
+
+
 def _money(value) -> Decimal:
     if isinstance(value, bool) or not isinstance(
             value, (int, float, str, Decimal)):
         return _ZERO
-    try:
-        amount = Decimal(str(value or "0")).quantize(
-            _CENT, rounding=ROUND_HALF_UP)
-    except Exception:
+    amount = _typed_money(value)
+    if amount is None:
         return _ZERO
     # Next18 C fresh: a negative stored payout passed through, so
     # the fee_only no-show rule stamped negative pay. Payout money
@@ -46,10 +73,8 @@ def _cfg_money(value, default) -> Decimal:
     if isinstance(value, bool) or not isinstance(
             value, (int, float, str, Decimal)):
         return Decimal(default)
-    try:
-        amount = Decimal(str(value).strip()).quantize(
-            _CENT, rounding=ROUND_HALF_UP)
-    except Exception:
+    amount = _typed_money(value)
+    if amount is None:
         return Decimal(default)
     return amount if amount.is_finite() else Decimal(default)
 
