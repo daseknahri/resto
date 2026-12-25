@@ -1830,8 +1830,17 @@ def _strict_admin_delivery_decimal(raw, maximum):
     if isinstance(raw, bool) or isinstance(raw, (list, dict)) \
             or raw is None:
         return None
-    if isinstance(raw, str) and ("_" in raw or not raw.isascii()):
-        return None
+    # Next69 A fresh: the underscore/non-ASCII check still let
+    # exponent text (1e1, 1.05e1) through Decimal(), setting an
+    # admin delivery fee / commission at a value never typed in
+    # plain form. Plain decimal text only for string values;
+    # JSON numbers unchanged.
+    if isinstance(raw, str):
+        _text = raw.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return None
     try:
         parsed = _Dec(str(raw))
         val = parsed.quantize(_Dec("0.01"))
