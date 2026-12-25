@@ -8801,12 +8801,35 @@ _FLASH_SALE_MAX_REDEMPTIONS_ERROR = (
 _FLASH_SALE_MAX_REDEMPTIONS_INVALID = object()
 
 
+def _strict_flash_sale_text(raw, max_length):
+    """Stripped flash-sale text within max_length, or None.
+
+    Next62 B fresh (next61 residual): name/description had no
+    length bound at create/PATCH, so overlong text hit the
+    varchar(100)/(300) column as a 500. Refuse overlong, never
+    truncate; None reads as blank (description default).
+    """
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if len(text) > max_length:
+        return None
+    return text
+
+
 def _parse_flash_sale_max_redemptions(raw):
-    """Parse max_redemptions: omitted/empty → None (unlimited); a positive integer
-    → int; anything else (0, negative, fractional, non-numeric, bool) → the
+    """Parse max_redemptions: omitted/empty -> None (unlimited); a positive integer
+    -> int; anything else (0, negative, fractional, non-numeric, bool) -> the
     _INVALID sentinel. Shared by POST and PATCH so both reject the values that
     used to hit the PositiveIntegerField DB constraint (500) or silently become
-    unlimited (0 is falsy → None)."""
+    unlimited (0 is falsy -> None).
+
+    Next62 B: int() also coerced underscore/non-ASCII/signed text
+    and accepted values past the int4 column. Plain ASCII digit
+    text / ints in [1, 2**31 - 1] only.
+    """
     if raw is None or raw == "":
         return None
     if isinstance(raw, bool):
@@ -8815,28 +8838,41 @@ def _parse_flash_sale_max_redemptions(raw):
         if not raw.is_integer():
             return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
         raw = int(raw)
-    try:
-        value = int(raw) if isinstance(raw, str) else raw
-    except (TypeError, ValueError):
-        return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
-        return value
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text.isascii() or not text.isdigit() or len(text) > 10:
+            return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
+        raw = int(text)
+    if isinstance(raw, int) and 1 <= raw <= 2 ** 31 - 1:
+        return raw
     return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
 
 
 def _parse_flash_sale_discount(raw):
     """Return ``raw`` as a Decimal percentage in (0, 100], or ``None`` if it is not a number
     or out of range. Shared by the flash-sale create (POST) and edit (PATCH) so both enforce
-    the same bound — a bad value would otherwise render a nonsense discount badge."""
-    from decimal import Decimal
+    the same bound - a bad value would otherwise render a nonsense discount badge.
+
+    Next62 B: Decimal() coerced underscore/non-ASCII text and a
+    sub-cent percentage (10.005) was silently rounded by the
+    numeric(5,2) column. Exact 2dp only; refuse, never round.
+    """
+    from decimal import Decimal, InvalidOperation
+    if isinstance(raw, bool) or raw is None \
+            or isinstance(raw, (list, dict)):
+        return None
+    if isinstance(raw, str) and ("_" in raw or not raw.isascii()):
+        return None
     try:
-        discount = Decimal(str(raw))
-        if 0 < discount <= 100:
-            return discount
-    except Exception:
-        # Not a number (or NaN, whose comparison raises InvalidOperation) → rejected below.
-        pass
-    return None
+        discount = Decimal(
+            raw.strip() if isinstance(raw, str) else str(raw))
+        quantized = discount.quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not discount.is_finite() or discount != quantized \
+            or not (0 < quantized <= 100):
+        return None
+    return quantized
 
 
 class AdminFlashSaleListCreateView(APIView):
@@ -8881,6 +8917,20 @@ class AdminFlashSaleListCreateView(APIView):
             return Response(
                 {"detail": "is_active must be a boolean."}, status=400)
 
+        # Next62 B: refuse overlong name/description (column
+        # parity 100/300) instead of a varchar-overflow 500.
+        _name = _strict_flash_sale_text(data.get("name"), 100)
+        if not _name:
+            return Response(
+                {"detail": "name must be 100 characters or fewer."},
+                status=400)
+        _description = _strict_flash_sale_text(
+            data.get("description"), 300)
+        if _description is None:
+            return Response(
+                {"detail": "description must be 300 characters or fewer."},
+                status=400)
+
         discount = _parse_flash_sale_discount(data["discount_value"])
         if discount is None:
             return Response({"detail": _FLASH_SALE_DISCOUNT_ERROR}, status=400)
@@ -8899,8 +8949,8 @@ class AdminFlashSaleListCreateView(APIView):
 
         with schema_context("public"):
             fs = PlatformFlashSale.objects.create(
-                name=data["name"],
-                description=data.get("description", ""),
+                name=_name,
+                description=_description,
                 discount_value=discount,
                 active_from=active_from,
                 active_until=active_until,
@@ -8989,11 +9039,24 @@ class AdminFlashSaleDetailView(APIView):
                 return Response(
                     {"detail": "is_active must be a boolean."}, status=400)
 
+            # Next62 B: refuse overlong/blank name and overlong
+            # description before any assignment (column parity).
             if "name" in data:
-                fs.name = data["name"]
+                _name = _strict_flash_sale_text(data["name"], 100)
+                if not _name:
+                    return Response(
+                        {"detail": "name must be 100 characters or fewer."},
+                        status=400)
+                fs.name = _name
                 update_fields.append("name")
             if "description" in data:
-                fs.description = data["description"]
+                _description = _strict_flash_sale_text(
+                    data["description"], 300)
+                if _description is None:
+                    return Response(
+                        {"detail": "description must be 300 characters or fewer."},
+                        status=400)
+                fs.description = _description
                 update_fields.append("description")
             if "discount_value" in data:
                 # Same 0 < value <= 100 bound as the create path (POST).
