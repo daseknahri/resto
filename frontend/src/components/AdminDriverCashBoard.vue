@@ -90,14 +90,16 @@
             <button
               type="button"
               class="ui-btn-outline ui-press min-h-[44px] px-4 py-2 text-sm"
-              @click="confirming = { id: handIn.id, action: 'confirm' }"
+              :disabled="confirmingBusy"
+              @click="openConfirm(handIn, 'confirm')"
             >
               {{ t('adminDrivers.cashConfirmStartCta') }}
             </button>
             <button
               type="button"
               class="ui-btn-outline ui-press min-h-[44px] px-3 py-2 text-sm"
-              @click="confirming = { id: handIn.id, action: 'reject' }"
+              :disabled="confirmingBusy"
+              @click="openConfirm(handIn, 'reject')"
             >
               {{ t('adminDrivers.cashRejectStartCta') }}
             </button>
@@ -136,6 +138,10 @@ const confirming = ref(null); // { id, action: 'confirm' | 'reject' }
 const confirmingBusy = ref(false);
 const actionError = ref('');
 const topupAttentionCount = ref(0);
+// Heavy54-A: sequence guard so a slow earlier board fetch (double-tapped
+// retry, or one started before an action POST) cannot overwrite the
+// newer board or hide it behind a stale error.
+let boardSeq = 0;
 
 const totalOutstanding = computed(() =>
   rows.value.reduce((sum, r) => sum + (r.cashHeld || 0), 0),
@@ -169,10 +175,12 @@ const normalizeRow = (raw, pendingByDriver, boardDeadline) => {
 };
 
 const fetchBoard = async () => {
+  const seq = ++boardSeq;
   loading.value = true;
   loadError.value = false;
   try {
     const { data } = await api.get('/admin/driver-cash/');
+    if (seq !== boardSeq) return;
     const list = Array.isArray(data) ? data : data?.drivers || data?.results || [];
     const pendingByDriver = new Map();
     for (const h of data?.pending_handins || []) {
@@ -188,20 +196,32 @@ const fetchBoard = async () => {
       : 0;
     unavailable.value = false;
   } catch (err) {
+    if (seq !== boardSeq) return;
     if (err?.response?.status === 404) unavailable.value = true;
     else loadError.value = true;
   } finally {
-    loading.value = false;
+    if (seq === boardSeq) loading.value = false;
   }
+};
+
+// Heavy54-A: the confirming panel must not switch rows while an action
+// POST is in flight (its completion then cleared the new row's panel).
+const openConfirm = (handIn, action) => {
+  if (confirmingBusy.value) return;
+  actionError.value = '';
+  confirming.value = { id: handIn.id, action };
 };
 
 const actOnHandIn = async (handIn, action) => {
   if (!handIn || confirmingBusy.value) return;
+  const handInId = handIn.id;
   confirmingBusy.value = true;
   actionError.value = '';
   try {
-    await api.post(`/admin/driver-cash/handins/${handIn.id}/action/`, { action });
-    confirming.value = null;
+    await api.post(`/admin/driver-cash/handins/${handInId}/action/`, { action });
+    if (confirming.value?.id === handInId && confirming.value?.action === action) {
+      confirming.value = null;
+    }
     toast.show(
       t(action === 'confirm' ? 'adminDrivers.cashConfirmDone' : 'adminDrivers.cashRejectDone'),
       'success',

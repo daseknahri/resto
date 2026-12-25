@@ -281,6 +281,10 @@ const refreshedAt = ref('');
 const health = ref(null);
 const healthLoading = ref(false);
 const healthError = ref(false);
+// Heavy54-A: sequence guards so slow earlier refresh/health responses
+// (double-tapped retry) cannot overwrite newer data/status.
+let refreshSeq = 0;
+let healthSeq = 0;
 
 const healthStatusLabel = computed(() => {
   if (!health.value) return '—';
@@ -301,19 +305,21 @@ const checkColor = (check) => {
 };
 
 const fetchHealth = async () => {
+  const seq = ++healthSeq;
   healthLoading.value = true;
   healthError.value = false;
   try {
     const res = await api.get('/health/');
+    if (seq !== healthSeq) return;
     if (!res.data || typeof res.data.status !== 'string') {
       healthError.value = true;
       return;
     }
     health.value = res.data;
   } catch {
-    healthError.value = true;
+    if (seq === healthSeq) healthError.value = true;
   } finally {
-    healthLoading.value = false;
+    if (seq === healthSeq) healthLoading.value = false;
   }
 };
 
@@ -344,13 +350,16 @@ const currency = (val) => {
 };
 
 const refresh = async () => {
+  const seq = ++refreshSeq;
+  const periodValue = period.value;
   loading.value = true;
   fetchError.value = false;
   try {
     // A-15: all-time sends no params, so the default request is unchanged.
-    const res = period.value === 'all'
+    const res = periodValue === 'all'
       ? await api.get('/admin/platform-analytics/')
-      : await api.get('/admin/platform-analytics/', { params: { period: period.value } });
+      : await api.get('/admin/platform-analytics/', { params: { period: periodValue } });
+    if (seq !== refreshSeq) return;
     data.value = res.data;
     // NOTE: dateStyle/timeStyle cannot be combined with timeZoneName — the Intl spec
     // mandates a TypeError for that combination (in every compliant engine, browsers
@@ -366,13 +375,15 @@ const refresh = async () => {
     const stamp = generatedAt && !Number.isNaN(generatedAt.getTime()) ? generatedAt : new Date();
     refreshedAt.value = new Intl.DateTimeFormat(currentLocale.value, { dateStyle: 'short', timeStyle: 'short' }).format(stamp);
   } catch {
-    fetchError.value = true;
+    if (seq === refreshSeq) fetchError.value = true;
   } finally {
-    loading.value = false;
+    if (seq === refreshSeq) loading.value = false;
   }
   // Health refreshes with the dashboard but stays independent: its own
   // loading/error state, and a failure here never hides the analytics data.
-  await fetchHealth();
+  // Only the latest refresh triggers it (a stale one must not clobber
+  // a newer health status).
+  if (seq === refreshSeq) await fetchHealth();
 };
 
 onMounted(refresh);

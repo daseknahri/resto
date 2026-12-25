@@ -131,19 +131,25 @@ const summary = ref(null);
 const loading = ref(true);
 const error = ref(false);
 const exporting = ref(false);
+// Heavy54-A: sequence guard so a slow earlier period load cannot
+// overwrite the period the owner switched to.
+let loadSeq = 0;
 
 const kpis = computed(() => (summary.value ? deriveMenuAnalytics(summary.value) : null));
 
 const load = async () => {
+  const seq = ++loadSeq;
+  const daysValue = days.value;
   loading.value = true;
   error.value = false;
   try {
-    const { data } = await api.get("/analytics/summary/", { params: { days: days.value } });
+    const { data } = await api.get("/analytics/summary/", { params: { days: daysValue } });
+    if (seq !== loadSeq) return;
     summary.value = data;
   } catch {
-    error.value = true;
+    if (seq === loadSeq) error.value = true;
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 };
 
@@ -156,15 +162,18 @@ const setDays = (d) => {
 const exportCsv = async () => {
   if (exporting.value) return;
   exporting.value = true;
+  // Heavy54-A: capture the period up front — the filename was re-read
+  // at completion, so a period switch mid-export misnamed the CSV.
+  const daysValue = days.value;
   try {
     const resp = await api.get("/owner/analytics/export/", {
-      params: { days: days.value },
+      params: { days: daysValue },
       responseType: "blob",
     });
     const url = URL.createObjectURL(new Blob([resp.data], { type: "text/csv" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `menu-analytics-${days.value}d.csv`;
+    a.download = `menu-analytics-${daysValue}d.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
