@@ -230,6 +230,10 @@ class RequestLoggingMiddleware:
         "password", "secret", "otp",
         "t", "session_id", "refresh_token", "access_token", "api_key",
         "pin", "signature", "sig", "email", "lat", "lng",
+        # Heavy38-D: keep in sync with config.logging_utils.
+        "q", "search", "order_number", "cursor",
+        "phone_number", "customer_phone", "whatsapp", "name",
+        "address",
     })
     _REDACTED = "***"
 

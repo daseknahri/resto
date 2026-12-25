@@ -40,6 +40,12 @@ SENSITIVE_QUERY_PARAMS = frozenset({
     "password", "secret", "otp",
     "t", "session_id", "refresh_token", "access_token", "api_key",
     "pin", "signature", "sig", "email", "lat", "lng",
+    # Heavy38-D: customer search terms (?q=/?search= carry the
+    # name/phone/email an owner typed), the order number bearer
+    # identifier, the opaque ledger cursor, and phone/name/
+    # address spellings were logged verbatim.
+    "q", "search", "order_number", "cursor",
+    "phone_number", "customer_phone", "whatsapp", "name", "address",
 })
 _TOKEN_PATH_PREFIXES = (
     "/api/private-media/",
@@ -47,6 +53,11 @@ _TOKEN_PATH_PREFIXES = (
     "/api/track/",
     "/api/reservations/manage/",
     "/api/referral/",
+    # Heavy38-D: order-number bearer identifiers in the path.
+    "/api/order-status/",
+    "/api/orders/",
+    "/api/marketplace/order/",
+    "/api/marketplace/track/",
     "/track/",
     "/r/",
 )
@@ -61,7 +72,13 @@ def mask_email(email) -> str:
     if "@" not in raw:
         return REDACTED
     domain = raw.rsplit("@", 1)[1].strip().lower()
-    return f"{REDACTED}@{domain}" if domain else REDACTED
+    # Heavy38-D: a space/control-bearing "domain" rode into log
+    # lines verbatim (log injection); only a hostname shape stays.
+    if not domain or any(
+            not (c.isascii() and (c.isalnum() or c in ".-"))
+            for c in domain):
+        return REDACTED
+    return f"{REDACTED}@{domain}"
 
 
 def redact_path(path: str) -> str:
@@ -102,7 +119,16 @@ def redact_url(url: str) -> str:
         parts = urlsplit(str(url))
     except Exception:
         return redact_path(str(url))
+    # Heavy38-D: URL userinfo (user:password@host) survived into
+    # Sentry/log URLs; keep only host[:port].
+    netloc = parts.hostname or ""
+    try:
+        if parts.port:
+            netloc = f"{netloc}:{parts.port}"
+    except ValueError:
+        pass
     return urlunsplit(parts._replace(
+        netloc=netloc,
         path=redact_path(parts.path),
         query=redact_query_string(parts.query),
         fragment="",

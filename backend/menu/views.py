@@ -52,6 +52,40 @@ def _bad_text_field(request, *fields):
     return None
 
 
+def _strict_small_int(raw, minimum, maximum):
+    """Heavy38-D: a bounded count/course/seat/position was int()-
+    mapped -- True read as 1, 2.9 truncated to 2, Arabic-Indic /
+    superscript / underscore spellings parsed onto a real course,
+    seat or position the caller never typed in ASCII, and a huge
+    digit string crashed int(). Real ints and ASCII digit strings
+    inside the bound only; anything else returns None."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not (text and len(text) <= 9 and text.isascii()
+                and text.isdigit()):
+            return None
+        value = int(text)
+    else:
+        return None
+    return value if minimum <= value <= maximum else None
+
+
+def _invalid_body_response(request):
+    """Heavy38-D: direct-call non-object body guard (HTTP JSON is
+    already refused at ObjectJSONParser). Returns a 400 Response
+    or None."""
+    if isinstance(getattr(request, "data", None), dict):
+        return None
+    return Response(
+        {"detail": "Request body must be a JSON object.",
+         "code": "invalid_body"},
+        status=status.HTTP_400_BAD_REQUEST)
+
+
 def _order_item_payload(i) -> dict:
     """One order line for staff/owner payloads (Heavy28 C).
 
@@ -1835,7 +1869,11 @@ ANALYTICS_EVENT_TYPES = (
 
 def _analytics_slug(value, max_len):
     raw = str(value or "").strip()[:max_len]
-    if not raw or not all(c.isalnum() or c in "_-" for c in raw):
+    # Heavy38-D: isalnum() is Unicode -- a free-text name in Arabic
+    # script stored owner-visible as a "source" slug. FE slugs are
+    # ASCII snake_case; anything else drops.
+    if not raw or not all(
+            c.isascii() and (c.isalnum() or c in "_-") for c in raw):
         return ""
     digits = "".join(c for c in raw if c.isdigit())
     if len(digits) >= 7 and len(digits) >= len(raw) - 2:
@@ -1854,7 +1892,9 @@ def _analytics_value_has_pii(value) -> bool:
     for c in text:
         # Heavy33-D: dotted/parenthesised phones (06.12.34.56.78)
         # broke the run at every separator and were stored.
-        run = run + 1 if c.isdigit() or c in "+-.() " else 0
+        # Heavy38-D: underscore/hyphen-separated phones
+        # (06_12_34_56_78) broke the run at every separator.
+        run = run + 1 if c.isdigit() or c in "+-.() _" else 0
         longest = max(longest, run)
     return len(digits) >= 9 and longest >= 9
 
@@ -1907,7 +1947,10 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # decoded segment, keep the original when it is clean.
             from urllib.parse import unquote as _unquote
 
-            decoded = _unquote(seg)
+            # Heavy38-D: double-encoded PII (owner%2540example.com)
+            # decoded once to owner%40example.com and stored; judge
+            # the twice-decoded segment, keep the original if clean.
+            decoded = _unquote(_unquote(seg))
             digits = "".join(c for c in decoded if c.isdigit())
             is_uuid = bool(_re.fullmatch(
                 r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -1918,11 +1961,11 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # regex \d, so a superscript phone segment was stored
             # verbatim owner-visible. Digit-like shape counts.
             is_phone = len(digits) >= 9 and all(
-                c.isdigit() or c in "+()-. " for c in decoded)
+                c.isdigit() or c in "+()-. _" for c in decoded)
             _chunks = _re.split(r"[-_]", decoded)
             is_token = (
                 len(decoded) >= 24
-                and bool(_re.fullmatch(r"[A-Za-z0-9_-]+", decoded))
+                and bool(_re.fullmatch(r"[A-Za-z0-9_~-]+", decoded))
                 and any(c.isdigit() for c in decoded)
                 and any(c.isalpha() for c in decoded)
                 and (any(c.isupper() for c in decoded) or "_" in decoded
@@ -1992,6 +2035,11 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             if isinstance(raw, bool) or raw is None:
                 return True, raw
             if isinstance(raw, float):
+                # Heavy38-D: a 9+ digit integral float is a phone /
+                # account number, same as the int lane below.
+                if _math.isfinite(raw) and raw == int(raw) \
+                        and abs(raw) >= 100_000_000:
+                    return (False, None)
                 return (_math.isfinite(raw), raw)
             if isinstance(raw, int):
                 # A 9+ digit int is a phone/account number, not a count.
@@ -2007,6 +2055,16 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                 # verbatim under an innocent key. Same shape as
                 # the path lane; short dotted values (versions,
                 # domains without a long mixed chunk) stay.
+                # Heavy38-D: a plain (undotted) long mixed token
+                # stored verbatim under an innocent key; same shape
+                # as the path lane. Short slugs / word-only values
+                # stay.
+                if len(text) >= 24 and any(
+                        c.isdigit() for c in text) and any(
+                        c.isalpha() for c in text) and (
+                        any(c.isupper() for c in text) or "_" in text
+                        or text.count("-") <= 2):
+                    return False, None
                 if "." in text and len(text) >= 24 and (
                         text.count(".") >= 2 or any(
                             len(c) >= 12
@@ -4417,15 +4475,11 @@ class PlaceOrderView(APIView):
         # nothing changes. A waiter "Send now" passes 4 (fire everything); a "Hold"
         # entry keeps lower-course items held by leaving the default. Clamped to the
         # valid 1..4 range; anything outside falls back to the model default.
-        _initial_fired_course = None
-        _raw_fired = request.data.get("fired_course", None)
-        if _raw_fired is not None:
-            try:
-                _fc = int(_raw_fired)
-                if 1 <= _fc <= 4:
-                    _initial_fired_course = _fc
-            except (TypeError, ValueError):
-                _initial_fired_course = None
+        # Heavy38-D: int() mapped True/3.9/Arabic-Indic onto a
+        # real fired course (fire-all the waiter never chose).
+        # Garbage still falls back to the model default.
+        _initial_fired_course = _strict_small_int(
+            request.data.get("fired_course", None), 1, 4)
 
         slugs = [i["slug"] for i in items_input]
         all_option_ids = [oid for i in items_input for oid in i.get("option_ids", [])]
@@ -8054,10 +8108,11 @@ class StaffAppendOrderItemsView(APIView):
                 _raw_qty = entry.get("qty") or 1
                 # Next8 B: float qty truncated silently (1.9 -> 1
                 # dish fired); counts are strict integers.
-                if isinstance(_raw_qty, bool) or isinstance(_raw_qty, float):
-                    raise ValueError
-                qty = int(_raw_qty)
-                if qty < 1 or qty > 99:
+                # Heavy38-D: Arabic-Indic/underscore qty spellings
+                # parsed onto a real qty too (placement lane was
+                # swept, append was not).
+                qty = _strict_small_int(_raw_qty, 1, 99)
+                if qty is None:
                     raise ValueError
             except (TypeError, ValueError):
                 return Response({"detail": f"items[{idx}].qty must be a positive integer.", "code": "invalid_items"},
@@ -8084,28 +8139,17 @@ class StaffAppendOrderItemsView(APIView):
             # WAITER-COURSING: optional per-line course override (0..4). When absent
             # or out of range we fall back to the category snapshot below — today's
             # behavior, unchanged for every existing caller.
-            _line_course = None
-            _raw_line_course = entry.get("course", None)
-            if _raw_line_course is not None:
-                try:
-                    _lc = int(_raw_line_course)
-                    if 0 <= _lc <= 4:
-                        _line_course = _lc
-                except (TypeError, ValueError):
-                    _line_course = None
+            # Heavy38-D: strict -- garbage falls back to the
+            # category snapshot, never maps onto a real course.
+            _line_course = _strict_small_int(
+                entry.get("course", None), 0, 4)
             # SEAT-ORDERING: optional per-line seat number (0 = unassigned; default).
-            _raw_line_seat = entry.get("seat", None)
-            _line_seat = 0
-            if _raw_line_seat is not None:
-                try:
-                    # POS-KITCHEN 15 Dec: seat is a PositiveSmallInteger --
-                    # an out-of-range value 500d at insert. Out of the
-                    # sane cover range falls back to unassigned (0), the
-                    # same fallback as an unparseable seat.
-                    _seat_val = int(_raw_line_seat)
-                    _line_seat = _seat_val if 0 <= _seat_val <= 99 else 0
-                except (TypeError, ValueError):
-                    _line_seat = 0
+            # POS-KITCHEN 15 Dec: seat is a PositiveSmallInteger;
+            # out of the sane cover range falls back to unassigned
+            # (0). Heavy38-D: strict, so True/1.9/Arabic-Indic no
+            # longer map onto a real seat.
+            _line_seat = _strict_small_int(
+                entry.get("seat", None), 0, 99) or 0
             parsed.append({
                 "slug": slug, "qty": qty, "note": note,
                 "option_ids": option_ids, "course": _line_course, "seat": _line_seat,
@@ -8120,7 +8164,9 @@ class StaffAppendOrderItemsView(APIView):
         # waiter explicitly taps Fire Course N. "Send now" (True) bumps fired_course
         # to cover the highest appended course so the new items fire immediately,
         # reusing the existing monotonic guard (never lowers fired_course).
-        _send_now = bool(request.data.get("send_now", False))
+        # Heavy38-D: bool("false") fired every appended course;
+        # only a real JSON true sends now, garbage holds.
+        _send_now = request.data.get("send_now", False) is True
 
         _append_fingerprint = ""
         _append_claimed = False
@@ -9412,18 +9458,21 @@ class StaffFireCourseView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        _bad_body = _invalid_body_response(request)
+        if _bad_body is not None:
+            return _bad_body
+
         # Quick existence check before acquiring the write lock — avoids a
         # lock wait on a non-existent row and gives a clean 404.
         if not Order.objects.filter(pk=order_id).exists():
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
 
         # ── Input validation (before the lock) ───────────────────────────────
-        raw_course = request.data.get("course")
-        try:
-            course = int(raw_course)
-            if course < 1 or course > 4:
-                raise ValueError
-        except (TypeError, ValueError):
+        # Heavy38-D (carried residual): int() mapped True -> 1,
+        # 2.9 -> 2 and Arabic-Indic/superscript spellings onto a
+        # real course the kitchen then fired.
+        course = _strict_small_int(request.data.get("course"), 1, 4)
+        if course is None:
             return Response(
                 {"detail": "course must be an integer between 1 and 4.", "code": "invalid_course"},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -12391,7 +12440,9 @@ class OwnerOrderListView(APIView):
             _limit = self.DEFAULT_LIMIT
         try:
             _offset = int(request.query_params.get("offset") or 0)
-            _offset = max(0, _offset)
+            # Heavy38-D: unbounded offset overflowed Postgres
+            # OFFSET (500); cap like the billing lane.
+            _offset = min(10000000, max(0, _offset))
         except (ValueError, TypeError):
             _offset = 0
 
@@ -18295,13 +18346,21 @@ class OwnerSectionListCreateView(APIView):
         return Response({"sections": [_serialize_section(s, server_map) for s in sections]})
 
     def post(self, request):
-        name = str(request.data.get("name", "") or "").strip()[:60]
+        _bad_body = _invalid_body_response(request)
+        if _bad_body is not None:
+            return _bad_body
+        # Heavy38-D: non-text name/color str()-coerced into a
+        # stored "['Terrace']"; position int()-mapped garbage
+        # (True/1.9/Arabic) and int(inf) only escaped via the
+        # OverflowError arm here, not in PATCH below.
+        _raw_name = request.data.get("name", "")
+        name = _raw_name.strip()[:60] if isinstance(_raw_name, str) else ""
         if not name:
             return Response({"detail": "Name is required.", "code": "name_required"}, status=status.HTTP_400_BAD_REQUEST)
-        color = str(request.data.get("color", "") or "").strip()[:9]
-        try:
-            position = min(10000, max(0, int(request.data.get("position"))))
-        except (TypeError, ValueError, OverflowError):
+        _raw_color = request.data.get("color", "")
+        color = _raw_color.strip()[:9] if isinstance(_raw_color, str) else ""
+        position = _strict_small_int(request.data.get("position"), 0, 10000)
+        if position is None:
             position = TableSection.objects.count()
         section = TableSection.objects.create(name=name, color=color, position=position)
         return Response(_serialize_section(section, {}), status=status.HTTP_201_CREATED)
@@ -18314,6 +18373,9 @@ class OwnerSectionDetailView(APIView):
     permission_classes = [IsTenantOwnerAccessDenied]
 
     def patch(self, request, section_id):
+        _bad_body = _invalid_body_response(request)
+        if _bad_body is not None:
+            return _bad_body
         section = TableSection.objects.filter(id=section_id).first()
         if section is None:
             return Response({"detail": "Section not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -18348,22 +18410,30 @@ class OwnerSectionDetailView(APIView):
 
         fields = []
         if "name" in request.data:
-            name = str(request.data.get("name") or "").strip()[:60]
+            _raw_name = request.data.get("name")
+            name = _raw_name.strip()[:60] \
+                if isinstance(_raw_name, str) else ""
             if name:
                 section.name = name
                 fields.append("name")
         if "color" in request.data:
-            section.color = str(request.data.get("color") or "").strip()[:9]
-            fields.append("color")
+            _raw_color = request.data.get("color")
+            if isinstance(_raw_color, str):
+                section.color = _raw_color.strip()[:9]
+                fields.append("color")
         if "position" in request.data:
-            try:
-                section.position = min(10000, max(0, int(request.data.get("position"))))
+            # Heavy38-D: int(inf) raised OverflowError (uncaught
+            # here -> 500); True/1.9/Arabic mapped onto a position.
+            _position = _strict_small_int(
+                request.data.get("position"), 0, 10000)
+            if _position is not None:
+                section.position = _position
                 fields.append("position")
-            except (TypeError, ValueError):
-                pass
         if "is_active" in request.data:
-            section.is_active = bool(request.data.get("is_active"))
-            fields.append("is_active")
+            # Heavy38-D: bool("false") re-activated a section.
+            if isinstance(request.data.get("is_active"), bool):
+                section.is_active = request.data.get("is_active")
+                fields.append("is_active")
         if fields:
             fields.append("updated_at")
             section.save(update_fields=fields)
@@ -18485,7 +18555,7 @@ class OwnerRatingListView(APIView):
             page_size = self._DEFAULT_PAGE_SIZE
         try:
             page = int(request.query_params.get("page") or 1)
-            page = max(1, page)
+            page = min(1000, max(1, page))
         except (ValueError, TypeError):
             page = 1
 
@@ -20122,7 +20192,7 @@ class OwnerCustomerListView(APIView):
             _c_limit = self._DEFAULT_LIMIT
         try:
             _c_offset = int(request.query_params.get("offset") or 0)
-            _c_offset = max(0, _c_offset)
+            _c_offset = min(10000000, max(0, _c_offset))
         except (ValueError, TypeError):
             _c_offset = 0
         _page = customers[_c_offset: _c_offset + _c_limit]
@@ -23631,7 +23701,7 @@ class AdminWalletListView(APIView):
             qs = qs.filter(Q(name__icontains=search) | Q(email__icontains=search) | _phone_q)
 
         try:
-            page = max(1, int(request.query_params.get("page") or 1))
+            page = min(1000, max(1, int(request.query_params.get("page") or 1)))
             page_size = min(100, max(1, int(request.query_params.get("page_size") or 50)))
         except (ValueError, TypeError):
             page, page_size = 1, 50

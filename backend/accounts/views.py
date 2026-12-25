@@ -3073,12 +3073,21 @@ class StaffPinSwitchView(APIView):
         tenant = _pin_caller_tenant(request)
         if tenant is None:
             return Response({"detail": "Access denied.", "code": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be a JSON object.",
+                 "code": "invalid_body"},
+                status=status.HTTP_400_BAD_REQUEST)
         from .models import User
-        try:
-            staff_id = int(request.data.get("staff_id"))
-        except (TypeError, ValueError):
-            staff_id = None
-        pin = str(request.data.get("pin") or "").strip()
+        # Heavy38-D: int() mapped True -> staff 1, 21.9 -> 21 and
+        # Arabic-Indic/underscore spellings onto a real staff
+        # member whose PIN was then tried (and failures counted
+        # against them); a huge id overflowed the pk lookup.
+        staff_id = _strict_positive_id(request.data.get("staff_id"))
+        # A numeric/list PIN is not the pad's text PIN; it counts
+        # as a failed attempt, never a switch.
+        _raw_pin = request.data.get("pin")
+        pin = _raw_pin.strip() if isinstance(_raw_pin, str) else ""
         # Verify + count failures under a row lock: concurrent wrong PINs
         # used to read-modify-write pin_failed_attempts unlocked, so a
         # parallel burst could lose increments and never reach the lockout.
@@ -4925,7 +4934,8 @@ class AdminCustomerListView(APIView):
             qs = qs.filter(phone_verified=True)
 
         try:
-            page = max(1, int(request.query_params.get("page") or 1))
+            # Heavy38-D: unbounded page overflowed the DB OFFSET.
+            page = min(1000, max(1, int(request.query_params.get("page") or 1)))
             page_size = min(100, max(1, int(request.query_params.get("page_size") or 25)))
         except (ValueError, TypeError):
             page, page_size = 1, 25
@@ -6340,7 +6350,7 @@ def _parse_public_list_pagination(request):
     [1, _PUBLIC_LIST_PAGE_SIZE_CAP]. Mirrors AdminCustomerListView's parse/clamp pattern.
     """
     try:
-        page = max(1, int(request.query_params.get("page") or 1))
+        page = min(1000, max(1, int(request.query_params.get("page") or 1)))
     except (ValueError, TypeError):
         page = 1
     ps_raw = (request.query_params.get("page_size") or "").strip()
