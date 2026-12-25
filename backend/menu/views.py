@@ -14793,6 +14793,38 @@ def _customer_can_cancel(order, now=None) -> bool:
     return False
 
 
+def _order_dispatch_block_reason(order):
+    """Heavy42 C: dispatch-time medicine re-check for one order.
+
+    Judges the order lines' snapshots plus the CURRENT catalogue
+    rows (renamed/flagged/expired after placement). Returns the
+    block code or None; defensive so a guard hiccup never wedges
+    ordinary order handling.
+    """
+    try:
+        items = list(order.items.all())
+    except Exception:
+        return None
+    if not items:
+        return None
+    from menu.pharmacy_guard import order_items_block_reason
+    slugs = [i.dish_slug for i in items
+             if isinstance(getattr(i, "dish_slug", None), str)
+             and i.dish_slug]
+    dishes = {}
+    if slugs:
+        try:
+            dishes = {
+                d.slug: d
+                for d in Dish.objects.filter(slug__in=slugs)
+                .select_related("category")
+                .prefetch_related("combo_components__component")
+            }
+        except Exception:
+            dishes = {}
+    return order_items_block_reason(items, dishes_by_slug=dishes)
+
+
 class OwnerOrderStatusUpdateView(APIView):
     """PATCH /api/owner/orders/<id>/status/ — owner updates order status."""
     permission_classes = [IsAuthenticated]
@@ -15075,6 +15107,31 @@ class OwnerOrderStatusUpdateView(APIView):
                         {"detail": f"Cannot transition from '{order.status}' to '{new_status}'.", "code": "invalid_transition"},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
+
+                # Heavy42 C: dispatch-time medicine re-check
+                # (store-B residual). Confirm offers the order to a
+                # driver, out-for-delivery hands it over, completed
+                # closes the handover -- a line renamed/flagged as
+                # a medicine after placement (or a legacy snapshot
+                # naming one) must stop here, never be delivered.
+                # Cancel/preparing/ready stay allowed so the owner
+                # can still cancel the order.
+                if new_status in (
+                        Order.Status.CONFIRMED,
+                        Order.Status.OUT_FOR_DELIVERY,
+                        Order.Status.COMPLETED):
+                    _dispatch_block = _order_dispatch_block_reason(order)
+                    if _dispatch_block:
+                        from menu.pharmacy_guard import (
+                            BLOCK_DETAILS as _DISPATCH_DETAILS,
+                        )
+                        return Response(
+                            {"detail": _DISPATCH_DETAILS.get(
+                                 _dispatch_block,
+                                 "This order cannot be dispatched."),
+                             "code": _dispatch_block},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
 
                 # K-2: a direct API call could otherwise close an order that still
                 # owes money — the frontend only hides the Complete button for an
@@ -15582,6 +15639,9 @@ class OwnerOrderBulkStatusView(APIView):
         # skips are named in the response so the UI can offer it.
         _bulk_stock_override = request.data.get("stock_override") is True
         stock_shortage_order_ids = []
+        # Heavy42 C: dispatch-time medicine re-check (bulk lane) --
+        # skipped orders are named like stock-shortage skips.
+        medicine_blocked_order_ids = []
 
         # OPS-3: wrap the fetch + bulk_update in an atomic block with
         # select_for_update() so a concurrent cancel or status advance on
@@ -15613,6 +15673,12 @@ class OwnerOrderBulkStatusView(APIView):
                 # the waiter's at-table confirmation (21 Dec P1).
                 if getattr(order, "confirm_state", "none") == \
                         Order.ConfirmState.PENDING_CONFIRM:
+                    continue
+                # Heavy42 C: bulk confirm dispatches drivers --
+                # never confirm a medicine line renamed/flagged
+                # after placement (single PATCH refuses it too).
+                if _order_dispatch_block_reason(order):
+                    medicine_blocked_order_ids.append(order.id)
                     continue
                 # Heavy29 C R1: bulk confirm decrements deferred
                 # stock; a shortage order is skipped (flagged), never
@@ -15715,6 +15781,7 @@ class OwnerOrderBulkStatusView(APIView):
         return Response({
             "updated": updated_count, "skipped": skipped,
             "stock_shortage_order_ids": stock_shortage_order_ids,
+            "medicine_blocked_order_ids": medicine_blocked_order_ids,
         })
 
 

@@ -16,7 +16,7 @@
     role="alert"
   >
     <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4 shrink-0 text-rose-400" aria-hidden="true"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.28 7.22a.75.75 0 00-1.06 1.06L8.94 10l-1.72 1.72a.75.75 0 101.06 1.06L10 11.06l1.72 1.72a.75.75 0 101.06-1.06L11.06 10l1.72-1.72a.75.75 0 00-1.06-1.06L10 8.94 8.28 7.22z" clip-rule="evenodd"/></svg>
-    <p class="flex-1 text-xs font-medium text-rose-300">{{ t('mktMenu.restaurantClosed') }}</p>
+    <p class="flex-1 text-xs font-medium text-rose-300">{{ t(closedLabelKey(businessType)) }}</p>
   </div>
 
   <!-- Guest + delivery warning — shown before submit so customer knows to sign in -->
@@ -46,6 +46,7 @@
 // and the submit button + placeOrder stay in the parent. A fragment (no wrapper root)
 // so the banners keep their place in the drawer body's vertical rhythm.
 import { useI18n } from '../composables/useI18n';
+import { closedLabelKey } from '../lib/deliveryVocab';
 
 const { t } = useI18n();
 
@@ -58,6 +59,8 @@ defineProps({
   deliveryMinGap: { type: Number, default: 0 },
   /** Whether the restaurant is currently closed (restaurant && !restaurant.is_open). */
   isClosed: { type: Boolean, default: false },
+  /** Tenant business_type -- shop types get neutral closed wording. */
+  businessType: { type: String, default: '' },
   /** Whether a customer is signed in (customerStore.isAuthenticated). */
   isAuthenticated: { type: Boolean, default: false },
   /** Guest COD chosen — cash + confirmation call, no sign-in prompt. */

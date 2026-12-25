@@ -797,6 +797,7 @@
             :fulfillment-type="form.fulfillment_type"
             :delivery-min-gap="deliveryMinGap"
             :is-closed="closedNeedsSchedule"
+            :business-type="restaurant?.business_type"
             :is-authenticated="customerStore.isAuthenticated"
             :guest-cod="guestCodChosen"
             :fmt-price="fmtPrice"
@@ -870,6 +871,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '../composables/useI18n';
 import { useVocabulary } from '../composables/useVocabulary';
 import { showsAllergens } from '../lib/verticals';
+import { closedLabelKey } from '../lib/deliveryVocab';
 import { useCustomerStore } from '../stores/customer';
 import CustomerAuthModal from '../components/CustomerAuthModal.vue';
 import MarketplaceOptionGroupSheet from '../components/MarketplaceOptionGroupSheet.vue';
@@ -2214,7 +2216,7 @@ const placeOrderInner = async () => {
       checkoutError.value = t('cartPage.staleOptions');
       toastStore.show(t('cartPage.staleOptions'), 'error');
     } else if (code === 'restaurant_closed') {
-      checkoutError.value = t('mktMenu.restaurantClosed');
+      checkoutError.value = t(closedLabelKey(restaurant.value?.business_type));
     } else if (code === 'items_unavailable') {
       // Mark the exact lines the server rejected (flagged in the cart, Place disabled,
       // "Remove" offered), name them, and refetch the menu in the background so the
