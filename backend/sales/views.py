@@ -501,6 +501,17 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         if isinstance(value, bool) or not isinstance(
                 value, (int, float, str)):
             raise ValueError(f"{where}.{field} must be a number.")
+        # Next66 A fresh: Decimal(str(...)) coerced respelled text
+        # -- underscore (4_5), exponent (1e1), Arabic-Indic /
+        # fullwidth digits -- so an imported price/delta landed at
+        # an amount never typed in plain form. Plain decimal text
+        # only for string money; JSON numbers unchanged.
+        if isinstance(value, str):
+            _text = value.strip()
+            _body = _text[1:] if _text[:1] in "+-" else _text
+            if not _text.isascii() or _body.count(".") > 1 \
+                    or not _body.replace(".", "", 1).isdigit():
+                raise ValueError(f"{where}.{field} must be a number.")
         try:
             amount = Decimal(str(value).strip())
         except (InvalidOperation, ValueError):
