@@ -5,7 +5,68 @@
 """
 from decimal import Decimal, InvalidOperation
 
+from django.db import models as _models
 from rest_framework import serializers
+
+
+def _bad_numeric_spelling(data):
+    """Heavy38 B: Decimal()/int()/float() parse Arabic-Indic and
+    fullwidth digits and "1_0" underscore spellings onto a value
+    never typed in ASCII (heavy36/37-B hand-rolled lanes)."""
+    return isinstance(data, str) and (not data.isascii() or "_" in data)
+
+
+class StrictDecimalField(serializers.DecimalField):
+    """Stock DecimalField semantics, respelled strings refuse."""
+
+    def to_internal_value(self, data):
+        if _bad_numeric_spelling(data):
+            self.fail("invalid")
+        return super().to_internal_value(data)
+
+
+class StrictIntegerField(serializers.IntegerField):
+    """Stock IntegerField semantics, respelled strings refuse."""
+
+    def to_internal_value(self, data):
+        if _bad_numeric_spelling(data):
+            self.fail("invalid")
+        return super().to_internal_value(data)
+
+
+class StrictFloatField(serializers.FloatField):
+    """Stock FloatField semantics, respellings and bool refuse.
+
+    FloatField converts True to 1.0 before any validator runs, so
+    a bool radius/coordinate persisted as 1.0 (the profile radius
+    bool guard was dead code)."""
+
+    def to_internal_value(self, data):
+        if isinstance(data, bool) or _bad_numeric_spelling(data):
+            self.fail("invalid")
+        return super().to_internal_value(data)
+
+
+class StrictModelSerializer(serializers.ModelSerializer):
+    """ModelSerializer whose decimal/int/float model fields refuse
+    unicode/underscore respellings (and bool floats). Field kwargs
+    (max_digits, decimal_places, min/max from the model column)
+    are generated exactly as stock; only the spelling lane closes.
+    Heavy38 B: dish/option prices, delivery pricing, COD caps, VAT,
+    plan price and admin float/invoice lanes were the unswept
+    ModelSerializer money surface."""
+
+    serializer_field_mapping = {
+        **serializers.ModelSerializer.serializer_field_mapping,
+        _models.DecimalField: StrictDecimalField,
+        _models.FloatField: StrictFloatField,
+        _models.IntegerField: StrictIntegerField,
+        _models.BigIntegerField: StrictIntegerField,
+        _models.SmallIntegerField: StrictIntegerField,
+        _models.PositiveIntegerField: StrictIntegerField,
+        _models.PositiveSmallIntegerField: StrictIntegerField,
+        _models.PositiveBigIntegerField: StrictIntegerField,
+    }
 
 
 class QuantizedMoneyField(serializers.DecimalField):

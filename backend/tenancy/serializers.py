@@ -6,6 +6,8 @@ from rest_framework import serializers
 from rest_framework.exceptions import ErrorDetail
 from django.utils import timezone
 
+from config.drf_fields import StrictModelSerializer
+
 from .models import Plan, Profile, Tenant
 from .tiering import external_plan_code, plan_display_name, plan_entitlements
 
@@ -41,7 +43,7 @@ def _normalize_local_media_url(value: str, request) -> str:
     return raw
 
 
-class PlanSerializer(serializers.ModelSerializer):
+class PlanSerializer(StrictModelSerializer):
     tier_code = serializers.SerializerMethodField()
     tier_name = serializers.SerializerMethodField()
 
@@ -290,7 +292,7 @@ def _autolist_on_publish(*, is_published_now, was_published, owner_set_directory
     return bool(str(city or "").strip()) and valid_coord(lat, lng)
 
 
-class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerializer):
+class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
     published_at = serializers.DateTimeField(read_only=True)
     is_open_now = serializers.SerializerMethodField()
     capabilities = serializers.SerializerMethodField()
