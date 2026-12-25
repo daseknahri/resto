@@ -14091,10 +14091,13 @@ class DriverJobStatusUpdateView(APIView):
                     from decimal import Decimal as _D
                     if isinstance(_raw_cash, bool) or (
                             isinstance(_raw_cash, str)
-                            and (not _raw_cash.isascii()
-                                 or "_" in _raw_cash)):
+                            and not re.fullmatch(
+                                r"[+-]?[0-9]+(\.[0-9]+)?",
+                                _raw_cash.strip())):
                         # Heavy37 B: unicode/underscore respelling
                         # recorded COD cash never typed in ASCII.
+                        # Heavy49 B: exponent/shorthand too --
+                        # plain decimal text only (house regex).
                         raise ValueError("bool cash_collected")
                     _cash_collected_input = _D(str(_raw_cash).strip())
                     if not _cash_collected_input.is_finite() or (
