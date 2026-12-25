@@ -100,7 +100,7 @@
           target="_blank"
           rel="noopener noreferrer"
           class="mt-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-4 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
-        >{{ t('orderStatus.whatsappRestaurant') }}</a>
+        >{{ t(whatsappLabelKey(orderData.business_type, 'orderStatus.whatsappRestaurant')) }}</a>
       </div>
 
       <!-- Table round awaiting waiter confirmation (21 Dec P1) -->
@@ -323,10 +323,10 @@
         <a
           :href="`tel:${orderData.tenant_phone}`"
           class="inline-flex items-center gap-2 rounded-full border border-slate-700 bg-slate-800/60 px-4 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/50"
-          :aria-label="`${t('orderStatus.contactRestaurant')}: ${orderData.tenant_phone}`"
+          :aria-label="`${t(contactLabelKey(orderData.business_type, 'orderStatus.contactRestaurant'))}: ${orderData.tenant_phone}`"
         >
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5 shrink-0" aria-hidden="true"><path d="M2.3 2.3c.3-.3.8-.3 1.1 0l2 2c.3.3.3.8 0 1.1L4.2 6.6A9.5 9.5 0 0 0 9.4 11.8l1.2-1.2c.3-.3.8-.3 1.1 0l2 2c.3.3.3.8 0 1.1l-1 1c-1.2 1.2-6-1.2-8.4-3.6C2 8.7-.5 3.8.7 2.5l1-.3.6.1Z"/></svg>
-          {{ t('orderStatus.contactRestaurant') }}
+          {{ t(contactLabelKey(orderData.business_type, 'orderStatus.contactRestaurant')) }}
         </a>
       </div>
 
@@ -830,7 +830,7 @@ import api from "../lib/api";
 import { getNumberFormat } from "../lib/intlFormatters";
 import { readTrackingToken, storeTrackingToken } from "../lib/trackingToken";
 import { customerStatusKey } from "../lib/orderStatusMeta";
-import { pickupLabelKey } from "../lib/deliveryVocab";
+import { contactLabelKey, pickupLabelKey, whatsappLabelKey } from "../lib/deliveryVocab";
 import { isShopBusinessType } from "../lib/verticals";
 
 const props = defineProps({

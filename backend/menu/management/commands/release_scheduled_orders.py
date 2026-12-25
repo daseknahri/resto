@@ -103,6 +103,14 @@ def _hold_alert_throttled(tenant, order, reason) -> bool:
             f"NOT released (stale, not late) — please refund it to the customer's "
             f"wallet. A meal 2 hours past its slot is not reschedulable."
         )
+    elif reason == "medicine":
+        _title = "Scheduled order held \u2014 blocked product"
+        _body = (
+            f"Order #{order.order_number} contains a product that "
+            f"cannot be sold or delivered online \u2014 it was NOT "
+            f"released and stays SCHEDULED. Please review the order "
+            f"and cancel/refund it if needed."
+        )
     else:  # "closed"
         _title = "Scheduled order held — shop closed"
         _body = (
@@ -138,6 +146,7 @@ class Command(BaseCommand):
             _broadcast_order_change,
             _delivery_job_ready_minutes,
             _notify_restaurant_new_order,
+            _order_dispatch_block_reason,
             _placement_eta_minutes,
         )
 
@@ -217,6 +226,43 @@ class Command(BaseCommand):
                                 f"alerted at most once/hour)"
                             )
                             _hold_alert_throttled(tenant, order, reason="closed")
+                            continue
+
+                        # Heavy43 C (heavy42 residual): dispatch-time
+                        # medicine re-check at release. Placement judged
+                        # the catalogue days ago; a row renamed/flagged
+                        # (or expired) since then released unchecked --
+                        # auto-accept confirmed it, decremented stock,
+                        # captured commission and spawned+dispatched a
+                        # driver job, and even manual-confirm release
+                        # spawned the SEARCHING job. Hold like a closed
+                        # slot: stays SCHEDULED, owner alerted throttled,
+                        # no claim/job/dispatch. A guard hiccup fails
+                        # open, mirroring the slot check above (owner
+                        # confirm/out/complete re-checks still apply).
+                        try:
+                            _med_block = _order_dispatch_block_reason(order)
+                        except Exception:
+                            logger.exception(
+                                "release: medicine check failed for %s "
+                                "-- releasing as before",
+                                order.order_number,
+                            )
+                            _med_block = None
+                        if _med_block:
+                            logger.warning(
+                                "release: HOLDING %s -- medicine-"
+                                "blocked (%s, order stays SCHEDULED)",
+                                order.order_number, _med_block,
+                            )
+                            self.stdout.write(
+                                f"  ! {tenant.slug} | {order.order_number}: "
+                                f"blocked product -- HELD (stays "
+                                f"SCHEDULED, owner alerted at most "
+                                f"once/hour)"
+                            )
+                            _hold_alert_throttled(
+                                tenant, order, reason="medicine")
                             continue
 
                         # Atomic claim: only the run that actually flips SCHEDULED→PENDING/

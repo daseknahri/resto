@@ -356,6 +356,16 @@ class OptionGroupSerializer(LocalizedContentMixin, StrictModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         data["name"] = self._localized_text(data.get("name"), data.get("name_i18n"))
+        # Heavy43 C: medicine-named unselected variants are not
+        # displayed publicly with a price (moderation residual;
+        # selecting one was already refused at checkout). Owner
+        # preview keeps them so the row can be renamed/removed.
+        if not self.context.get("can_preview"):
+            from .pharmacy_guard import selected_options_block_reason
+            data["options"] = [
+                opt for opt in data.get("options") or []
+                if not selected_options_block_reason([opt])
+            ]
         return data
 
 
@@ -1047,6 +1057,21 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
         # Heavy29 C R1 price visibility + Heavy32 C quote/service:
         # hidden stored prices never reach public payloads (owner
         # preview keeps the stored price).
+        # Heavy43 C: public catalogue hides medicine-named
+        # unselected variants (ungrouped here; grouped options are
+        # filtered in OptionGroupSerializer and again below for
+        # context-less nested reads). Owner preview keeps them.
+        if not self.context.get("can_preview"):
+            from .pharmacy_guard import selected_options_block_reason
+            data["options"] = [
+                opt for opt in data.get("options") or []
+                if not selected_options_block_reason([opt])
+            ]
+            for grp in data.get("option_groups") or []:
+                grp["options"] = [
+                    opt for opt in grp.get("options") or []
+                    if not selected_options_block_reason([opt])
+                ]
         from .shop_pricing import price_hidden_public
         if price_hidden_public(instance) and not self.context.get("can_preview"):
             data["price"] = None

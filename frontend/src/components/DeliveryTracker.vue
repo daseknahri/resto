@@ -77,7 +77,7 @@
         v-if="delivery.restaurant_whatsapp_url"
         :href="delivery.restaurant_whatsapp_url" target="_blank" rel="noopener noreferrer"
         class="ui-btn-outline ui-touch-target ui-press min-h-[48px] flex-1 justify-center px-3 text-xs font-semibold"
-      >{{ t('deliveryTracker.whatsappRestaurant') }}</a>
+      >{{ t(whatsappLabelKey(delivery.business_type, 'deliveryTracker.whatsappRestaurant')) }}</a>
     </div>
     <div v-if="guestUrl" class="rounded-xl border border-slate-700/60 bg-slate-900/40 px-3 py-2.5">
       <p class="text-xs font-semibold text-slate-200">{{ t('deliveryTracker.guestLinkTitle') }}</p>
@@ -228,7 +228,7 @@ import { useToastStore } from '../stores/toast';
 import api from '../lib/api';
 import { addTileLayer } from '../lib/mapTiles';
 import AppIcon from './AppIcon.vue';
-import { pickupLabelKey } from '../lib/deliveryVocab';
+import { pickupLabelKey, whatsappLabelKey } from '../lib/deliveryVocab';
 import { driverInitials, guestTrackingUrl } from '../lib/deliveryWaveDc';
 
 const props = defineProps({
