@@ -139,6 +139,19 @@ def _money(value) -> Decimal:
     # (max_digits=12) here, once, at the service boundary.
     if isinstance(value, bool):
         raise WalletError("invalid amount")
+    # Next69 B fresh (next68 residual): Decimal(str(...)) coerced
+    # respelled text -- underscore (1_0), exponent (1e1),
+    # Arabic-Indic/fullwidth digits -- moving wallet money
+    # (credit/debit/float/transfer/commission/settlement/cash)
+    # at an amount never typed in plain form. Plain decimal
+    # text only for string amounts; JSON numbers/Decimal/None
+    # unchanged.
+    if isinstance(value, str):
+        _text = value.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            raise WalletError("invalid amount")
     try:
         amount = Decimal(str(value if value is not None else 0))
     except (InvalidOperation, ValueError, TypeError):
