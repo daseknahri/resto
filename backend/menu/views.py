@@ -16138,6 +16138,12 @@ class OwnerOrderMarkPaidView(APIView):
         # The SPA mints a key when the settle action is triggered and resends it on retry.
         # Under the lock, if the order is already PAID we return success immediately
         # without a second wallet debit or payment row.
+        # Heavy43 B: a non-text key str()-coerced onto the typed
+        # key's dedup lane (123 aliased "123"); refuse like the
+        # wallet charge/topup doors.
+        _bad = _bad_text_field(request, "idempotency_key")
+        if _bad is not None:
+            return _bad
         from accounts.wallet_service import bounded_idempotency_key as _bik
         idempotency_key = _bik(str(request.data.get("idempotency_key") or "").strip(), 128) or None
         # Next29 B carried: reserved-prefix block (see append lane).
@@ -16169,7 +16175,13 @@ class OwnerOrderMarkPaidView(APIView):
                 # comparison below raised InvalidOperation (500);
                 # sub-cent tenders recorded unquantized legs the
                 # drawer total then disagreed with by rounding.
-                if isinstance(_cash_raw, bool):
+                # Heavy43 B: unicode/underscore spellings parsed
+                # onto a tender never typed in ASCII (heavy36/37
+                # sibling lanes refuse; this parser was missed).
+                if isinstance(_cash_raw, bool) or (
+                        isinstance(_cash_raw, str)
+                        and (not _cash_raw.isascii()
+                             or "_" in _cash_raw)):
                     raise ValueError("bool amount")
                 _cash_amount = Decimal(str(_cash_raw))
                 if not _cash_amount.is_finite():
@@ -16201,7 +16213,11 @@ class OwnerOrderMarkPaidView(APIView):
                 # comparison below raised InvalidOperation (500);
                 # sub-cent tenders recorded unquantized legs the
                 # drawer total then disagreed with by rounding.
-                if isinstance(_card_raw, bool):
+                # Heavy43 B: same respelling refusal as cash leg.
+                if isinstance(_card_raw, bool) or (
+                        isinstance(_card_raw, str)
+                        and (not _card_raw.isascii()
+                             or "_" in _card_raw)):
                     raise ValueError("bool amount")
                 _card_amount = Decimal(str(_card_raw))
                 if not _card_amount.is_finite():
@@ -22723,7 +22739,12 @@ class OwnerWalletChargeView(APIView):
             # a sub-cent charge (10.015 debited 10.02); staff-pay
             # refuses sub-cent since next31. Refuse here too.
             _raw_amt = request.data.get("amount")
-            if isinstance(_raw_amt, bool):
+            # Heavy43 B: unicode/underscore spellings parsed onto
+            # a charge never typed in ASCII (heavy36/37 siblings
+            # refuse; wallet OFF incl. legacy, no lane enabled).
+            if isinstance(_raw_amt, bool) or (
+                    isinstance(_raw_amt, str)
+                    and (not _raw_amt.isascii() or "_" in _raw_amt)):
                 raise InvalidOperation("bool amount")
             _parsed_amt = _Dec(str(_raw_amt))
             if not _parsed_amt.is_finite() or \
@@ -23543,7 +23564,11 @@ class OwnerWalletTopupView(APIView):
         try:
             # Next32 B carried: same sub-cent rounding trap as the
             # charge lane above (10.015 credited 10.02).
-            if isinstance(raw_amount, bool):
+            # Heavy43 B: same respelling refusal as charge lane.
+            if isinstance(raw_amount, bool) or (
+                    isinstance(raw_amount, str)
+                    and (not raw_amount.isascii()
+                         or "_" in raw_amount)):
                 raise InvalidOperation("bool amount")
             _parsed_topup = _Dec(str(raw_amount))
             if not _parsed_topup.is_finite() or \
