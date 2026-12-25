@@ -6454,10 +6454,29 @@ def _public_list_cache_key(prefix, request):
         return (raw.get(name) or "").strip().lower()
 
     def _num(name, cast):
+        # Heavy46 B: float()/int() canonicalised respelled numeric
+        # filters (Arabic-Indic/fullwidth/underscore/exponent,
+        # NaN/Infinity, huge price_tier) onto the plain cache
+        # entry while the view now reads them as absent. Plain
+        # decimal text only, finite, bounded -- same judgement as
+        # the marketplace filter parsers below.
+        import math as _math_num
+        import re as _re_num
+
+        text = (raw.get(name) or "").strip()
+        if cast is int:
+            if not _re_num.fullmatch(r"[+-]?[0-9]{1,10}", text):
+                return ""
+        elif not _re_num.fullmatch(
+                r"[+-]?[0-9]+(\.[0-9]+)?", text):
+            return ""
         try:
-            return repr(cast((raw.get(name) or "").strip()))
+            value = cast(text)
         except (TypeError, ValueError):
             return ""
+        if isinstance(value, float) and not _math_num.isfinite(value):
+            return ""
+        return repr(value)
 
     fulfillment = _text("fulfillment")
     if fulfillment == "any":
@@ -6649,11 +6668,18 @@ class MarketplaceView(APIView):
         user_lat = None
         user_lng = None
         if lat_raw and lng_raw:
-            try:
-                user_lat = float(lat_raw)
-                user_lng = float(lng_raw)
-            except ValueError:
-                pass
+            # Heavy46 B: respelled/exponent coordinates float()-
+            # parsed while the cache key reads them as absent --
+            # judge plain decimal text the same way in both.
+            import re as _re_geo
+
+            if _re_geo.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", lat_raw)                     and _re_geo.fullmatch(
+                        r"[+-]?[0-9]+(\.[0-9]+)?", lng_raw):
+                try:
+                    user_lat = float(lat_raw)
+                    user_lng = float(lng_raw)
+                except ValueError:
+                    pass
 
         # R9: page/page_size (backward-compatible — default page_size=100 = the old cap,
         # so a no-param request from the un-updated frontend still gets up to 100 rows on
@@ -6673,15 +6699,29 @@ class MarketplaceView(APIView):
             price_tier_raw = (request.query_params.get("price_tier") or "").strip()
             tags_raw = (request.query_params.get("tags") or "").strip()
 
+            # Heavy46 B: float()/int() parsed respelled filter
+            # text (Arabic-Indic/fullwidth/underscore/exponent)
+            # onto a rating/tier filter never typed in plain form,
+            # and NaN/Infinity rating / huge price_tier reached
+            # the SQL filter. Plain decimal text only, finite and
+            # bounded; anything else reads as absent (the existing
+            # garbage shape, cache key judged the same way).
+            import math as _math_mkt
+            import re as _re_mkt
+
             min_rating = None
-            if min_rating_raw:
+            if min_rating_raw and _re_mkt.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", min_rating_raw):
                 try:
-                    min_rating = float(min_rating_raw)
+                    _mr = float(min_rating_raw)
+                    if _math_mkt.isfinite(_mr):
+                        min_rating = _mr
                 except ValueError:
                     pass
 
             price_tier_filter = None
-            if price_tier_raw:
+            if price_tier_raw and _re_mkt.fullmatch(
+                    r"[+-]?[0-9]{1,10}", price_tier_raw):
                 try:
                     price_tier_filter = int(price_tier_raw)
                 except ValueError:

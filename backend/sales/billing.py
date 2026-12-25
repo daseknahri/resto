@@ -2218,6 +2218,13 @@ def heal_invoice_amount(invoice_id: int, actor, amount,
     if amount is None or isinstance(amount, bool) or isinstance(
             amount, (list, tuple, dict)):
         raise ValueError("amount must be a positive decimal.")
+    # Heavy46 B: Decimal() parsed respelled string amounts
+    # (Arabic-Indic/fullwidth/underscore/exponent) onto a healed
+    # amount never typed in plain form. Plain decimal text only
+    # for strings; JSON numbers unchanged.
+    if isinstance(amount, str) and not re.fullmatch(
+            r"[+-]?[0-9]+(\.[0-9]+)?", amount.strip()):
+        raise ValueError("amount must be a positive decimal.")
     try:
         new_amount = Decimal(str(amount).strip())
     except Exception:
