@@ -2239,6 +2239,17 @@ class CustomerEmailVerifyView(APIView):
         if not email or not code:
             return Response({"detail": "Email and code are required."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Next77 B fresh (next76 residual): the request door
+        # refuses a no-"@" / over-254 email, but verify never
+        # re-checked it, so a planted OTP lane keyed by such an
+        # email could mint/link an identity no sibling door
+        # recognises. Same door as request, before the cache.
+        if "@" not in email or len(email) > 254:
+            return Response(
+                {"detail": "A valid email address is required.",
+                 "code": "invalid_email"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         conflict = _staff_session_conflict(request)
         if conflict is not None:
             return conflict
