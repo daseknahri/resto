@@ -15,6 +15,7 @@ pre-filter in front of it:
 All limits are owner-configurable per restaurant; defaults are flagged
 in tenancy.models.Profile. Runs inside the tenant schema.
 """
+import re
 from datetime import timedelta
 from decimal import Decimal
 
@@ -48,7 +49,8 @@ def _fp_qty_decimal(value):
     if isinstance(value, bool) or not isinstance(
             value, (int, float, str, Decimal)) or (
             isinstance(value, str)
-            and (not value.isascii() or "_" in value)):
+            and not re.fullmatch(
+                r"[+-]?[0-9]+(\.[0-9]+)?", value.strip())):
         return ("bad", repr(value))
     try:
         amount = Decimal(str(value).strip())

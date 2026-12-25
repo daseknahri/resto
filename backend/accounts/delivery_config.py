@@ -15,6 +15,7 @@ here is a FLAGGED reversible default pending owner ruling:
   pickup handover code required (blank-code legacy jobs grandfathered).
 """
 import logging
+import re
 import secrets
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -34,11 +35,10 @@ def _typed_money(value):
     int/float/computed Decimal keep the quantize (internal math).
     """
     if isinstance(value, str):
-        text = value.strip()
-        body = text[1:] if text[:1] in "+-" else text
-        if not text.isascii() or body.count(".") > 1 \
-                or not body.replace(".", "", 1).isdigit():
+        # Heavy48 B: guard accepted ".5"/"10." shorthand.
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
             return None
+        text = value.strip()
         try:
             amount = Decimal(text)
             quantized = amount.quantize(_CENT)
@@ -283,11 +283,9 @@ def _as_float(value, default, minimum=0.0):
     # plain form, while _as_int beside it already requires plain
     # ASCII digits. Plain decimal text only; else the default.
     if isinstance(value, str):
+        # Heavy48 B: guard accepted ".5"/"10." shorthand.
         text = value.strip()
-        body = text[1:] if text[:1] in "+-" else text
-        if not text or not text.isascii() or "_" in text \
-                or body.count(".") > 1 \
-                or not body.replace(".", "", 1).isdigit():
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", text):
             return default
         value = text
     try:

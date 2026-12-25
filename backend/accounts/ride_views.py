@@ -888,10 +888,11 @@ class RideTipView(APIView):
             # of both lanes; plain over-cap still amount_too_large.
             _raw_amount = request.data.get("amount", "")
             if isinstance(_raw_amount, str):
-                _text = _raw_amount.strip()
-                _body = _text[1:] if _text[:1] in "+-" else _text
-                if not _text.isascii() or _body.count(".") > 1 \
-                        or not _body.replace(".", "", 1).isdigit():
+                # Heavy48 B: ".5"/"10." shorthand too (parse_cent_
+                # exact_amount already refused it downstream).
+                import re as _re_tip
+                if not _re_tip.fullmatch(
+                        r"[+-]?[0-9]+(\.[0-9]+)?", _raw_amount.strip()):
                     raise ValueError("respelled amount")
             from .wallet_service import parse_cent_exact_amount
 

@@ -5,6 +5,7 @@ dish), the order total is an ESTIMATE bounded by a +/- tolerance band
 until final weighing. Quote/service products are request-only and must
 never enter fixed-price checkout.
 """
+import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 _CENT = Decimal("0.01")
@@ -14,8 +15,10 @@ def _bad_numeric_spelling(raw) -> bool:
     # Heavy36 B: see menu.order_service -- Decimal()/int() parse
     # Arabic-Indic/fullwidth digits and "1_0" onto a kg/pack qty
     # never typed in ASCII.
-    return isinstance(raw, str) and (
-        not raw.isascii() or "_" in raw)
+    # Heavy48 B: exponent ("1e1" -> 10 kg) and ".5"/"10."
+    # shorthand too -- plain decimal text only.
+    return isinstance(raw, str) and not re.fullmatch(
+        r"[+-]?[0-9]+(\.[0-9]+)?", raw.strip())
 _MAX_WEIGHT_QTY = Decimal("999")
 
 

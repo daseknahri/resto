@@ -1072,9 +1072,8 @@ def _strict_invoice_amount(value):
             return None
         if not text.isascii() or "_" in text:
             raise ValueError("Invoice amount must be a number.")
-        body = text[1:] if text[:1] in "+-" else text
-        if body.count(".") > 1 \
-                or not body.replace(".", "", 1).isdigit():
+        # Heavy48 B: ".5"/"10." shorthand refused.
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", text):
             raise ValueError("Invoice amount must be a number.")
         value = text
     elif not isinstance(value, (int, Decimal)):
