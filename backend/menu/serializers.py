@@ -5,7 +5,11 @@ from urllib.parse import urlparse
 from django.utils.text import slugify
 from rest_framework import serializers
 
-from config.drf_fields import QuantizedMoneyField, StrictModelSerializer
+from config.drf_fields import (
+    QuantizedMoneyField,
+    StrictModelSerializer,
+    StrictPrimaryKeyRelatedField,
+)
 from .models import Category, ComboComponent, Dish, DishOption, HappyHour, Ingredient, OptionGroup, RecipeLine, SuperCategory, TableLink
 
 
@@ -201,8 +205,8 @@ class SuperCategorySerializer(LocalizedContentMixin, StrictModelSerializer):
 
 
 class DishOptionSerializer(LocalizedContentMixin, StrictModelSerializer):
-    dish = serializers.PrimaryKeyRelatedField(queryset=Dish.objects.all(), write_only=True)
-    group = serializers.PrimaryKeyRelatedField(
+    dish = StrictPrimaryKeyRelatedField(queryset=Dish.objects.all(), write_only=True)
+    group = StrictPrimaryKeyRelatedField(
         queryset=OptionGroup.objects.all(), write_only=False, allow_null=True, required=False
     )
 
@@ -286,7 +290,7 @@ class OptionInGroupSerializer(LocalizedContentMixin, StrictModelSerializer):
 
 class OptionGroupSerializer(LocalizedContentMixin, StrictModelSerializer):
     options = OptionInGroupSerializer(many=True, read_only=True)
-    dish = serializers.PrimaryKeyRelatedField(queryset=Dish.objects.all(), write_only=True)
+    dish = StrictPrimaryKeyRelatedField(queryset=Dish.objects.all(), write_only=True)
 
     class Meta:
         model = OptionGroup
