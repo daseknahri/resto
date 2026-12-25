@@ -1,6 +1,25 @@
 import json
 import logging
 import re
+import unicodedata
+
+# Heavy48-D: fullwidth (ｐａｓｓｗｏｒｄ) and Cyrillic/Greek
+# homoglyph (tokеn) spellings dodged every ASCII key judge in the
+# log/Sentry/sales/OG lanes. Fold before judging: NFKC (fullwidth
+# -> ASCII), homoglyph lookalikes -> Latin, format chars dropped.
+_HOMOGLYPHS = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p",
+    "\u0441": "c", "\u0445": "x", "\u0443": "y", "\u0456": "i",
+    "\u0455": "s", "\u03b1": "a", "\u03bf": "o", "\u03c1": "p",
+    "\u03c7": "x", "\u03bd": "v",
+})
+_FORMAT_CHARS = "\u200b\u200c\u200d\ufeff\u2060\u00ad"
+
+
+def fold_key_text(text) -> str:
+    folded = unicodedata.normalize("NFKC", str(text or ""))
+    folded = folded.translate(_HOMOGLYPHS)
+    return "".join(c for c in folded if c not in _FORMAT_CHARS)
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 
@@ -173,7 +192,7 @@ def _is_sensitive_query_key(key) -> bool:
     # split. Split camel humps (incl. IPAddress) before judging.
     _spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_",
                      re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_",
-                            str(key or "").strip()))
+                            fold_key_text(key).strip()))
     lowered = _spaced.lower()
     if lowered in SENSITIVE_QUERY_PARAMS or lowered == "ip":
         return True
@@ -195,19 +214,38 @@ def _is_pii_query_value(value) -> bool:
     """Heavy47-D: a benign key can still carry PII in the VALUE
     (ref=<phone>, utm_source=<email>, campaign=<letter-phone>,
     ref=<long-hex token>); key-only redaction logged it verbatim."""
-    text = str(value or "").strip()
+    text = fold_key_text(value).strip()
     if not text:
         return False
-    if "@" in text and "." in text.split("@", 1)[-1]:
+    # Heavy48-D: double-encoded (alice%2540example.com) and
+    # (at)/(dot) / word at-dot email values under benign keys.
+    decoded = unquote(unquote(text))
+    if "@" in decoded and "." in decoded.split("@", 1)[-1]:
+        return True
+    if re.search(r"[^\s/@]+\s*(?:\[at\]|\(at\))\s*[^\s/@]+"
+                 r"(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*)[^\s/@.]+",
+                 decoded, re.IGNORECASE):
+        return True
+    if re.search(r"[A-Za-z0-9._%+\-]+\s+at\s+[A-Za-z0-9\-]+"
+                 r"\s+dot\s+[A-Za-z]{2,}", decoded, re.IGNORECASE):
         return True
     if re.fullmatch(r"[0-9a-fA-F]{32,}", text):
+        return True
+    # Heavy48-D: grouped-hex token (abcd1234-ef567890-...) and an
+    # embedded phone run (call0612345678now) under a benign key.
+    if re.fullmatch(r"[0-9a-fA-F]{4,}(?:[-_ ][0-9a-fA-F]{4,}){3,}",
+                    text) and sum(c.isdigit() or c in "abcdefABCDEF"
+                                  for c in text) >= 32:
+        return True
+    if re.search(r"\d{9,}", text):
         return True
     digits = "".join(c for c in text if c.isdigit())
     if len(digits) < 9:
         return False
     if all(c.isdigit() or c in "+()-. _,;:|~*\\" for c in text):
         return True
-    match = re.search(r"(?:\d{1,3}[A-Za-z]){3,}\d", text)
+    # Heavy48-D: separator letter-phone (06a-12b-34c-56d-78).
+    match = re.search(r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", text)
     return bool(match) and sum(
         c.isdigit() for c in match.group(0)) >= 9
 _TOKEN_PATH_PREFIXES = (
@@ -297,9 +335,19 @@ def redact_path(path: str) -> str:
         if not _seg:
             continue
         _digits = "".join(c for c in _seg if c.isdigit())
+        _letter_seg = re.search(
+            r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", _seg)
         if ("@" in _seg or re.search(
                 r"[^\s/@]+(?:\[at\]|\(at\))[^\s/@]+", _seg,
                 re.IGNORECASE)
+                # Heavy48-D: separator letter-phone / grouped-hex
+                # token segment outside the token prefixes.
+                or (_letter_seg and sum(
+                    c.isdigit() for c in _letter_seg.group(0)) >= 9)
+                or (re.fullmatch(
+                    r"[0-9a-fA-F]{4,}(?:[-_][0-9a-fA-F]{4,}){3,}",
+                    _seg) and len(_seg.replace("-", "").replace(
+                        "_", "")) >= 32)
                 or (len(_digits) >= 9 and all(
                     c.isdigit() or c in "+()-. _,;:|~*" for c in _seg))):
             _segs[_i] = REDACTED

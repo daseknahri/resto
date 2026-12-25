@@ -1940,7 +1940,7 @@ ANALYTICS_EVENT_TYPES = (
 )
 
 
-def _analytics_slug(value, max_len):
+def _analytics_slug(value, max_len, drop_token=False):
     raw = str(value or "").strip()[:max_len]
     # Heavy38-D: isalnum() is Unicode -- a free-text name in Arabic
     # script stored owner-visible as a "source" slug. FE slugs are
@@ -1958,8 +1958,20 @@ def _analytics_slug(value, max_len):
         return ""
     # Heavy47-D: a letter-interleaved phone (call-06a12b34c56d78)
     # broke every digit-run check and stored reconstructable.
-    _letter = re.search(r"(?:\d{1,3}[A-Za-z]){3,}\d", raw)
+    # Heavy48-D: separator letter-phone (call-06a-12b-34c-56d-78).
+    _letter = re.search(r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", raw)
     if _letter and sum(c.isdigit() for c in _letter.group(0)) >= 9:
+        return ""
+    # Heavy48-D: a token-shaped slug (long mixed alphanumerics,
+    # metadata-scalar parity) stored owner-visible as a source /
+    # category / dish slug. Session ids are hashed, not judged
+    # here (drop_token off on that lane). Ordinary hyphenated
+    # dish slugs (4+ hyphens) stay.
+    if drop_token and len(raw) >= 24 and any(
+            c.isdigit() for c in raw) and any(
+            c.isalpha() for c in raw) and (
+            any(c.isupper() for c in raw) or "_" in raw
+            or raw.count("-") <= 2):
         return ""
     return raw
 
@@ -1983,8 +1995,8 @@ def _analytics_value_has_pii(value) -> bool:
     if len(digits) >= 9 and longest >= 9:
         return True
     # Heavy47-D: letter-interleaved phone value (06a12b34c56d78)
-    # broke the run at every letter.
-    _letter = re.search(r"(?:\d{1,3}[A-Za-z]){3,}\d", text)
+    # broke the run at every letter. Heavy48-D: separator form.
+    _letter = re.search(r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", text)
     return bool(_letter) and sum(
         c.isdigit() for c in _letter.group(0)) >= 9
 
@@ -2004,7 +2016,7 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
         # Heavy26-D: source is a code-level slug (web, cart_checkout...).
         # Anything else (email/phone/markup typed by a public caller)
         # is dropped, never stored owner-visible.
-        return _analytics_slug(value, 48)
+        return _analytics_slug(value, 48, drop_token=True)
 
     def validate_session_id(self, value):
         # FE ids are base36-base36; reject PII-shaped / free-text ids.
@@ -2017,10 +2029,10 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
     def validate_category_slug(self, value):
         # Heavy33-D: a phone-shaped slug was stored verbatim in
         # owner-visible analytics; same slug guard as source.
-        return _analytics_slug(value, 160)
+        return _analytics_slug(value, 160, drop_token=True)
 
     def validate_dish_slug(self, value):
-        return _analytics_slug(value, 210)
+        return _analytics_slug(value, 210, drop_token=True)
 
     def validate_path(self, value):
         # Heavy24-D privacy: store the pathname only -- a query string
@@ -2134,7 +2146,7 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                 r"[^\s/@\uff0e]+",
                 decoded, _re.IGNORECASE))
             _letter_phone_m = _re.search(
-                r"(?:\d{1,3}[A-Za-z]){3,}\d", decoded)
+                r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", decoded)
             _letter_phone = bool(_letter_phone_m) and sum(
                 c.isdigit()
                 for c in _letter_phone_m.group(0)) >= 9

@@ -62,10 +62,17 @@ _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{
 # Heavy47-D: hex-entity (&#x40;/&#x2e;) and fullwidth
 # (\uff20/\uff0e) email respellings dodged the decimal-entity set.
 _AT_EMAIL_RE = re.compile(
-    r"[^\s/@\uff20]+\s*(?:\[at\]|\(at\)|%40|&#64;|&#x40;|\uff20)\s*"
+    # Heavy48-D: entity without semicolon (&#64 / &#x40) and
+    # double-encoded (%2540 / %252e) spellings dodged.
+    r"[^\s/@\uff20]+\s*(?:\[at\]|\(at\)|%2540|%40|&#64;?|&#x40;?"
+    r"|\uff20)\s*"
     r"([^\s/@\uff20]+?)(?:\s*\.\s*|\s*\[dot\]\s*|\s*\(dot\)\s*"
-    r"|%2e|&#46;|&#x2e;|\uff0e)"
+    r"|%252e|%2e|&#46;?|&#x2e;?|\uff0e)"
     r"([^\s/@.,;\uff0e]+)", re.IGNORECASE)
+# Heavy48-D: word-form email (alice at example dot com).
+_WORD_EMAIL_RE = re.compile(
+    r"[A-Za-z0-9._%+\-]+\s+at\s+([A-Za-z0-9\-]+)\s+dot\s+"
+    r"([A-Za-z]{2,})", re.IGNORECASE)
 # Heavy43-D: secret assignments / Basic auth / token URLs in free
 # text (exception + breadcrumb messages) rode verbatim -- only
 # Bearer/JWT/email/phone shapes were scrubbed.
@@ -89,7 +96,12 @@ _SECRET_ASSIGN_RE = re.compile(
 # are 48 hex) and a letter-interleaved phone (06a12b34c56d78)
 # rode verbatim -- only anchored/shaped forms were scrubbed.
 _LONG_HEX_RE = re.compile(r"[0-9a-fA-F]{32,}")
-_LETTER_PHONE_RE = re.compile(r"(?:\d{1,3}[A-Za-z]){3,}\d{1,3}")
+# Heavy48-D: grouped-hex token (abcd1234-ef567890-... / spaced
+# groups, 32+ hex total) dodged the contiguous long-hex scrub.
+_GROUPED_HEX_RE = re.compile(
+    r"[0-9a-fA-F]{4,}(?:[-_ ][0-9a-fA-F]{4,}){3,}")
+# Heavy48-D: separator letter-phone (06a-12b-34c-56d-78).
+_LETTER_PHONE_RE = re.compile(r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d{1,3}")
 _BASIC_RE = re.compile(r"(?i)\bBasic[\s:]+[A-Za-z0-9+/=]{8,}")
 _URL_TEXT_RE = re.compile(
     r"https?://[^\s\"'<>()]+"
@@ -119,6 +131,10 @@ _SENSITIVE_KEY_PARTS = frozenset({
 def _is_sensitive_key(key) -> bool:
     if not isinstance(key, str):
         return False
+    # Heavy48-D: fullwidth/homoglyph keys (ｐａｓｓｗｏｒｄ, tokеn)
+    # dodged every ASCII fragment; fold before judging.
+    from config.logging_utils import fold_key_text
+    key = fold_key_text(key)
     # Heavy41-D: camelCase keys (customerName) split into parts too.
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
     # Heavy42-D: dotted/space keys (customer.name) split too.
@@ -147,11 +163,28 @@ def _is_sensitive_key(key) -> bool:
 def _scrub_text(value: str) -> str:
     """Scrub email / phone shapes from free-text (exception messages,
     breadcrumb messages) -- key-based scrubbing never sees these."""
-    from config.logging_utils import mask_email, redact_url
+    from config.logging_utils import fold_key_text, mask_email, redact_url
 
+    # Heavy48-D: zero-width/format chars inside a keyword, email
+    # or phone (pass\u200bword=, alice\u200b@example.com,
+    # 06\u200b12...) broke every shape; fullwidth spellings
+    # (ｐａｓｓｗｏｒｄ=) dodged the ASCII keyword alphabet; a
+    # homoglyph keyword (tokеn=) dodged it too. Strip format
+    # chars, NFKC-fold, and fold homoglyphs in assignment-shaped
+    # tokens before scrubbing (log text only).
+    import unicodedata as _ud
+    value = "".join(c for c in value
+                    if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad")
+    value = _ud.normalize("NFKC", value)
+    value = re.sub(
+        r"[A-Za-z\u0370-\u03ff\u0400-\u04ff][\w.\-]*"
+        r"(?=\s*(?:=|:))",
+        lambda m: fold_key_text(m.group(0)), value)
     value = _URL_TEXT_RE.sub(lambda m: redact_url(m.group(0)), value)
     value = _EMAIL_RE.sub(lambda m: mask_email(m.group(0)), value)
     value = _AT_EMAIL_RE.sub(
+        lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(), value)
+    value = _WORD_EMAIL_RE.sub(
         lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(), value)
     # Basic/Bearer first: the assignment regex would otherwise eat
     # the scheme word and leave the credential behind.
@@ -163,6 +196,10 @@ def _scrub_text(value: str) -> str:
                    r"\1\2***", value)
     value = _JWT_RE.sub("***", value)
     value = _LONG_HEX_RE.sub("***", value)
+    value = _GROUPED_HEX_RE.sub(
+        lambda m: "***" if sum(
+            c.isdigit() or c in "abcdefABCDEF"
+            for c in m.group(0)) >= 32 else m.group(0), value)
     value = _LETTER_PHONE_RE.sub(
         lambda m: "***" if sum(c.isdigit() for c in m.group(0)) >= 9
         else m.group(0), value)
