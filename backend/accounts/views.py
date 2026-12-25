@@ -9224,6 +9224,34 @@ class OwnerFlashSaleListView(APIView):
         ])
 
 
+
+def _flash_sale_optin_refusal(fs):
+    """(code, detail) if a NEW opt-in can never go live, else None.
+
+    Next64 B fresh (next63 residual): opt-in only required
+    is_active=True, so an already-expired or cap-exhausted sale
+    created the opt-in row and returned 201 for a discount that
+    can never apply (the owner list already hides expired
+    sales). A future window still opts in -- legitimate
+    pre-positioning -- unless its cap is already exhausted.
+    """
+    _max = getattr(fs, "max_redemptions", None)
+    _count = getattr(fs, "redemption_count", None)
+    if isinstance(_max, int) and not isinstance(_max, bool) \
+            and isinstance(_count, int) \
+            and not isinstance(_count, bool) and _count >= _max:
+        return ("flash_sale_cap_exhausted",
+                "This flash sale has reached its redemption cap.")
+    _until = getattr(fs, "active_until", None)
+    if isinstance(_until, datetime):
+        from django.utils import timezone as _tz
+
+        if _until < _tz.now():
+            return ("flash_sale_expired",
+                    "This flash sale has already ended.")
+    return None
+
+
 class OwnerFlashSaleOptInView(APIView):
     """
     POST   /api/owner/flash-sales/<id>/opt-in/   — opt this restaurant into the flash sale
@@ -9247,10 +9275,22 @@ class OwnerFlashSaleOptInView(APIView):
             except PlatformFlashSale.DoesNotExist:
                 return Response({"detail": "Flash sale not found or not active."}, status=404)
 
-            _, created = PlatformFlashSaleOptIn.objects.get_or_create(
-                flash_sale=fs,
-                tenant_id=tenant.id,
-            )
+            _optin, created = \
+                PlatformFlashSaleOptIn.objects.get_or_create(
+                    flash_sale=fs,
+                    tenant_id=tenant.id,
+                )
+            if created:
+                # Next64 B: refuse a new opt-in that can never
+                # go live; an existing opt-in retry stays
+                # idempotent 200 below.
+                _refusal = _flash_sale_optin_refusal(fs)
+                if _refusal is not None:
+                    _optin.delete()
+                    return Response(
+                        {"detail": _refusal[1],
+                         "code": _refusal[0], "opted_in": False},
+                        status=status.HTTP_400_BAD_REQUEST)
 
         if created:
             # Opting in changes who shows the flash-sale badge in the public listing;
