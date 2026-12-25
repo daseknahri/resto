@@ -885,6 +885,7 @@
                     <input v-model.number="matrixForm.stockQty" type="number" min="0" step="1" class="ui-input w-28" :placeholder="t('stepDishes.variantMatrixStock')" :aria-label="t('stepDishes.variantMatrixStock')" :aria-invalid="matrixErrors.stockQty ? 'true' : undefined" :aria-describedby="matrixErrors.stockQty ? 'step-dishes-matrix-stock-error' : undefined" @input="matrixErrors.stockQty = ''" />
                     <input v-model.number="matrixForm.priceAbsolute" type="number" min="0" step="0.01" class="ui-input w-32" :placeholder="t('stepDishes.variantMatrixPrice')" :aria-label="t('stepDishes.variantMatrixPrice')" :aria-invalid="matrixErrors.priceAbsolute ? 'true' : undefined" :aria-describedby="matrixErrors.priceAbsolute ? 'step-dishes-matrix-price-error' : undefined" @input="matrixErrors.priceAbsolute = ''" />
                     <button type="button" class="ui-btn-outline ui-press px-3 py-1.5 text-xs" @click="generateVariantMatrix(editingDish)">{{ t("stepDishes.variantMatrixGenerate") }}</button>
+                    <button type="button" class="ui-btn-outline ui-press px-3 py-1.5 text-xs" @click="applyMatrixBulkPrice(editingDish)">{{ t("stepDishes.variantMatrixBulkPrice") }}</button>
                   </div>
                   <p v-if="matrixErrors.sizes" id="step-dishes-matrix-sizes-error" class="text-xs text-red-300" role="alert">{{ matrixErrors.sizes }}</p>
                   <p v-if="matrixErrors.colors" id="step-dishes-matrix-colors-error" class="text-xs text-red-300" role="alert">{{ matrixErrors.colors }}</p>
@@ -1762,7 +1763,7 @@ import { useEscapeDismiss, useFocusTrap } from "../composables/useFocusTrap";
 import { useTranslate } from "../composables/useTranslate";
 import { useVocabulary } from "../composables/useVocabulary";
 import { showsAllergens } from "../lib/verticals";
-import { appendGalleryUrls, dishMatchesSearch, findDuplicateCodes, moveGalleryUrl, normalizeGalleryUrls, variantHasData, variantMatrixRows } from "../lib/shopCatalog";
+import { appendGalleryUrls, applyVariantBulkPrice, dishMatchesSearch, findDuplicateCodes, moveGalleryUrl, normalizeGalleryUrls, variantHasData, variantMatrixRows } from "../lib/shopCatalog";
 import { LOCALE_OPTIONS, normalizeLocale } from "../i18n/config";
 import { useTenantStore } from "../stores/tenant";
 import { useToastStore } from "../stores/toast";
@@ -2528,6 +2529,24 @@ const generateVariantMatrix = (dish) => {
     }));
   });
   toast.show(t("stepDishes.variantMatrixAdded", { count: rows.length }), "success");
+};
+
+// Heavy38 C: reprice every existing variant at the matrix price in
+// one tap (clothing matrix bulk edit); invalid price names its field.
+const applyMatrixBulkPrice = (dish) => {
+  matrixErrors.priceAbsolute = "";
+  if (matrixForm.priceAbsolute === "" || matrixForm.priceAbsolute == null
+      || !Number.isFinite(Number(matrixForm.priceAbsolute))
+      || Number(matrixForm.priceAbsolute) < 0) {
+    matrixErrors.priceAbsolute = t("stepDishes.extraPriceMin");
+    return;
+  }
+  const count = applyVariantBulkPrice(dish, matrixForm.priceAbsolute);
+  if (!count) {
+    toast.show(t("stepDishes.variantMatrixEmpty"), "error");
+    return;
+  }
+  toast.show(t("stepDishes.variantMatrixBulkPriceApplied", { count }), "success");
 };
 
 const addOption = (dish) => {

@@ -342,6 +342,24 @@
             <input id="sp-account-required" v-model="form.account_required_pickup_delivery" type="checkbox" class="h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
           </label>
 
+          <!-- Guest COD (heavy38 C): the Morocco norm - guests order
+               without an account and pay cash; staff confirm by phone
+               first. Field existed BE-side with no owner toggle. -->
+          <div class="space-y-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2">
+            <label for="sp-guest-cod-enabled" class="ui-touch-target flex cursor-pointer items-center justify-between gap-3">
+              <div class="space-y-0.5 min-w-0">
+                <span class="text-sm font-medium text-slate-200">{{ t("stepPublish.guestCod") }}</span>
+                <p class="text-xs text-slate-500">{{ t("stepPublish.guestCodHint") }}</p>
+                <p v-if="form.account_required_pickup_delivery" class="text-xs text-amber-300">{{ t("stepPublish.guestCodBlockedHint") }}</p>
+              </div>
+              <input id="sp-guest-cod-enabled" v-model="form.guest_cod_enabled" type="checkbox" class="h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
+            </label>
+            <div v-if="form.guest_cod_enabled" class="space-y-1">
+              <label for="sp-guest-cod-max-total" class="text-xs font-medium text-slate-300">{{ t("stepPublish.guestCodMaxTotal") }}</label>
+              <input id="sp-guest-cod-max-total" v-model.number="form.guest_cod_max_total" type="number" min="0" max="100000" step="10" class="w-full ui-input tabular-nums" />
+            </div>
+          </div>
+
           <!-- Delivery pricing (heavy37 C): the owner prices their OWN
                delivery (P1 WhatsApp + P2/P3 own rider) - flat fee,
                distance pricing, free-over, minimum, radius, zone.
@@ -818,6 +836,8 @@ const form = reactive({
   own_rider_name: "",
   own_rider_phone: "",
   account_required_pickup_delivery: false,
+  guest_cod_enabled: true,
+  guest_cod_max_total: 300,
   delivery_fee: 0,
   delivery_base_fee: 0,
   delivery_per_km: 0,
@@ -976,6 +996,8 @@ const load = async () => {
     form.own_rider_name = data?.own_rider_name || "";
     form.own_rider_phone = data?.own_rider_phone || "";
     form.account_required_pickup_delivery = data?.account_required_pickup_delivery === true;
+    form.guest_cod_enabled = data?.guest_cod_enabled !== false;
+    form.guest_cod_max_total = Number(data?.guest_cod_max_total ?? 300);
     form.delivery_fee = Number(data?.delivery_fee ?? 0);
     form.delivery_base_fee = Number(data?.delivery_base_fee ?? 0);
     form.delivery_per_km = Number(data?.delivery_per_km ?? 0);
@@ -1048,6 +1070,8 @@ const saveProfile = async (publishFlag = null) => {
     own_rider_name: form.own_rider_name || "",
     own_rider_phone: form.own_rider_phone || "",
     account_required_pickup_delivery: Boolean(form.account_required_pickup_delivery),
+    guest_cod_enabled: Boolean(form.guest_cod_enabled),
+    guest_cod_max_total: Math.max(0, Number(form.guest_cod_max_total) || 0),
     delivery_fee: Number(form.delivery_fee) || 0,
     delivery_base_fee: Number(form.delivery_base_fee) || 0,
     delivery_per_km: Number(form.delivery_per_km) || 0,
@@ -1091,6 +1115,8 @@ const saveStatus = async () => {
     form.own_rider_name = saved?.own_rider_name || "";
     form.own_rider_phone = saved?.own_rider_phone || "";
     form.account_required_pickup_delivery = saved?.account_required_pickup_delivery === true;
+    form.guest_cod_enabled = saved?.guest_cod_enabled !== false;
+    form.guest_cod_max_total = Number(saved?.guest_cod_max_total ?? 300);
     form.delivery_fee = Number(saved?.delivery_fee ?? 0);
     form.delivery_base_fee = Number(saved?.delivery_base_fee ?? 0);
     form.delivery_per_km = Number(saved?.delivery_per_km ?? 0);
@@ -1238,6 +1264,8 @@ const publish = async () => {
     form.own_rider_name = saved?.own_rider_name || "";
     form.own_rider_phone = saved?.own_rider_phone || "";
     form.account_required_pickup_delivery = saved?.account_required_pickup_delivery === true;
+    form.guest_cod_enabled = saved?.guest_cod_enabled !== false;
+    form.guest_cod_max_total = Number(saved?.guest_cod_max_total ?? 300);
     form.delivery_fee = Number(saved?.delivery_fee ?? 0);
     form.delivery_base_fee = Number(saved?.delivery_base_fee ?? 0);
     form.delivery_per_km = Number(saved?.delivery_per_km ?? 0);

@@ -12734,6 +12734,8 @@ class OwnerOrderListView(APIView):
                 "customer_note": order.customer_note,
                 "confirmation_state": getattr(order, "confirmation_state", "none"),
                 "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
+                # Heavy38 C: proactive stock-shortage override button.
+                "stock_shortage": list(getattr(order, "stock_shortage", None) or []),
                 "is_confirmation_cod": bool(
                     getattr(order, "is_confirmation_cod", False)),
                 "guest_risk": _guest_risk.get(order.id),
@@ -12907,6 +12909,7 @@ class OwnerOrderDetailView(APIView):
             "customer_note": order.customer_note,
             "confirmation_state": getattr(order, "confirmation_state", "none"),
             "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
+            "stock_shortage": list(getattr(order, "stock_shortage", None) or []),
             "delivery_address": order.delivery_address,
             "delivery_location_url": order.delivery_location_url,
             "delivery_lat": order.delivery_lat,

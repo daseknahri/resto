@@ -229,6 +229,34 @@ export function variantMatrixRows(sizes, colors, opts = {}) {
   return rows;
 }
 
+/**
+ * Heavy38 C: matrix bulk price edit - apply one absolute price to
+ * every variant of a product (grouped + flat options) so a clothing
+ * matrix reprices in one tap instead of row by row. Invalid/empty/
+ * negative price changes nothing. Returns variants updated.
+ */
+export function applyVariantBulkPrice(dish, price) {
+  if (!dish || typeof dish !== "object") return 0;
+  if (price == null || price === "" || !Number.isFinite(Number(price))
+      || Number(price) < 0) return 0;
+  const value = Math.round(Number(price) * 100) / 100;
+  let count = 0;
+  const apply = (opts) => {
+    for (const opt of Array.isArray(opts) ? opts : []) {
+      if (opt && typeof opt === "object") {
+        opt.price_absolute = value;
+        count += 1;
+      }
+    }
+  };
+  apply(dish.options);
+  for (const group of Array.isArray(dish.option_groups)
+      ? dish.option_groups : []) {
+    apply(group?.options);
+  }
+  return count;
+}
+
 /** Append gallery URLs deduped, capped at max (backend holds max 8). */
 export function appendGalleryUrls(existing, urls, max = 8) {
   // Heavy33 C: a legacy string gallery spread into single chars.

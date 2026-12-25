@@ -795,6 +795,18 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             else:
                 attrs["delivery_zone_description"] = str(
                     attrs["delivery_zone_description"] or "").strip()[:200]
+        # Heavy38 C: guest-COD cap bounds. The owner toggle now exposes
+        # guest_cod_max_total; a negative cap silently blocked every
+        # guest order and an absurd one defeated the guard. 0 = no cap.
+        if "guest_cod_max_total" in attrs:
+            _cap = attrs["guest_cod_max_total"]
+            if (_cap is None or not _cap.is_finite()
+                    or _cap < 0 or _cap > 100000):
+                raise serializers.ValidationError(
+                    {"guest_cod_max_total":
+                     "Enter an amount between 0 and 100000 (0 = no cap)."},
+                    code="guest_cod_cap_range",
+                )
         disabled_in_payload = "is_menu_temporarily_disabled" in attrs
         note_in_payload = "menu_disabled_note" in attrs
         disabled_value = attrs.get(
