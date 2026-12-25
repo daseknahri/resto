@@ -121,7 +121,7 @@ class ReservationReminderStatsSerializerMixin:
 # Arabic-Indic/underscore spellings onto a real party size --
 # the last unswept serializer surface (heavy38-B residual).
 class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSerializerMixin, StrictModelSerializer):
-    plan_code = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=50)
+    plan_code = StrictCharField(required=False, allow_blank=True, allow_null=True, max_length=50)
     # R10-06: read-only -- the table is resolved in LeadViewSet.create (the
     # tenant-schema TableLink lookup cannot run inside serializer validation,
     # which also serves platform-admin contexts in the public schema).
@@ -363,7 +363,7 @@ class ReservationTimelineEventSerializer(StrictModelSerializer):
 
 
 class ReservationTimelineCreateSerializer(serializers.Serializer):
-    note = serializers.CharField(max_length=1500, allow_blank=False)
+    note = StrictCharField(max_length=1500, allow_blank=False)
 
 
 class ReservationReminderSerializer(StrictModelSerializer):
@@ -508,7 +508,7 @@ class AdminTenantSerializer(StrictModelSerializer):
 
 class TenantLifecycleUpdateSerializer(serializers.Serializer):
     action = serializers.ChoiceField(choices=("suspend", "reactivate", "cancel"))
-    reason = serializers.CharField(required=False, allow_blank=True, max_length=255)
+    reason = StrictCharField(required=False, allow_blank=True, max_length=255)
 
     def validate(self, attrs):
         action = attrs.get("action")
@@ -520,7 +520,7 @@ class TenantLifecycleUpdateSerializer(serializers.Serializer):
 
 
 class AdminPlanFeatureFlagItemSerializer(serializers.Serializer):
-    key = serializers.CharField(max_length=100)
+    key = StrictCharField(max_length=100)
     enabled = StrictBooleanField()
     config = serializers.JSONField(required=False, allow_null=True)
 
@@ -707,10 +707,10 @@ class TierUpgradeRequestSerializer(StrictModelSerializer):
 
 
 class TierUpgradeRequestCreateSerializer(serializers.Serializer):
-    target_plan_code = serializers.CharField()
-    payment_method = serializers.CharField(required=False, allow_blank=True, default="cash", max_length=24)
-    payment_reference = serializers.CharField(required=False, allow_blank=True, max_length=120)
-    customer_note = serializers.CharField(required=False, allow_blank=True, max_length=1500)
+    target_plan_code = StrictCharField()
+    payment_method = StrictCharField(required=False, allow_blank=True, default="cash", max_length=24)
+    payment_reference = StrictCharField(required=False, allow_blank=True, max_length=120)
+    customer_note = StrictCharField(required=False, allow_blank=True, max_length=1500)
 
     def validate_target_plan_code(self, value):
         canonical = canonical_plan_code(value)
@@ -755,8 +755,8 @@ class TierUpgradeRequestCreateSerializer(serializers.Serializer):
 
 class TierUpgradeDecisionSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(choices=("approve", "reject"))
-    admin_note = serializers.CharField(required=False, allow_blank=True, max_length=1500)
-    payment_reference = serializers.CharField(required=False, allow_blank=True, max_length=120)
+    admin_note = StrictCharField(required=False, allow_blank=True, max_length=1500)
+    payment_reference = StrictCharField(required=False, allow_blank=True, max_length=120)
     # invoice_amount: set when approving so the owner can download a receipt without a
     # manual Django-admin edit (OPS-5 G). Optional; ignored on reject.
     # RISK SER-1: QuantizedMoneyField pre-quantizes over-precision input (matching the
@@ -764,7 +764,7 @@ class TierUpgradeDecisionSerializer(serializers.Serializer):
     invoice_amount = QuantizedMoneyField(
         required=False, allow_null=True, max_digits=10, decimal_places=2
     )
-    invoice_currency = serializers.CharField(required=False, allow_blank=True, max_length=8)
+    invoice_currency = StrictCharField(required=False, allow_blank=True, max_length=8)
 
 
 class TierUpgradeTargetSerializer(serializers.Serializer):
