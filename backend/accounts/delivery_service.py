@@ -12,6 +12,24 @@ from django.db import transaction
 logger = logging.getLogger(__name__)
 
 
+def _strict_entry_id(value):
+    """Next57 C fresh: delivery entry doors filtered on the raw
+    job_id/driver_id -- a float truncated onto another job, True
+    read as job 1, an Arabic-Indic digit string mapped and a huge
+    id overflowed. Only a positive bigint int / ASCII digit string
+    is an id; anything else is None (the caller refuses)."""
+    if isinstance(value, bool) or isinstance(value, float):
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not (text and text.isascii() and text.isdigit()):
+            return None
+        value = int(text)
+    if not isinstance(value, int) or not 1 <= value <= 2 ** 63 - 1:
+        return None
+    return value
+
+
 # R6-11: a picked-up driver is "silent" when no position fix arrived for this
 # long, or when the pickup itself is this old — the sweep watches (alerts only)
 # and the owner orders list surfaces it. Proposed thresholds (same family as the
@@ -283,6 +301,10 @@ def resolve_frozen_job(job_id, *, action, driver_id=None,
 
     if action not in ("reassign", "fail"):
         raise FrozenResolutionError("Unknown action.", code="bad_action")
+    job_id = _strict_entry_id(job_id)
+    if job_id is None:
+        raise FrozenResolutionError(
+            "A job_id is required.", code="bad_job_id")
     with transaction.atomic():
         job = (
             DeliveryJob.objects.select_for_update().filter(pk=job_id).first()
@@ -718,6 +740,24 @@ def release_delivery_job(job_id, driver_id, *, reason=""):
     from .delivery_config import release_exclusion_minutes
     from .models import DeliveryJob
 
+    job_id = _strict_entry_id(job_id)
+    if job_id is None:
+        raise DeliveryActionError(
+            "A job_id is required.", code="bad_job_id", http_status=400)
+    driver_id = _strict_entry_id(driver_id)
+    if driver_id is None:
+        raise DeliveryActionError(
+            "A driver_id is required.", code="bad_driver_id",
+            http_status=400)
+    # Next57 C fresh: a non-string reason crashed .strip() (500)
+    # and an overlong one silently truncated at 300.
+    if reason is None:
+        reason = ""
+    if not isinstance(reason, str) or len(reason.strip()) > 300:
+        raise DeliveryActionError(
+            "reason must be text of 300 characters or fewer.",
+            code="bad_reason", http_status=400)
+    reason = reason.strip()
     with transaction.atomic():
         job = (
             DeliveryJob.objects.select_for_update()
@@ -766,7 +806,7 @@ def release_delivery_job(job_id, driver_id, *, reason=""):
         job.declined_by = declined
         job.released_at = now
         job.released_by_driver_id = driver_id
-        job.release_reason = (reason or "").strip()[:300]
+        job.release_reason = reason
         job.release_exclusion_until = now + timedelta(
             minutes=release_exclusion_minutes())
         job.resolution = ""
@@ -807,6 +847,10 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
     from .dispatch import POSITION_FRESH_SECONDS, _order_collects_cash
     from .models import Customer, DeliveryJob, RideRequest
 
+    job_id = _strict_entry_id(job_id)
+    if job_id is None:
+        raise DeliveryActionError(
+            "A job_id is required.", code="bad_job_id", http_status=400)
     # Next34 C fresh: int() coerced True/1.9 to driver 1 (the
     # frozen-reassign trap next33 fixed) -- food could be manually
     # assigned to the wrong driver. Only int / digit-string ids
@@ -1057,7 +1101,25 @@ def log_contact_attempt(job_id, driver_id, *, channel, target="customer",
         raise DeliveryActionError(
             "target must be 'customer' or 'restaurant'.",
             code="bad_target", http_status=400)
-    key = (idempotency_key or "").strip()[:120] or None
+    job_id = _strict_entry_id(job_id)
+    if job_id is None:
+        raise DeliveryActionError(
+            "A job_id is required.", code="bad_job_id", http_status=400)
+    driver_id = _strict_entry_id(driver_id)
+    if driver_id is None:
+        raise DeliveryActionError(
+            "A driver_id is required.", code="bad_driver_id",
+            http_status=400)
+    # Next57 C fresh: a non-string key crashed .strip() (500) and
+    # truncation at 120 made two keys differing past 120 collide.
+    if idempotency_key is None:
+        idempotency_key = ""
+    if not isinstance(idempotency_key, str) \
+            or len(idempotency_key.strip()) > 120:
+        raise DeliveryActionError(
+            "idempotency_key must be text of 120 characters or fewer.",
+            code="bad_idempotency_key", http_status=400)
+    key = idempotency_key.strip() or None
     with transaction.atomic():
         job = (
             DeliveryJob.objects.select_for_update()
