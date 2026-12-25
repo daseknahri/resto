@@ -17125,6 +17125,39 @@ class AdminCreateDeliveryJobView(APIView):
         # and caller hasn't explicitly provided a fee.
         _explicit_fee = data.get("delivery_fee")
         _explicit_payout = data.get("driver_payout")
+        # Next67 C fresh: explicit fee/payout parsed with
+        # Decimal(str(...)) and no exactness check, so respelled
+        # text (1_0, 1e1, Arabic-Indic/fullwidth digits) and
+        # sub-cent values (10.005, rounded by the 2dp columns)
+        # created a job at money never typed in plain exact form.
+        # Explicit caller money only; the zone-tier auto-fee lane
+        # above is internal and untouched.
+        for _explicit in (_explicit_fee, _explicit_payout):
+            if _explicit is None or _explicit == "":
+                continue
+            if isinstance(_explicit, bool) or not isinstance(
+                    _explicit, (str, int, float)):
+                return Response(
+                    {"detail": "Invalid delivery_fee or driver_payout."},
+                    status=400)
+            if isinstance(_explicit, str):
+                _text = _explicit.strip()
+                _body = _text[1:] if _text[:1] in "+-" else _text
+                if not _text.isascii() or _body.count(".") > 1 \
+                        or not _body.replace(".", "", 1).isdigit():
+                    return Response(
+                        {"detail": "Invalid delivery_fee or driver_payout."},
+                        status=400)
+            try:
+                _parsed = Decimal(str(_explicit).strip())
+                if not _parsed.is_finite() or _parsed != _parsed.quantize(
+                        Decimal("0.01")):
+                    raise InvalidOperation
+            except (InvalidOperation, ValueError, TypeError):
+                return Response(
+                    {"detail": "Invalid delivery_fee or driver_payout."},
+                    status=400)
+
         if _explicit_fee is None and zone and zone.fee_tiers:
             if all(v is not None for v in (pickup_lat, pickup_lng, del_lat, del_lng)):
                 distance = _haversine_km(pickup_lat, pickup_lng, del_lat, del_lng)
