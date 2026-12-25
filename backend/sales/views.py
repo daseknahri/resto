@@ -2246,11 +2246,11 @@ def _strict_admin_delivery_decimal(raw, maximum):
     # admin delivery fee / commission at a value never typed in
     # plain form. Plain decimal text only for string values;
     # JSON numbers unchanged.
+    # Heavy50 B: the next69 count-dot guard still accepted
+    # ".5"/"10." shorthand -- plain decimal text only (house
+    # regex), strict superset of the next69 refusals.
     if isinstance(raw, str):
-        _text = raw.strip()
-        _body = _text[1:] if _text[:1] in "+-" else _text
-        if not _text.isascii() or _body.count(".") > 1 \
-                or not _body.replace(".", "", 1).isdigit():
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", raw.strip()):
             return None
     try:
         parsed = _Dec(str(raw))

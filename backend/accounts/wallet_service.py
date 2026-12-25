@@ -14,6 +14,7 @@ across the platform (orders, top-ups, refunds, bonuses, loyalty) should funnel
 through here so the ledger stays consistent and reconcilable.
 """
 import logging
+import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import IntegrityError, connection, transaction
@@ -197,11 +198,12 @@ def _money(value) -> Decimal:
     # at an amount never typed in plain form. Plain decimal
     # text only for string amounts; JSON numbers/Decimal/None
     # unchanged.
+    # Heavy50 B: the next69 count-dot guard still accepted
+    # ".5"/"10." shorthand -- plain decimal text only (house
+    # regex), strict superset of the next69 refusals.
     if isinstance(value, str):
-        _text = value.strip()
-        _body = _text[1:] if _text[:1] in "+-" else _text
-        if not _text.isascii() or _body.count(".") > 1 \
-                or not _body.replace(".", "", 1).isdigit():
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?",
+                            value.strip()):
             raise WalletError("invalid amount")
     try:
         amount = Decimal(str(value if value is not None else 0))
