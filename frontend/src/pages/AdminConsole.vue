@@ -1297,6 +1297,16 @@ const auditTotal = ref(0);
 const auditTotalPages = ref(1);
 const auditHasNext = ref(false);
 const auditHasPrev = ref(false);
+// heavy52-a: fetch sequence guards — a slow earlier response must not
+// overwrite a newer list/modal (tenants/timeline already abort-guarded).
+let leadsFetchSeq = 0;
+let upgradeFetchSeq = 0;
+let auditFetchSeq = 0;
+let alertsFetchSeq = 0;
+let jobsFetchSeq = 0;
+let planFlagsFetchSeq = 0;
+let liveOrdersFetchSeq = 0;
+let deliveryFetchSeq = 0;
 let tenantsRequestController = null;
 const tenantTimelineControllers = new Map();
 const parseApiError = extractApiErrorMessage;  // shared canonical extractor (lib/api)
@@ -1456,9 +1466,11 @@ const toggleTenantTools = (tenantId) => {
 };
 
 const fetchPlanFeatureFlags = async () => {
+  const seq = ++planFlagsFetchSeq;
   planFlagsLoading.value = true;
   try {
     const res = await adminApi.get("/admin-plan-feature-flags/");
+    if (seq !== planFlagsFetchSeq) return;
     const rows = Array.isArray(res?.data?.plans) ? res.data.plans : [];
     planFeatureRows.value = rows.map((row) => normalizePlanFeatureRow(row));
     planFlagDirtyKeys.value = new Set(); // clear any unsaved state — we just loaded fresh data
@@ -1466,11 +1478,12 @@ const fetchPlanFeatureFlags = async () => {
     planFlagNotice.value = "";
     loadedAdminViews.value = { ...loadedAdminViews.value, plans: true };
   } catch (err) {
+    if (seq !== planFlagsFetchSeq) return;
     const msg = parseApiError(err, t("adminConsole.loadPlanFeatureFlagsFailed"));
     error.value = msg;
     toast.show(msg, "error");
   } finally {
-    planFlagsLoading.value = false;
+    if (seq === planFlagsFetchSeq) planFlagsLoading.value = false;
   }
 };
 
@@ -1479,25 +1492,29 @@ const savePlanFeatureFlag = async (plan, flag) => {
   const key = String(flag?.key || "").trim();
   if (!planCode || !key) return;
   const stateKey = planFlagStateKey(planCode, key);
-  // A plan-wide flag change affects every tenant on the plan — confirm before saving
-  // (collected before the loading state, so the Save button doesn't spin during the dialog).
-  const ok = await confirm({
-    title: t("adminConsole.savePlanFeatureFlagConfirmTitle", { plan: planCode.toUpperCase() }),
-    body: t("adminConsole.savePlanFeatureFlagConfirmBody", { plan: planCode.toUpperCase(), key }),
-    confirmLabel: t("adminConsole.saveFlag"),
-  });
-  if (!ok) return;
-  // Clear any previous validation error for this flag before re-attempting.
-  if (planFlagErrors.value[stateKey]) {
-    const nextErrors = { ...planFlagErrors.value };
-    delete nextErrors[stateKey];
-    planFlagErrors.value = nextErrors;
-  }
+  // heavy52-a: arm the saving lock BEFORE the confirm — a double click
+  // opened two confirms and both PUT, re-reading enabled/configText after.
+  if (planFlagSaving.value[stateKey]) return;
+  const capturedEnabled = Boolean(flag.enabled);
+  const capturedConfigText = flag.configText;
   planFlagSaving.value = { ...planFlagSaving.value, [stateKey]: true };
   try {
+    // A plan-wide flag change affects every tenant on the plan — confirm before saving.
+    const ok = await confirm({
+      title: t("adminConsole.savePlanFeatureFlagConfirmTitle", { plan: planCode.toUpperCase() }),
+      body: t("adminConsole.savePlanFeatureFlagConfirmBody", { plan: planCode.toUpperCase(), key }),
+      confirmLabel: t("adminConsole.saveFlag"),
+    });
+    if (!ok) return;
+    // Clear any previous validation error for this flag before re-attempting.
+    if (planFlagErrors.value[stateKey]) {
+      const nextErrors = { ...planFlagErrors.value };
+      delete nextErrors[stateKey];
+      planFlagErrors.value = nextErrors;
+    }
     let config = null;
     try {
-      config = parseFlagConfigText(flag.configText);
+      config = parseFlagConfigText(capturedConfigText);
     } catch {
       const msg = t("adminConsole.invalidFlagConfig");
       planFlagErrors.value = { ...planFlagErrors.value, [stateKey]: msg };
@@ -1508,7 +1525,7 @@ const savePlanFeatureFlag = async (plan, flag) => {
       feature_flags: [
         {
           key,
-          enabled: Boolean(flag.enabled),
+          enabled: capturedEnabled,
           config,
         },
       ],
@@ -1536,18 +1553,21 @@ const savePlanFeatureFlag = async (plan, flag) => {
 };
 
 const fetchJobs = async () => {
+  const seq = ++jobsFetchSeq;
   loading.value = true;
   error.value = null;
   try {
     const res = await adminApi.get("/provision-jobs/");
+    if (seq !== jobsFetchSeq) return;
     jobs.value = Array.isArray(res.data) ? res.data : [];
     const totalHeader = res?.headers?.["x-total-count"];
     jobsTotal.value = totalHeader != null && totalHeader !== "" ? Number.parseInt(totalHeader, 10) || null : null;
     loadedAdminViews.value = { ...loadedAdminViews.value, monitoring: true };
   } catch (err) {
+    if (seq !== jobsFetchSeq) return;
     error.value = parseApiError(err, t("adminConsole.loadJobsFailed"));
   } finally {
-    loading.value = false;
+    if (seq === jobsFetchSeq) loading.value = false;
   }
 };
 
@@ -1566,24 +1586,28 @@ const retryProvisioningJob = async (job) => {
 };
 
 const fetchUpgradeRequests = async () => {
+  const seq = ++upgradeFetchSeq;
   upgradeLoading.value = true;
   try {
     const params = {};
     if (upgradeStatusFilter.value !== "all") params.status = upgradeStatusFilter.value;
     const res = await adminApi.get("/admin-tier-upgrade-requests/", { params });
+    if (seq !== upgradeFetchSeq) return;
     upgradeRequests.value = Array.isArray(res.data) ? res.data : [];
     loadedAdminViews.value = { ...loadedAdminViews.value, operations: true };
   } catch (err) {
+    if (seq !== upgradeFetchSeq) return;
     const msg = parseApiError(err, t("adminConsole.loadUpgradeRequestsFailed"));
     error.value = msg;
     toast.show(msg, "error");
   } finally {
-    upgradeLoading.value = false;
+    if (seq === upgradeFetchSeq) upgradeLoading.value = false;
   }
 };
 
 const fetchAuditLogs = async (page = auditPage.value) => {
   const requestedPage = Number.isFinite(Number(page)) ? Math.max(1, Number.parseInt(page, 10)) : 1;
+  const seq = ++auditFetchSeq;
   auditLoading.value = true;
   try {
     const auditParams = {
@@ -1596,6 +1620,7 @@ const fetchAuditLogs = async (page = auditPage.value) => {
     const res = await adminApi.get("/admin-audit-logs/", {
       params: auditParams,
     });
+    if (seq !== auditFetchSeq) return;
     const payload = res?.data;
     if (Array.isArray(payload)) {
       auditLogs.value = payload.slice(0, auditPageSize.value);
@@ -1616,11 +1641,12 @@ const fetchAuditLogs = async (page = auditPage.value) => {
     auditHasPrev.value = Boolean(pagination.has_prev);
     loadedAdminViews.value = { ...loadedAdminViews.value, monitoring: true };
   } catch (err) {
+    if (seq !== auditFetchSeq) return;
     const msg = parseApiError(err, t("adminConsole.loadAuditLogsFailed"));
     error.value = msg;
     toast.show(msg, "error");
   } finally {
-    auditLoading.value = false;
+    if (seq === auditFetchSeq) auditLoading.value = false;
   }
 };
 
@@ -1631,6 +1657,7 @@ const changeAuditPage = async (nextPage) => {
 };
 
 const fetchLeads = async () => {
+  const seq = ++leadsFetchSeq;
   leadsLoading.value = true;
   try {
     const leadParams = {};
@@ -1638,16 +1665,18 @@ const fetchLeads = async () => {
       leadParams.status = leadStatusFilter.value;
     }
     const res = await adminApi.get("/leads/", { params: leadParams });
+    if (seq !== leadsFetchSeq) return;
     leads.value = Array.isArray(res.data) ? res.data : [];
     previews.value = {};
     previewLoading.value = {};
     loadedAdminViews.value = { ...loadedAdminViews.value, operations: true };
   } catch (err) {
+    if (seq !== leadsFetchSeq) return;
     const msg = parseApiError(err, t("adminConsole.loadLeadsFailed"));
     error.value = msg;
     toast.show(msg, "error");
   } finally {
-    leadsLoading.value = false;
+    if (seq === leadsFetchSeq) leadsLoading.value = false;
   }
 };
 
@@ -1695,8 +1724,8 @@ const fetchTenants = async (page = tenantPage.value) => {
   } finally {
     if (tenantsRequestController === controller) {
       tenantsRequestController = null;
+      tenantsLoading.value = false;
     }
-    tenantsLoading.value = false;
   }
 };
 
@@ -1802,8 +1831,8 @@ const fetchTenantTimeline = async (tenantId, page = 1) => {
   } finally {
     if (tenantTimelineControllers.get(key) === controller) {
       tenantTimelineControllers.delete(key);
+      patchTenantTimelineState(tenantId, { loading: false });
     }
-    patchTenantTimelineState(tenantId, { loading: false });
   }
 };
 
@@ -1995,8 +2024,12 @@ const tenantGraceDaysRemaining = (tenant) => {
 };
 
 const applyTenantLifecycle = async (tenant, action) => {
-  if (!tenant?.id || !action) return;
+  // heavy52-a: arm before the prompt/confirm — a double click opened two
+  // dialogs and both PUT the lifecycle change.
+  if (!tenant?.id || !action || tenantLifecycleLoading.value[tenant.id]) return;
   let reason = "";
+  tenantLifecycleLoading.value = { ...tenantLifecycleLoading.value, [tenant.id]: true };
+  try {
   if (action === "cancel") {
     const value = await prompt({
       title: t("adminConsole.cancellationReasonRequiredPrompt"),
@@ -2028,8 +2061,6 @@ const applyTenantLifecycle = async (tenant, action) => {
     if (!ok) return;
   }
 
-  tenantLifecycleLoading.value = { ...tenantLifecycleLoading.value, [tenant.id]: true };
-  try {
     const res = await adminApi.put(`/admin-tenants/${tenant.id}/lifecycle/`, {
       action,
       reason,
@@ -2047,11 +2078,13 @@ const applyTenantLifecycle = async (tenant, action) => {
 };
 
 const fetchReservationAlerts = async () => {
+  const seq = ++alertsFetchSeq;
   alertsLoading.value = true;
   try {
     const res = await adminApi.get("/admin-reservation-alerts/", {
       params: { state: alertState.value, limit: ALERT_FETCH_LIMIT },
     });
+    if (seq !== alertsFetchSeq) return;
     const payload = res?.data || {};
     reservationAlerts.value = Array.isArray(payload.results) ? payload.results : [];
     alertCounts.value = {
@@ -2064,11 +2097,12 @@ const fetchReservationAlerts = async () => {
     };
     loadedAdminViews.value = { ...loadedAdminViews.value, monitoring: true };
   } catch (err) {
+    if (seq !== alertsFetchSeq) return;
     const msg = parseApiError(err, t("adminConsole.loadReservationAlertsFailed"));
     error.value = msg;
     toast.show(msg, "error");
   } finally {
-    alertsLoading.value = false;
+    if (seq === alertsFetchSeq) alertsLoading.value = false;
   }
 };
 
@@ -2488,21 +2522,24 @@ const startLiveOrdersPolling = () => {
 };
 
 const fetchLiveOrders = async (tenantId) => {
+  const seq = ++liveOrdersFetchSeq;
   liveOrdersModal.value.loading = true;
   liveOrdersModal.value.error = null;
   try {
     const res = await adminApi.get(`/admin/tenants/${tenantId}/live-orders/`);
+    if (seq !== liveOrdersFetchSeq) return;
     const payload = res?.data || {};
     liveOrders.value = Array.isArray(payload.results) ? payload.results : [];
     liveOrdersCount.value = Number.parseInt(payload.active_order_count, 10) || liveOrders.value.length;
     liveOrdersCapped.value = payload.capped === true || liveOrdersCount.value > liveOrders.value.length;
   } catch (err) {
+    if (seq !== liveOrdersFetchSeq) return;
     liveOrders.value = [];
     liveOrdersCount.value = 0;
     liveOrdersCapped.value = false;
     liveOrdersModal.value.error = parseApiError(err, t("adminConsole.liveOrders.loadFailed"));
   } finally {
-    liveOrdersModal.value.loading = false;
+    if (seq === liveOrdersFetchSeq) liveOrdersModal.value.loading = false;
   }
 };
 
@@ -2512,7 +2549,10 @@ const openLiveOrdersModal = async (tenant) => {
   liveOrders.value = [];
   liveOrdersCount.value = 0;
   await fetchLiveOrders(tenant.id);
-  startLiveOrdersPolling();
+  // heavy52-a: only poll if this tenant's modal is still the open one.
+  if (liveOrdersModal.value.open && liveOrdersModal.value.tenant?.id === tenant.id) {
+    startLiveOrdersPolling();
+  }
 };
 
 const reloadLiveOrders = async () => {
@@ -2522,8 +2562,10 @@ const reloadLiveOrders = async () => {
 };
 
 const closeLiveOrdersModal = () => {
+  liveOrdersFetchSeq++; // invalidate any in-flight fetch
   stopLiveOrdersPolling();
   liveOrdersModal.value.open = false;
+  liveOrdersModal.value.loading = false;
 };
 // ──────────────────────────────────────────────────────────────────────────
 
@@ -2555,6 +2597,10 @@ const deliveryForm = ref({
 // (The delivery modal's a11y focus trap now lives inside AdminConsoleDeliveryPricingDrawer.)
 
 const openDeliveryModal = async (tenant) => {
+  // heavy52-a: switching tenant mid-save let the save completion close
+  // (or error into) the newly opened tenant's drawer.
+  if (deliveryModal.value.saving) return;
+  const seq = ++deliveryFetchSeq;
   deliveryModal.value = { open: true, tenant, loading: true, saving: false };
   deliveryFormError.value = "";
   deliveryFormErrorField.value = "";
@@ -2574,6 +2620,7 @@ const openDeliveryModal = async (tenant) => {
   };
   try {
     const res = await adminApi.get(`/admin-tenants/${tenant.id}/delivery/`);
+    if (seq !== deliveryFetchSeq) return;
     const d = res.data.delivery;
     deliveryForm.value = {
       delivery_fee: Number(d.delivery_fee ?? 0),
@@ -2590,17 +2637,18 @@ const openDeliveryModal = async (tenant) => {
     };
     deliveryFormSnapshot.value = JSON.stringify(deliveryForm.value);
   } catch {
+    if (seq !== deliveryFetchSeq) return;
     toast.show(t("adminConsole.delivery.loadFailed"), "error");
     deliveryModal.value.open = false;
     return;
   } finally {
-    deliveryModal.value.loading = false;
+    if (seq === deliveryFetchSeq) deliveryModal.value.loading = false;
   }
 };
 
 const closeDeliveryModal = async () => {
   if (deliveryModal.value.saving) return;
-  if (isDeliveryFormDirty.value) {
+  if (!deliveryModal.value.loading && isDeliveryFormDirty.value) {
     const ok = await confirm({
       title: t("adminConsole.delivery.discardTitle"),
       body: t("adminConsole.delivery.discardBody", { tenant: deliveryModal.value.tenant?.name || "" }),
@@ -2608,8 +2656,11 @@ const closeDeliveryModal = async () => {
       danger: true,
     });
     if (!ok) return;
+    if (deliveryModal.value.saving) return; // save started during the confirm
   }
+  deliveryFetchSeq++; // invalidate any in-flight load
   deliveryModal.value.open = false;
+  deliveryModal.value.loading = false;
 };
 
 // Clamps out-of-range delivery pricing fields before they ever reach the API.
@@ -2660,6 +2711,7 @@ const saveDeliveryPricing = async () => {
   deliveryFormError.value = "";
   deliveryFormErrorField.value = "";
   deliveryModal.value.saving = true;
+  const tenantId = deliveryModal.value.tenant.id;
   const payload = {
     delivery_fee: f.delivery_fee,
     delivery_base_fee: f.delivery_base_fee,
@@ -2676,12 +2728,12 @@ const saveDeliveryPricing = async () => {
     platform_delivery_enabled: f.platform_delivery_enabled,
   };
   try {
-    await adminApi.patch(`/admin-tenants/${deliveryModal.value.tenant.id}/delivery/`, payload);
+    await adminApi.patch(`/admin-tenants/${tenantId}/delivery/`, payload);
     toast.show(t("adminConsole.delivery.saved"), "success");
-    deliveryModal.value.open = false;
+    if (deliveryModal.value.tenant?.id === tenantId) deliveryModal.value.open = false;
   } catch (err) {
     const msg = parseApiError(err, t("adminConsole.delivery.saveFailed"));
-    deliveryFormError.value = msg;
+    if (deliveryModal.value.tenant?.id === tenantId) deliveryFormError.value = msg;
     toast.show(msg, "error");
   } finally {
     deliveryModal.value.saving = false;
