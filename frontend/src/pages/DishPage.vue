@@ -23,7 +23,7 @@
       <p class="text-sm leading-relaxed text-slate-400">{{ t('dishPage.notFoundText') }}</p>
       <RouterLink :to="{ name: 'menu' }" class="ui-btn-primary justify-center">
         <AppIcon name="menu" class="h-3.5 w-3.5" />
-        {{ t('customerLayout.navMenu') }}
+        {{ t(catalogNavLabelKey(tenant.businessType)) }}
       </RouterLink>
     </div>
 
@@ -426,7 +426,7 @@ import { useTenantStore } from '../stores/tenant';
 import { useVisibility } from '../composables/useVisibility';
 import { useToastClearance } from '../composables/useToastClearance';
 import { canAddToCartNow } from '../lib/businessHours';
-import { loadingItemLabelKey } from '../lib/deliveryVocab';
+import { catalogNavLabelKey, loadingItemLabelKey } from '../lib/deliveryVocab';
 import {
   dishVariantsSoldOut, firstAvailableOption, formatWeightQty,
   isPriceOnRequest, isQuoteMode, isWeightMode, nextWeightQty,

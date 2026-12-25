@@ -117,6 +117,25 @@ export function contactMissingLabelKey(businessType) {
     : 'cartPage.restaurantContactNotConfigured';
 }
 
+/**
+ * Heavy47 C: customer-storefront shop vocab, round 2. The product
+ * not-found CTA read "Menu" and the cart temporarily-disabled
+ * error read "Menu is temporarily unavailable." for shops. Shops
+ * reuse existing neutral copy; restaurant, cafe and blank/legacy
+ * keep theirs.
+ */
+export function catalogNavLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'vocabulary.shop.catalog'
+    : 'customerLayout.navMenu';
+}
+
+export function catalogUnavailableLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'menuSelect.temporarilyUnavailable'
+    : 'cartPage.menuTemporarilyUnavailable';
+}
+
 export function callLabelKey(businessType) {
   return isShopBusinessType((businessType || '').toLowerCase())
     ? 'common.call'

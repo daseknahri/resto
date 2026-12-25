@@ -250,6 +250,23 @@ def medicine_block_reason(dish):
                 return MEDICINE_CODE
         if _text_is_medicine(getattr(dish, "slug", "")):
             return MEDICINE_CODE
+        # Heavy47 C: barcode is free text (not a numeric-only lane)
+        # shipped in the public payload, and image/gallery URLs are
+        # public display text -- a medicine named only in the
+        # barcode ("DOLIPRANE-1000") or the photo filename
+        # (doliprane-1000.jpg) under a generic product name sold.
+        # Numeric EAN barcodes and parapharmacy filenames pass.
+        if _text_is_medicine(_attrs(dish).get("barcode")):
+            return MEDICINE_CODE
+        if _text_is_medicine(getattr(dish, "image_url", "")):
+            return MEDICINE_CODE
+        gallery = getattr(dish, "gallery_urls", None)
+        if isinstance(gallery, str):
+            gallery = [gallery]
+        if isinstance(gallery, (list, tuple)):
+            for url in gallery:
+                if _text_is_medicine(url):
+                    return MEDICINE_CODE
         # Heavy45 C: customer-visible lanes the guard never judged --
         # a medicine named only in the description (+i18n) or in
         # public tags under a generic product name displayed and
@@ -295,6 +312,9 @@ def medicine_block_reason(dish):
                         return MEDICINE_CODE
             if _text_is_medicine(getattr(category, "slug", "")):
                 return MEDICINE_CODE
+            # Heavy47 C: category cover image URL, same lane.
+            if _text_is_medicine(getattr(category, "image_url", "")):
+                return MEDICINE_CODE
             # Heavy45 C: the section (super-category) above the
             # category was never judged -- "Medicaments" section +
             # generic "Douleur" category sold past the guard.
@@ -322,6 +342,10 @@ def medicine_block_reason(dish):
                             return MEDICINE_CODE
                 if _text_is_medicine(
                         getattr(super_category, "slug", "")):
+                    return MEDICINE_CODE
+                # Heavy47 C: section cover image URL, same lane.
+                if _text_is_medicine(
+                        getattr(super_category, "image_url", "")):
                     return MEDICINE_CODE
         # A combo containing a medicine is a medicine sale.
         components = getattr(dish, "combo_components", None)
@@ -375,6 +399,8 @@ def selected_options_block_reason(options):
                 brand = opt.get("brand")
                 sku = opt.get("sku")
                 unit_label = opt.get("unit_label")
+                barcode = opt.get("barcode")
+                image_url = opt.get("image_url")
                 # Heavy45 C: snapshot dicts carry group_name (see
                 # price_line_options); legacy snapshots may nest it.
                 group = opt.get("group")
@@ -389,6 +415,8 @@ def selected_options_block_reason(options):
                 brand = getattr(opt, "brand", "")
                 sku = getattr(opt, "sku", "")
                 unit_label = getattr(opt, "unit_label", "")
+                barcode = getattr(opt, "barcode", "")
+                image_url = getattr(opt, "image_url", "")
                 group = getattr(opt, "group", None)
                 group_name = getattr(group, "name", None)
                 group_i18n = getattr(group, "name_i18n", None)
@@ -399,6 +427,12 @@ def selected_options_block_reason(options):
             # medicine named only there sold under a generic variant.
             if _text_is_medicine(sku) \
                     or _text_is_medicine(unit_label):
+                return MEDICINE_CODE
+            # Heavy47 C: variant barcode (public + order snapshot)
+            # and variant image URL are the same unjudged lanes as
+            # the dish-level barcode/photo filename.
+            if _text_is_medicine(barcode) \
+                    or _text_is_medicine(image_url):
                 return MEDICINE_CODE
             if isinstance(name_i18n, dict):
                 for value in name_i18n.values():
@@ -411,12 +445,22 @@ def selected_options_block_reason(options):
     return None
 
 
-def product_block_reason(dish, *, today=None):
+def product_block_reason(dish, *, today=None, _seen=None):
     """First online-sale block code for this product, or None.
 
     medicine_not_sold_online | product_expired |
     product_expiry_unverified | age_restricted_online
     """
+    # Heavy47 C: a combo is only as sellable as its components --
+    # medicine_block_reason already recursed, but an expired /
+    # expiry-unverified / age-restricted component inside a generic
+    # combo transacted online. Judge components with the full
+    # product rules (seen-set guards a malformed self-reference).
+    if _seen is None:
+        _seen = set()
+    if id(dish) in _seen:
+        return None
+    _seen = _seen | {id(dish)}
     reason = medicine_block_reason(dish)
     if reason:
         return reason
@@ -442,6 +486,23 @@ def product_block_reason(dish, *, today=None):
             return "age_restricted_online"
         if min_age >= 18:
             return "age_restricted_online"
+    try:
+        components = getattr(dish, "combo_components", None)
+        if components is not None:
+            rows = components.all() \
+                if hasattr(components, "all") else components
+            for row in rows or []:
+                comp = getattr(row, "component", None)
+                if comp is not None:
+                    reason = product_block_reason(
+                        comp, today=today, _seen=_seen)
+                    if reason:
+                        return reason
+    except Exception:
+        # Same stance as medicine_block_reason: a guard bug on the
+        # combo prefetch must not break ordinary ordering; the
+        # dish's own checks above already ran.
+        return None
     return None
 
 

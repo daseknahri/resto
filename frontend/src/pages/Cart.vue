@@ -1041,7 +1041,7 @@ import { pickBestAutoPromo, promoDiscountAmount, promoMeetsMinimum } from '../li
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { storeTrackingToken, trackingQuery } from '../lib/trackingToken';
 import { isQuoteLine } from '../lib/shopCatalog';
-import { contactMissingLabelKey } from '../lib/deliveryVocab';
+import { catalogUnavailableLabelKey, contactMissingLabelKey } from '../lib/deliveryVocab';
 
 const router = useRouter();
 const cart = useCartStore();
@@ -2560,9 +2560,13 @@ const mapOrderApiError = (err, fallback) => {
     return t('cartPage.staleOptions');
   }
   if (code === 'menu_temporarily_disabled') {
-    return note
+    const unavailableKey = catalogUnavailableLabelKey(tenant.businessType);
+    if (!note) return t(unavailableKey);
+    // The neutral shop key has no {note} slot; append the owner's
+    // note instead of dropping it.
+    return unavailableKey === 'cartPage.menuTemporarilyUnavailable'
       ? t('cartPage.menuTemporarilyUnavailableWithNote', { note })
-      : t('cartPage.menuTemporarilyUnavailable');
+      : `${t(unavailableKey)}. ${note}`;
   }
   if (code === 'below_delivery_minimum') {
     const minimum = data?.minimum ? formatPrice(Number(data.minimum)) : '';
