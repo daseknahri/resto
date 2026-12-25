@@ -173,6 +173,19 @@ def _bad_text_field(request, *fields):
     return None
 
 
+def _invalid_body_response(request):
+    """Heavy39-D: direct-call non-object body guard (HTTP JSON is
+    already refused at ObjectJSONParser). Returns a 400 Response
+    or None. A non-object mark-read body previously read as
+    "mark ALL read"; profile/service patches crashed .get."""
+    if isinstance(getattr(request, "data", None), dict):
+        return None
+    return Response(
+        {"detail": "Request body must be a JSON object.",
+         "code": "invalid_body"},
+        status=status.HTTP_400_BAD_REQUEST)
+
+
 def _strict_code_text(data, *keys):
     """Next36 C carried: pickup/handover/return/delivery codes
     str()-coerced a JSON number, so 1234 matched the digit string
@@ -1345,17 +1358,42 @@ class CustomerNotificationsMarkReadView(APIView):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
         customer_id = request.user.id
 
+        _bad_body = _invalid_body_response(request)
+        if _bad_body is not None:
+            return _bad_body
+
         from django.utils import timezone
         from .models import CustomerNotification
 
-        qs = CustomerNotification.objects.filter(customer_id=customer_id, read_at__isnull=True)
-
-        ids = request.data.get("ids") if isinstance(request.data, dict) else None
+        # Heavy39-D: ids="12" iterated characters and marked
+        # notifications 1 AND 2 read; [True]/[1.9]/Arabic-Indic
+        # spellings int()-mapped onto real rows and a huge id
+        # overflowed the pk lookup. A real list of positive
+        # bigint ids (ASCII digit strings canonicalise) only,
+        # refused before any query.
+        ids = request.data.get("ids")
+        id_list = None
         if ids:
-            try:
-                id_list = [int(x) for x in ids][:200]
-            except (TypeError, ValueError):
+            def _bad_mark_id(x):
+                if isinstance(x, bool):
+                    return True
+                if isinstance(x, int):
+                    return not 1 <= x <= 9223372036854775807
+                if isinstance(x, str):
+                    text = x.strip()
+                    return not (
+                        text and len(text) <= 19 and text.isascii()
+                        and text.isdigit()
+                        and 1 <= int(text) <= 9223372036854775807)
+                return True
+
+            if not isinstance(ids, list) or any(
+                    _bad_mark_id(x) for x in ids):
                 return Response({"detail": "Invalid ids."}, status=status.HTTP_400_BAD_REQUEST)
+            id_list = [int(x) for x in ids][:200]
+
+        qs = CustomerNotification.objects.filter(customer_id=customer_id, read_at__isnull=True)
+        if id_list:
             qs = qs.filter(id__in=id_list)
 
         marked = qs.update(read_at=timezone.now())
@@ -1406,6 +1444,9 @@ class CustomerServiceProfilesView(APIView):
     def patch(self, request):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
         customer_id = request.user.id
+        _bad_body = _invalid_body_response(request)
+        if _bad_body is not None:
+            return _bad_body
         from .models import CustomerServiceProfile
         from .verticals import ALL_VERTICALS
 
@@ -2331,6 +2372,9 @@ class CustomerProfileUpdateView(APIView):
     def patch(self, request):
         # IsCustomer guarantees request.user is the signed-in Customer principal.
         customer = request.user
+        _bad_body = _invalid_body_response(request)
+        if _bad_body is not None:
+            return _bad_body
 
         # Next12 C fresh: non-string text fields .strip()-500'd and
         # notify_*="false"/0 bool()-coerced (opt-out ignored / flipped
@@ -18655,24 +18699,61 @@ class CustomerTopUpWebhookView(APIView):
                 payments_logger.error("TOPUP_WEBHOOK_FAILED status=400: unsigned payload is not valid JSON")
                 return Response({"ok": False}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Heavy39-D (carried heavy38-D residual, wallet OFF):
+        # nested non-object data/object/metadata shapes crashed
+        # .get (500 + Stripe retry storm), a non-text currency
+        # crashed .lower(), list ids/customer_id rode into the
+        # ledger key and the pk lookup, and control characters
+        # in event/charge ids forged payments-log lines. Signed
+        # Stripe payloads are well-shaped; anything else is
+        # malformed and must fail clean, never credit.
+        def _event_obj(value):
+            return value if isinstance(value, dict) else {}
+
+        def _safe_log_id(value):
+            text = value if isinstance(value, str) else ""
+            return "".join(
+                ch if 32 <= ord(ch) < 127 else "?"
+                for ch in text)[:80]
+
+        def _safe_stripe_id(value):
+            if not isinstance(value, str):
+                return ""
+            text = value.strip()
+            if not text or len(text) > 255 or any(
+                    ord(ch) < 33 or ord(ch) == 127 for ch in text):
+                return ""
+            return text
+
+        if not isinstance(event, dict):
+            payments_logger.error(
+                "TOPUP_WEBHOOK_FAILED status=400: event is not an object")
+            return Response({"ok": False}, status=status.HTTP_400_BAD_REQUEST)
         event_type = event.get("type")
+        if not isinstance(event_type, str):
+            payments_logger.error(
+                "TOPUP_WEBHOOK_FAILED status=400: event type is not text")
+            return Response({"ok": False}, status=status.HTTP_400_BAD_REQUEST)
         # Wave K F-05: a failed async payment (e.g. a bank transfer that
         # bounced) never fires a credit event, so without this the status
         # stays "pending" forever. Mark the local attempt row failed so the
         # status endpoint can answer "failed" honestly. Intercepted before
         # the generic event-type filter below.
         if event_type == "checkout.session.async_payment_failed":
-            _failed_cs = event.get("data", {}).get("object", {}) or {}
-            try:
-                from .models import CustomerTopUpAttempt
-                CustomerTopUpAttempt.objects.filter(
-                    session_id=_failed_cs.get("id", "")
-                ).update(status=CustomerTopUpAttempt.Status.FAILED)
-            except Exception:
-                payments_logger.warning(
-                    "Top-up attempt row not marked failed session_id=%s",
-                    _failed_cs.get("id", ""),
-                )
+            _failed_cs = _event_obj(
+                _event_obj(event.get("data")).get("object"))
+            _failed_id = _safe_stripe_id(_failed_cs.get("id"))
+            if _failed_id:
+                try:
+                    from .models import CustomerTopUpAttempt
+                    CustomerTopUpAttempt.objects.filter(
+                        session_id=_failed_id
+                    ).update(status=CustomerTopUpAttempt.Status.FAILED)
+                except Exception:
+                    payments_logger.warning(
+                        "Top-up attempt row not marked failed session_id=%s",
+                        _safe_log_id(_failed_id),
+                    )
             return Response({"ok": True})
         # Wave L L-01: an abandoned checkout fires checkout.session.expired and
         # never fires a credit event, so without this the attempt row stays
@@ -18681,17 +18762,20 @@ class CustomerTopUpWebhookView(APIView):
         # as a payment in flight. Intercepted before the generic event-type
         # filter below.
         if event_type == "checkout.session.expired":
-            _expired_cs = event.get("data", {}).get("object", {}) or {}
-            try:
-                from .models import CustomerTopUpAttempt
-                CustomerTopUpAttempt.objects.filter(
-                    session_id=_expired_cs.get("id", "")
-                ).update(status=CustomerTopUpAttempt.Status.FAILED)
-            except Exception:
-                payments_logger.warning(
-                    "Top-up attempt row not marked failed session_id=%s",
-                    _expired_cs.get("id", ""),
-                )
+            _expired_cs = _event_obj(
+                _event_obj(event.get("data")).get("object"))
+            _expired_id = _safe_stripe_id(_expired_cs.get("id"))
+            if _expired_id:
+                try:
+                    from .models import CustomerTopUpAttempt
+                    CustomerTopUpAttempt.objects.filter(
+                        session_id=_expired_id
+                    ).update(status=CustomerTopUpAttempt.Status.FAILED)
+                except Exception:
+                    payments_logger.warning(
+                        "Top-up attempt row not marked failed session_id=%s",
+                        _safe_log_id(_expired_id),
+                    )
             return Response({"ok": True})
         # Gap-hunt 2026-11-22 (W P1-1): async payment methods (e.g. bank transfer)
         # complete AFTER the session: Stripe fires checkout.session.async_payment_succeeded
@@ -18708,30 +18792,53 @@ class CustomerTopUpWebhookView(APIView):
         # channel so the operator sees it and can recover manually,
         # instead of the generic ignored-event INFO line below.
         if event_type in ("charge.refunded", "charge.dispute.created"):
-            _charge = event.get("data", {}).get("object", {}) or {}
+            _charge = _event_obj(
+                _event_obj(event.get("data")).get("object"))
             payments_logger.error(
                 "TOPUP_REFUND_OR_DISPUTE type=%s event_id=%s charge_id=%s "
                 "payment_intent=%s amount_refunded=%s currency=%s - wallet "
                 "credit NOT clawed back automatically (policy pending)",
-                event_type,
-                event.get("id", ""),
-                _charge.get("id", ""),
-                _charge.get("payment_intent", ""),
-                _charge.get("amount_refunded", _charge.get("amount", "")),
-                _charge.get("currency", ""),
+                _safe_log_id(event_type),
+                _safe_log_id(event.get("id")),
+                _safe_log_id(_charge.get("id")),
+                _safe_log_id(_charge.get("payment_intent")),
+                _charge.get("amount_refunded", _charge.get("amount", ""))
+                if isinstance(_charge.get(
+                    "amount_refunded", _charge.get("amount")), int)
+                and not isinstance(_charge.get(
+                    "amount_refunded", _charge.get("amount")), bool)
+                else "",
+                _safe_log_id(_charge.get("currency")),
             )
             return Response({"ok": True})
         if event_type not in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
             payments_logger.info(
                 "Stripe webhook ignored event type=%s event_id=%s",
-                event_type, event.get("id", ""),
+                _safe_log_id(event_type), _safe_log_id(event.get("id")),
             )
             return Response({"ok": True})
 
-        cs = event.get("data", {}).get("object", {})
-        meta = cs.get("metadata") or {}
-        customer_id = meta.get("customer_id")
-        event_id = event.get("id", "")
+        cs = _event_obj(_event_obj(event.get("data")).get("object"))
+        meta = _event_obj(cs.get("metadata"))
+        # Heavy39-D: customer_id is a bigint pk we minted as text;
+        # a list/Arabic-Indic/huge spelling must never reach the
+        # wallet lookup. Real int / ASCII digit string only.
+        _raw_customer_id = meta.get("customer_id")
+        customer_id = None
+        if isinstance(_raw_customer_id, int) and not isinstance(
+                _raw_customer_id, bool) and \
+                1 <= _raw_customer_id <= 9223372036854775807:
+            customer_id = _raw_customer_id
+        elif isinstance(_raw_customer_id, str):
+            _cid_text = _raw_customer_id.strip()
+            if _cid_text and len(_cid_text) <= 19 \
+                    and _cid_text.isascii() and _cid_text.isdigit() \
+                    and 1 <= int(_cid_text) <= 9223372036854775807:
+                # Keep the minted text form (wallet boundary
+                # canonicalises; neighbour pin).
+                customer_id = _cid_text
+        event_id = _safe_stripe_id(event.get("id"))
+        _session_id = _safe_stripe_id(cs.get("id"))
 
         # MONEY-3: only credit a session that actually cleared, and credit the SETTLED
         # amount Stripe reports (amount_total, in the currency's minor unit) -- NOT the
@@ -18751,12 +18858,15 @@ class CustomerTopUpWebhookView(APIView):
             amount_value = (_D(amount_total) / _D("100")).quantize(_D("0.01"))
             if amount_value < _D("10.00") or amount_value > _D("2000.00"):
                 amount_value = None
-        if (cs.get("currency") or "").lower() != "mad" or not cs.get("id"):
+        _currency = cs.get("currency")
+        if not isinstance(_currency, str) \
+                or _currency.lower() != "mad" or not _session_id:
             amount_value = None
 
         if not customer_id or amount_value in (None, "") or not event_id:
             payments_logger.error(
-                "TOPUP_WEBHOOK_FAILED status=400: missing metadata event_id=%s", event_id
+                "TOPUP_WEBHOOK_FAILED status=400: missing metadata event_id=%s",
+                _safe_log_id(event_id),
             )
             return Response(
                 {"ok": False, "detail": "Missing metadata."},
@@ -18770,7 +18880,8 @@ class CustomerTopUpWebhookView(APIView):
         if cs.get("payment_status") != "paid":
             payments_logger.warning(
                 "Stripe webhook dropped uncleared session event_id=%s payment_status=%r",
-                event_id, cs.get("payment_status"),
+                _safe_log_id(event_id),
+                _safe_log_id(cs.get("payment_status")),
             )
             return Response({"ok": True})  # session didn't clear -- nothing to credit
 
@@ -18783,8 +18894,8 @@ class CustomerTopUpWebhookView(APIView):
                 # (reconcile_topups) — NOT the event id: two different Stripe
                 # events for one session (completed + async_payment_succeeded)
                 # must also dedup against each other.
-                idempotency_key=f"topup:{cs.get('id', '')}",
-                reference=f"stripe:{cs.get('id', '')}",
+                idempotency_key=f"topup:{_session_id}",
+                reference=f"stripe:{_session_id}",
                 note="PSP top-up via Stripe Checkout",
                 require_verified=False,
                 already_paid=True,
@@ -18792,7 +18903,7 @@ class CustomerTopUpWebhookView(APIView):
         except WalletError:
             payments_logger.error(
                 "TOPUP_WEBHOOK_FAILED status=422: wallet credit failed event_id=%s customer_id=%s",
-                event_id, customer_id,
+                _safe_log_id(event_id), customer_id,
             )
             return Response(
                 {"ok": False, "detail": "Wallet credit failed."},
@@ -18803,7 +18914,7 @@ class CustomerTopUpWebhookView(APIView):
             # Stripe retried forever with no dead-letter. Fail clean instead.
             payments_logger.error(
                 "TOPUP_WEBHOOK_FAILED status=422: customer gone event_id=%s customer_id=%s",
-                event_id, customer_id,
+                _safe_log_id(event_id), customer_id,
             )
             return Response(
                 {"ok": False, "detail": "Customer not found."},
@@ -18817,12 +18928,12 @@ class CustomerTopUpWebhookView(APIView):
         try:
             from .models import CustomerTopUpAttempt
             CustomerTopUpAttempt.objects.filter(
-                session_id=cs.get("id", "")
+                session_id=_session_id
             ).update(status=CustomerTopUpAttempt.Status.CREDITED)
         except Exception:
             payments_logger.warning(
                 "Top-up attempt row not marked credited session_id=%s",
-                cs.get("id", ""),
+                _safe_log_id(_session_id),
             )
 
         return Response({"ok": True})

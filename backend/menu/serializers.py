@@ -243,15 +243,23 @@ class DishOptionSerializer(LocalizedContentMixin, StrictModelSerializer):
             raise serializers.ValidationError("Max select must be at least 1.")
         return value
 
-    def _validate_code(self, value, label):
+    def _validate_code(self, value, label, max_length=64):
         # Heavy24 C: refuse over-long/control codes instead of silently
         # truncating at 64 chars (two variants differing after char 64
         # used to collide into one SKU/barcode).
-        text = (value or "").strip()
-        if len(text) > 64:
+        # Heavy39-D: brand/unit_label had no validator at all -- control
+        # characters rode into the WhatsApp quote line (the settings
+        # import lane already refused them) and a non-text value
+        # crashed .strip() on a direct validator call.
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise serializers.ValidationError(f"{label} must be text.")
+        text = value.strip()
+        if len(text) > max_length:
             raise serializers.ValidationError(
-                f"{label} must be 64 characters or fewer.")
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+                f"{label} must be {max_length} characters or fewer.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
             raise serializers.ValidationError(
                 f"{label} must not contain control characters.")
         return text
@@ -261,6 +269,12 @@ class DishOptionSerializer(LocalizedContentMixin, StrictModelSerializer):
 
     def validate_barcode(self, value):
         return self._validate_code(value, "Barcode")
+
+    def validate_brand(self, value):
+        return self._validate_code(value, "Brand", max_length=80)
+
+    def validate_unit_label(self, value):
+        return self._validate_code(value, "Unit label", max_length=40)
 
     def validate_stock_qty(self, value):
         if value is None:
@@ -306,6 +320,22 @@ class OptionGroupSerializer(LocalizedContentMixin, StrictModelSerializer):
 
     def validate_name_i18n(self, value):
         return self._validate_i18n_map(value, field_label="Group name", max_length=150)
+
+    def validate(self, attrs):
+        # Heavy39-D: min_select above max_select stored a group no
+        # cart could ever satisfy (checkout always refuses the
+        # dish). Refuse when both sides are in the payload; a
+        # partial update keeps the stored other side.
+        attrs = super().validate(attrs)
+        _min = attrs.get("min_select")
+        _max = attrs.get("max_select")
+        if (isinstance(_min, int) and not isinstance(_min, bool)
+                and isinstance(_max, int)
+                and not isinstance(_max, bool) and _min > _max):
+            raise serializers.ValidationError(
+                {"min_select":
+                 "Minimum selections cannot exceed maximum selections."})
+        return attrs
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -1038,15 +1068,47 @@ class CategorySerializer(LocalizedContentMixin, StrictModelSerializer):
         ]
 
     def validate_station(self, value):
-        return (value or "").strip()[:40]
+        # Heavy39-D: station silently truncated at 40 (two stations
+        # differing past the cut aliased on kitchen tickets) and
+        # control characters stored verbatim; a non-text value
+        # crashed .strip() on a direct validator call.
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise serializers.ValidationError("Station must be text.")
+        text = value.strip()
+        if len(text) > 40:
+            raise serializers.ValidationError(
+                "Station must be 40 characters or fewer.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise serializers.ValidationError(
+                "Station must not contain control characters.")
+        return text
 
     def validate_course(self, value):
+        # Heavy39-D (carried heavy38-D residual): int() mapped
+        # True->1, 2.9->2 and Arabic-Indic/superscript/underscore
+        # spellings onto a real course, and a huge digit string
+        # crashed int(). The DRF field converts first on the HTTP
+        # door; keep the validator itself honest on every door.
+        # Real ints and ASCII digit strings in bound only.
         if value is None:
             return 0
-        try:
-            v = int(value)
-        except (TypeError, ValueError):
-            raise serializers.ValidationError("course must be an integer between 0 and 4.")
+        if isinstance(value, bool):
+            raise serializers.ValidationError(
+                "course must be an integer between 0 and 4.")
+        if isinstance(value, int):
+            v = value
+        elif isinstance(value, str):
+            text = value.strip()
+            if not (text and len(text) <= 9 and text.isascii()
+                    and text.isdigit()):
+                raise serializers.ValidationError(
+                    "course must be an integer between 0 and 4.")
+            v = int(text)
+        else:
+            raise serializers.ValidationError(
+                "course must be an integer between 0 and 4.")
         if v < 0 or v > 4:
             raise serializers.ValidationError("course must be between 0 (no course) and 4.")
         return v
