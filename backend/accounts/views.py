@@ -10555,6 +10555,11 @@ def _validate_fee_tiers(tiers):
         if isinstance(value, (int, float)):
             number = float(value)
         elif isinstance(value, str):
+            # Heavy44 B: float() parses Arabic-Indic/fullwidth/
+            # underscore spellings onto a fee/km never typed in
+            # ASCII (heavy36/37 sibling lanes refuse).
+            if not value.isascii() or "_" in value:
+                return None
             try:
                 number = float(value.strip())
             except ValueError:
@@ -10581,6 +10586,21 @@ def _validate_fee_tiers(tiers):
             return None, f"fee_tiers[{i}].fee must be a number."
         if fee < 0:
             return None, f"fee_tiers[{i}].fee must be 0 or more."
+        # Heavy44 B: a sub-cent tier fee (10.015) was stored and
+        # silently DB-rounded into the job ledger, and the fee
+        # was unbounded while the admin job door caps explicit
+        # fees at 100000. Refuse both, cent-exact like the
+        # tender lanes (next8/next31 B).
+        from decimal import Decimal as _Dec, InvalidOperation as _InvOp
+        try:
+            _fee_dec = _Dec(str(tier["fee"]).strip())
+            if (_fee_dec != _fee_dec.quantize(_Dec("0.01"))
+                    or _fee_dec > _Dec("100000")):
+                return None, (
+                    f"fee_tiers[{i}].fee must be a cent-exact "
+                    "amount of 100000 or less.")
+        except _InvOp:
+            return None, f"fee_tiers[{i}].fee must be a number."
         cleaned.append({"km_up_to": km_up_to, "fee": fee})
     return cleaned, None
 
@@ -17781,11 +17801,18 @@ class AdminCreateDeliveryJobView(APIView):
             # (sales/views.py — raise InvalidOperation, caught by the same handler).
             # Next6-C: finite + capped (NaN passed the <0 check and
             # a fat-finger fee/payout minted ledger money).
+            # Heavy44 B: sub-cent fee/payout silently DB-rounded
+            # by the 2dp columns (10.015 recorded 10.02, 0.001
+            # vanished to 0.00); refuse like tender lanes.
             if (not delivery_fee.is_finite()
                     or not driver_payout.is_finite()
                     or delivery_fee < 0 or driver_payout < 0
                     or delivery_fee > Decimal("100000")
-                    or driver_payout > Decimal("100000")):
+                    or driver_payout > Decimal("100000")
+                    or delivery_fee != delivery_fee.quantize(
+                        Decimal("0.01"))
+                    or driver_payout != driver_payout.quantize(
+                        Decimal("0.01"))):
                 raise InvalidOperation
         except (InvalidOperation, ValueError, TypeError):
             return Response({"detail": "Invalid delivery_fee or driver_payout."}, status=400)
