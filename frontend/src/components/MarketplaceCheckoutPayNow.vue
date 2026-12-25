@@ -38,7 +38,7 @@
       <p class="text-sm font-semibold" :class="!walletUnavailable && walletCoversTotal ? 'text-emerald-300' : 'text-amber-300'">
         {{ t(walletUnavailable ? 'mktMenu.walletUnavailableShort' : 'mktMenu.payFromWalletTitle') }}
       </p>
-      <p class="text-xs text-slate-400">{{ walletUnavailable ? t('mktMenu.walletUnavailable') : t('mktMenu.walletBalanceLine', { balance: fmtPrice(walletBalanceNum) }) }}</p>
+      <p class="text-xs text-slate-400">{{ walletUnavailable ? t(walletUnavailableLabelKey(businessType, 'mktMenu.walletUnavailable')) : t('mktMenu.walletBalanceLine', { balance: fmtPrice(walletBalanceNum) }) }}</p>
       <p v-if="!walletUnavailable && !walletCoversTotal" class="mt-1 text-xs text-amber-200">
         {{ t('mktMenu.walletShortNotice', { amount: fmtPrice(orderTotal - walletBalanceNum) }) }}
         <RouterLink
@@ -61,6 +61,7 @@
 // placeOrder reads `paymentMethod` verbatim. The mounting condition
 // (`isAuthenticated && orderTotal > 0`) stays on the component tag in the parent.
 import { useI18n } from '../composables/useI18n';
+import { walletUnavailableLabelKey } from '../lib/deliveryVocab';
 
 const { t } = useI18n();
 
@@ -68,6 +69,8 @@ const { t } = useI18n();
 const paymentMethod = defineModel('paymentMethod', { type: String, default: 'wallet' });
 
 defineProps({
+  /** Tenant business_type for shop vocabulary (heavy52 C). */
+  businessType: { type: String, default: '' },
   /** Whether cash-on-handover is offered (codEligible). */
   codEligible: { type: Boolean, default: false },
   /** Cash is held for a staff confirmation call (signed-in untrusted). */

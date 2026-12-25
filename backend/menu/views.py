@@ -3210,7 +3210,11 @@ class OrderHandoffView(APIView):
         qs = (
             Dish.objects.filter(slug__in=slugs)
             .select_related("category")
-            .prefetch_related("option_groups__options", "combo_components__component")
+            .prefetch_related(
+                "option_groups__options",
+                # Heavy52 C: component category/section visibility
+                # is judged in the combo predicate without queries.
+                "combo_components__component__category__super_category")
         )
         if not can_preview:
             # What the public menu shows (menu.visibility — incl. the parent section's
@@ -3474,7 +3478,7 @@ class OrderHandoffView(APIView):
                 if (
                     (_stock is not None and not isinstance(_stock, bool)
                      and _qty > _stock)
-                    or _combo_component_unavailable(_dish)
+                    or _combo_component_unavailable(_dish, now_local=_when)
                     or _dish_schedule_closed(_dish, _when)
                 ):
                     _blocked.append(_slug)
@@ -3603,8 +3607,13 @@ class OrderHandoffView(APIView):
             active_happy_hours = []
         total = Decimal("0")
         currency = None
+        # Heavy52 C: quote/medicine lines must not set the priced
+        # currency (a EUR quote line poisoned a MAD priced cart
+        # into mixed_currency); fallback only for quote-only carts.
+        fallback_currency = None
         priced_lines = 0
         quote_lines = 0
+        unpriced_quote_lines = 0
         for item in requested_items:
             dish = dishes_by_slug[item["slug"]]
             qty = int(item["qty"])
@@ -3619,8 +3628,8 @@ class OrderHandoffView(APIView):
             _blocked_early = _block_reason_early(dish)
             if _blocked_early:
                 quote_lines += 1
-                if currency is None:
-                    currency = dish.currency or "USD"
+                if fallback_currency is None:
+                    fallback_currency = dish.currency or "USD"
                 _info = (L.get("medicine_info")
                          if _blocked_early == _MED_CODE_EARLY
                          else L.get("unavailable_info"))
@@ -3639,8 +3648,8 @@ class OrderHandoffView(APIView):
                 # failed quote for the whole cart.
                 if line_err.get("code") == "medicine_not_sold_online":
                     quote_lines += 1
-                    if currency is None:
-                        currency = dish.currency or "USD"
+                    if fallback_currency is None:
+                        fallback_currency = dish.currency or "USD"
                     _info = L.get("medicine_info")
                     lines.append(
                         f"- {dish.name} ({_info or 'information only'})")
@@ -3694,8 +3703,8 @@ class OrderHandoffView(APIView):
             _blocked = _block_reason(dish)
             if _blocked:
                 quote_lines += 1
-                if currency is None:
-                    currency = dish.currency or "USD"
+                if fallback_currency is None:
+                    fallback_currency = dish.currency or "USD"
                 _info = (L.get("medicine_info") if _blocked == _MED_CODE
                          else L.get("unavailable_info"))
                 lines.append(
@@ -3703,8 +3712,9 @@ class OrderHandoffView(APIView):
                 continue
             if _is_quote(dish) or _is_on_request(dish):
                 quote_lines += 1
-                if currency is None:
-                    currency = dish.currency or "USD"
+                unpriced_quote_lines += 1
+                if fallback_currency is None:
+                    fallback_currency = dish.currency or "USD"
                 lines.append(_quote_line(
                     dish, qty, option_snapshots,
                     options_label=L["options"],
@@ -3763,12 +3773,19 @@ class OrderHandoffView(APIView):
         _wa_delivery_fee = Decimal("0")
         # Heavy24 C: a quote/service-only request has no priced total —
         # no delivery fee quote and no delivery-minimum block on a devis.
+        # Heavy52 C: mixed priced+quote carts are the same: the fee
+        # (free-over threshold) and the delivery minimum cannot be
+        # judged on the priced subtotal alone, so the fee stays
+        # pending and the minimum does not block the devis lines.
         if payload.get("fulfillment_type") == "delivery" and priced_lines:
-            _wa_delivery_fee = self._quote_delivery_fee(
-                profile, total, payload.get("delivery_lat"), payload.get("delivery_lng"),
-            )
+            _wa_delivery_fee = None if unpriced_quote_lines else \
+                self._quote_delivery_fee(
+                    profile, total, payload.get("delivery_lat"),
+                    payload.get("delivery_lng"),
+                )
 
-        if payload.get("fulfillment_type") == "delivery" and priced_lines:
+        if payload.get("fulfillment_type") == "delivery" and priced_lines \
+                and not unpriced_quote_lines:
             _min_order = Decimal(str(getattr(profile, "delivery_minimum_order", None) or "0"))
             if _min_order > 0 and total < _min_order:
                 return Response(
@@ -3780,9 +3797,13 @@ class OrderHandoffView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        _cur = currency or "USD"
+        _cur = currency or fallback_currency or "USD"
         if not priced_lines:
             pass  # quote-only: lines already say "quote request", no Total: 0
+        elif unpriced_quote_lines and _wa_delivery_fee is not None:
+            # Heavy52 C: pickup mixed cart -- subtotal only, never a
+            # grand Total covering just the priced lines.
+            lines.append(f"{L['subtotal']}: {total} {_cur}")
         elif _wa_delivery_fee is None:
             lines.append(f"{L['subtotal']}: {total} {_cur}")
             # Heavy51 C: shop vocab -- a grocery/retail/pharmacy
@@ -3829,7 +3850,9 @@ class OrderHandoffView(APIView):
                 "subtotal": str(total) if priced_lines else None,
                 # None (with delivery_fee_pending) when the restaurant will confirm the fee.
                 "delivery_fee": None if (not priced_lines or _wa_delivery_fee is None) else str(_wa_delivery_fee),
-                "total": None if (not priced_lines or _wa_delivery_fee is None) else str(total + _wa_delivery_fee),
+                # Heavy52 C: no grand total while quote lines are
+                # unpriced (subtotal above is the priced part only).
+                "total": None if (not priced_lines or _wa_delivery_fee is None or unpriced_quote_lines) else str(total + _wa_delivery_fee),
                 "delivery_fee_pending": bool(priced_lines) and _wa_delivery_fee is None,
                 "quote_request_only": not priced_lines,
                 "has_quote_lines": bool(quote_lines),

@@ -26,7 +26,7 @@
     </div>
     <div v-if="autoPromoDiscount > 0" class="flex justify-between gap-2 text-emerald-300">
       <span class="min-w-0">
-        {{ t('mktMenu.autoPromoDiscount') }}
+        {{ t(autoPromoLabelKey(businessType)) }}
         <span v-if="autoPromoName" class="text-[11px] text-slate-500 break-words">· {{ autoPromoName }}</span>
       </span>
       <span class="tabular-nums shrink-0">-{{ fmtPrice(autoPromoDiscount) }}</span>
@@ -50,10 +50,13 @@
 // the parent (cartTotal / deliveryFee / flashSaleDiscount / autoPromoDiscount / loyaltyDiscount /
 // orderTotal / prepEta) and passed as a prop.
 import { useI18n } from '../composables/useI18n';
+import { autoPromoLabelKey } from '../lib/deliveryVocab';
 
 const { t } = useI18n();
 
 defineProps({
+  /** Tenant business_type for shop vocabulary (heavy52 C). */
+  businessType: { type: String, default: '' },
   /** Prep-time estimate ({ min, max }) or null (prepEta). */
   prepEta: { type: Object, default: null },
   /** Whether the restaurant is open now (restaurant.is_open). The ETA chip hides

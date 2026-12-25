@@ -272,9 +272,9 @@
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" class="h-10 w-10 text-slate-700" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M13 13 17 17"/></svg>
             <div>
               <p class="text-sm font-medium text-slate-300">{{ t('mktMenu.noMatchDish') }}</p>
-              <p class="mt-0.5 text-xs text-slate-600">{{ t('mktMenu.noMatchHint', { q: mktSearchQuery }) }}</p>
+              <p class="mt-0.5 text-xs text-slate-600">{{ t(searchNoMatchHintKey(restaurant.value?.business_type), { q: mktSearchQuery }) }}</p>
             </div>
-            <button type="button" class="rounded-full border border-slate-700/60 bg-slate-800/40 px-4 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-600 hover:text-white" @click="mktSearchQuery = ''">{{ t('mktMenu.browseAll') }}</button>
+            <button type="button" class="rounded-full border border-slate-700/60 bg-slate-800/40 px-4 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-600 hover:text-white" @click="mktSearchQuery = ''">{{ t(browseAllLabelKey(restaurant.value?.business_type)) }}</button>
           </div>
         </template>
 
@@ -731,6 +731,7 @@
             :cod-confirmation-required="codConfirmationRequired"
             :cod-chosen="codChosen"
             :schedule-blocks-cash="scheduleBlocksCash"
+            :business-type="restaurant?.business_type"
             :wallet-unavailable="walletUnavailable"
             :wallet-covers-total="walletCoversTotal"
             :wallet-balance="customer?.wallet_balance || 0"
@@ -768,6 +769,7 @@
 
           <!-- Totals (RISK FE-2) -->
           <MarketplaceCheckoutTotals
+            :business-type="restaurant?.business_type"
             :prep-eta="checkoutEta"
             :is-open="restaurant?.is_open"
             :is-scheduled="isScheduledOrder"
@@ -871,7 +873,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '../composables/useI18n';
 import { useVocabulary } from '../composables/useVocabulary';
 import { showsAllergens } from '../lib/verticals';
-import { closedLabelKey, shareItemLabelKey, soldOutToastKey } from '../lib/deliveryVocab';
+import { browseAllLabelKey, closedLabelKey, searchNoMatchHintKey, shareItemLabelKey, soldOutToastKey, walletUnavailableLabelKey } from '../lib/deliveryVocab';
 import { useCustomerStore } from '../stores/customer';
 import CustomerAuthModal from '../components/CustomerAuthModal.vue';
 import MarketplaceOptionGroupSheet from '../components/MarketplaceOptionGroupSheet.vue';
@@ -2043,7 +2045,7 @@ const placeOrderInner = async () => {
   // (unless they chose trusted cash-on-handover).
   if (customerStore.isAuthenticated && orderTotal.value > 0 && !codChosen.value && (walletUnavailable.value || walletBalanceNum.value < orderTotal.value)) {
     checkoutError.value = walletUnavailable.value
-      ? t('mktMenu.walletUnavailable')
+      ? t(walletUnavailableLabelKey(restaurant.value?.business_type, 'mktMenu.walletUnavailable'))
       : t('mktMenu.walletTopUpRequired', {
         balance: fmtPrice(walletBalanceNum.value),
         total: fmtPrice(orderTotal.value),
@@ -2196,7 +2198,7 @@ const placeOrderInner = async () => {
       guest_cod_disabled: 'mktMenu.guestSignInToOrder',
     };
     if (code === 'wallet_real_money_disabled') {
-      checkoutError.value = t('mktMenu.walletUnavailable');
+      checkoutError.value = t(walletUnavailableLabelKey(restaurant.value?.business_type, 'mktMenu.walletUnavailable'));
     } else if (code === 'trusted_cod_rate_limited') {
       checkoutError.value = t('cartPage.guestCodRateLimited');
     } else if (code === 'guest_cod_cap_exceeded' || code === 'trusted_cod_cap_exceeded') {

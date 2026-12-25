@@ -7112,7 +7112,11 @@ def _mkt_apply_live_dish_flags(body: dict, profile) -> None:
     ]
 
     now_local = None
-    if any(d.get("_availability_schedule") for d in dishes):
+    # Heavy52 C: component schedules need the tenant-local now too,
+    # not only dish schedules.
+    if any(d.get("_availability_schedule") for d in dishes) or any(
+            d.get("_combo_components") or d.get("_combo_component_ids")
+            for d in dishes):
         from menu.views import _profile_now
         now_local = _profile_now(profile)
 
@@ -7171,11 +7175,15 @@ def _mkt_apply_live_dish_flags(body: dict, profile) -> None:
             continue
         from menu.pharmacy_guard import product_block_reason
 
+        from menu.visibility import combo_component_unorderable
         unavailable = False
         for cid, qty in carriers[id(dish)]:
             comp = components.get(cid)
-            if comp is None or not comp.is_available \
-                    or getattr(comp, "is_published", True) is False \
+            # Heavy52 C: category/section visibility, schedule and
+            # quote/on-request component lanes (shared predicate).
+            if comp is None \
+                    or combo_component_unorderable(
+                        comp, now_local=now_local) \
                     or (comp.stock_qty is not None
                         and comp.stock_qty < qty) \
                     or product_block_reason(comp):
