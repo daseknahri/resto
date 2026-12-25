@@ -1115,6 +1115,11 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
                                  "prescription_only")
                 }
             data["low_stock_threshold"] = None
+            # Heavy47 C: stock_on_confirmation is owner stock-timing
+            # ops state (decrement at confirmation vs placement);
+            # it shipped in every public catalogue payload. Owner
+            # preview keeps it for the builder.
+            data["stock_on_confirmation"] = False
         from .shop_pricing import price_hidden_public
         if price_hidden_public(instance) and not self.context.get("can_preview"):
             data["price"] = None
