@@ -42,14 +42,18 @@ class ValidateTagsTests(SimpleTestCase):
             DishSerializer().validate_tags([f"t{i}" for i in range(51)])
 
     def test_overlong_item_truncated_to_32(self):
-        # Pre-existing semantics: each tag is truncated to 32 chars.
-        self.assertEqual(DishSerializer().validate_tags(["x" * 121]), ["x" * 32])
+        # Heavy40-D pin flip: overlong tags refuse (no truncation
+        # aliasing).
+        from rest_framework import serializers as _ser
+        with self.assertRaises(_ser.ValidationError):
+            DishSerializer().validate_tags(["x" * 121])
 
     def test_non_string_item_coerced(self):
-        # Pre-existing semantics: scalars are coerced via str().
-        self.assertEqual(
-            DishSerializer().validate_tags(["vegan", 7]), ["vegan", "7"]
-        )
+        # Heavy40-D pin flip: non-text items refuse (no str()
+        # coercion storing "7"/"true"/"none" as tags).
+        from rest_framework import serializers as _ser
+        with self.assertRaises(_ser.ValidationError):
+            DishSerializer().validate_tags(["vegan", 7])
 
 
 class ValidateAllergensTests(SimpleTestCase):

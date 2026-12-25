@@ -88,10 +88,12 @@ class OptionGroupRangeTests(SimpleTestCase):
         self.assertEqual(
             ser.validate({"min_select": 1, "max_select": 3}),
             {"min_select": 1, "max_select": 3})
-        # Partial update: only one side present stays valid here
-        # (the view/DB row supplies the other side).
-        self.assertEqual(ser.validate({"min_select": 2}),
-                         {"min_select": 2})
+        # Heavy40-D pin flip: a single side is judged against the
+        # stored other side (create: model default max=1), so
+        # min-only 2 on create now refuses instead of storing an
+        # unsatisfiable group.
+        with self.assertRaises(serializers.ValidationError):
+            ser.validate({"min_select": 2})
 
     def test_import_group_garbage_refuses_pre_wipe(self):
         from sales.views import _settings_shop_groups

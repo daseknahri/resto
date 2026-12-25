@@ -65,6 +65,13 @@ _SENSITIVE_KEY_MARKERS = (
     "token", "secret", "password", "passwd", "otp", "phone",
     "email", "whatsapp", "address", "credential", "bearer",
     "session", "auth", "code", "pin", "name", "tel", "mobile",
+    # Heavy40-D: precise-location spellings (lat/lng were exact
+    # only), payment/identity bearers and search-term spellings
+    # (q/search were exact only) logged verbatim.
+    "latitude", "longitude", "gps", "plate", "iban", "rib",
+    "cvv", "cvc", "card", "jwt", "apikey", "api_key",
+    "private_key", "query", "keyword", "cin", "passport",
+    "dob", "birth", "salary",
 )
 
 
@@ -119,7 +126,21 @@ def redact_path(path: str) -> str:
     # route 404s, the credential still lands in the log). Judge
     # the decoded, slash-collapsed, case-folded shape; return
     # the canonical prefix + redacted segment + tail.
-    normalized = re.sub(r"/+", "/", unquote(unquote(str(path))))
+    # Heavy40-D: backslash separators and dot segments
+    # (/api/./track/..., /x/../api/track/...) dodged the prefix
+    # match the same way. Fold backslashes, resolve dot segments
+    # lexically, then judge.
+    raw = unquote(unquote(str(path))).replace("\\", "/")
+    parts = []
+    for seg in raw.split("/"):
+        if seg == "..":
+            if parts:
+                parts.pop()
+        elif seg != ".":
+            parts.append(seg)
+    normalized = re.sub(r"/+", "/", "/".join(parts))
+    if raw.startswith("/") and not normalized.startswith("/"):
+        normalized = "/" + normalized
     lowered = normalized.lower()
     for prefix in _TOKEN_PATH_PREFIXES:
         if lowered.startswith(prefix):

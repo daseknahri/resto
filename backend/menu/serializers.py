@@ -16,6 +16,18 @@ from .models import Category, ComboComponent, Dish, DishOption, HappyHour, Ingre
 _LOCALE_RE = re.compile(r"^[a-z]{2}(?:-[a-z]{2})?$")
 
 
+def _strict_text(value, label):
+    # Heavy40-D: (value or "").strip() crashed on a non-text direct
+    # validator call (the HTTP CharField converts first; keep the
+    # validator itself honest on every door, as brand/unit/station
+    # already are). None still reads as blank.
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise serializers.ValidationError(f"{label} must be text.")
+    return value.strip()
+
+
 def _normalize_local_media_url(value: str, request) -> str:
     raw = str(value or "").strip()
     if not raw or request is None:
@@ -182,7 +194,7 @@ class SuperCategorySerializer(LocalizedContentMixin, StrictModelSerializer):
         ]
 
     def validate_name(self, value):
-        cleaned = (value or "").strip()
+        cleaned = _strict_text(value, "Menu section name")
         if len(cleaned) < 2:
             raise serializers.ValidationError("Menu section name must be at least 2 characters.")
         if len(cleaned) > 150:
@@ -193,7 +205,7 @@ class SuperCategorySerializer(LocalizedContentMixin, StrictModelSerializer):
         return self._validate_i18n_map(value, field_label="Menu section name", max_length=150)
 
     def validate_disabled_note(self, value):
-        text = (value or "").strip()
+        text = _strict_text(value, "Disabled note")
         if len(text) > 180:
             raise serializers.ValidationError("Disabled note must be 180 characters or fewer.")
         return text
@@ -217,7 +229,7 @@ class DishOptionSerializer(LocalizedContentMixin, StrictModelSerializer):
                   "price_absolute", "brand", "unit_label"]
 
     def validate_name(self, value):
-        cleaned = (value or "").strip()
+        cleaned = _strict_text(value, "Option name")
         if len(cleaned) < 1:
             raise serializers.ValidationError("Option name is required.")
         if len(cleaned) > 150:
@@ -311,7 +323,7 @@ class OptionGroupSerializer(LocalizedContentMixin, StrictModelSerializer):
         fields = ["id", "dish", "name", "name_i18n", "min_select", "max_select", "position", "options"]
 
     def validate_name(self, value):
-        cleaned = (value or "").strip()
+        cleaned = _strict_text(value, "Group name")
         if len(cleaned) < 1:
             raise serializers.ValidationError("Group name is required.")
         if len(cleaned) > 150:
@@ -324,11 +336,15 @@ class OptionGroupSerializer(LocalizedContentMixin, StrictModelSerializer):
     def validate(self, attrs):
         # Heavy39-D: min_select above max_select stored a group no
         # cart could ever satisfy (checkout always refuses the
-        # dish). Refuse when both sides are in the payload; a
-        # partial update keeps the stored other side.
+        # dish). Heavy40-D: a partial update only carries one side,
+        # so judge it against the stored other side (create: the
+        # model defaults min=1/max=1) -- min-only above the stored
+        # max stored the same unsatisfiable group.
         attrs = super().validate(attrs)
-        _min = attrs.get("min_select")
-        _max = attrs.get("max_select")
+        _min = attrs.get(
+            "min_select", getattr(self.instance, "min_select", 1))
+        _max = attrs.get(
+            "max_select", getattr(self.instance, "max_select", 1))
         if (isinstance(_min, int) and not isinstance(_min, bool)
                 and isinstance(_max, int)
                 and not isinstance(_max, bool) and _min > _max):
@@ -663,7 +679,7 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
         return cleaned
 
     def validate_name(self, value):
-        cleaned = (value or "").strip()
+        cleaned = _strict_text(value, "Dish name")
         if len(cleaned) < 2:
             raise serializers.ValidationError("Dish name must be at least 2 characters.")
         return cleaned
@@ -672,7 +688,7 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
         return self._validate_i18n_map(value, field_label="Dish name", max_length=200)
 
     def validate_description(self, value):
-        text = (value or "").strip()
+        text = _strict_text(value, "Description")
         if len(text) > 1500:
             raise serializers.ValidationError("Description must be 1500 characters or fewer.")
         return text
@@ -695,7 +711,16 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
         seen = set()
         cleaned = []
         for item in value:
-            tag = str(item).strip().lower()[:32]
+            # Heavy40-D: str(item) stored "123"/"true"/"none"/
+            # "{...}" as tags and [:32] truncated distinct tags
+            # into aliases. Real text only, overlong refuses.
+            if not isinstance(item, str):
+                raise serializers.ValidationError(
+                    "Each tag must be text.")
+            tag = item.strip().lower()
+            if len(tag) > 32:
+                raise serializers.ValidationError(
+                    "Each tag must be 32 characters or fewer.")
             if tag and tag not in seen:
                 seen.add(tag)
                 cleaned.append(tag)
@@ -716,7 +741,10 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
         seen = set()
         cleaned = []
         for item in value:
-            key = str(item).strip().lower()[:32]
+            if not isinstance(item, str):
+                raise serializers.ValidationError(
+                    "Each allergen must be text.")
+            key = item.strip().lower()
             if key in allowed and key not in seen:
                 seen.add(key)
                 cleaned.append(key)
@@ -895,7 +923,7 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
         return attrs
 
     def validate_currency(self, value):
-        cleaned = (value or "").strip().upper()
+        cleaned = _strict_text(value, "Currency").upper()
         if len(cleaned) != 3 or not cleaned.isalpha():
             raise serializers.ValidationError("Currency must be a 3-letter code (for example, USD).")
         return cleaned
@@ -1114,7 +1142,7 @@ class CategorySerializer(LocalizedContentMixin, StrictModelSerializer):
         return v
 
     def validate_name(self, value):
-        cleaned = (value or "").strip()
+        cleaned = _strict_text(value, "Category name")
         if len(cleaned) < 2:
             raise serializers.ValidationError("Category name must be at least 2 characters.")
         return cleaned
@@ -1123,7 +1151,7 @@ class CategorySerializer(LocalizedContentMixin, StrictModelSerializer):
         return self._validate_i18n_map(value, field_label="Category name", max_length=150)
 
     def validate_description(self, value):
-        text = (value or "").strip()
+        text = _strict_text(value, "Description")
         if len(text) > 1000:
             raise serializers.ValidationError("Description must be 1000 characters or fewer.")
         return text
@@ -1191,7 +1219,7 @@ class TableLinkSerializer(StrictModelSerializer):
         }
 
     def validate_label(self, value):
-        cleaned = (value or "").strip()
+        cleaned = _strict_text(value, "Table label")
         if len(cleaned) < 1:
             raise serializers.ValidationError("Table label is required.")
         if len(cleaned) > 40:
@@ -1199,7 +1227,7 @@ class TableLinkSerializer(StrictModelSerializer):
         return cleaned
 
     def validate_slug(self, value):
-        cleaned = slugify((value or "").strip())
+        cleaned = slugify(_strict_text(value, "Slug"))
         if not cleaned:
             raise serializers.ValidationError("Slug must contain letters or numbers.")
         return cleaned[:55]
@@ -1272,7 +1300,7 @@ class HappyHourSerializer(StrictModelSerializer):
         return super().to_internal_value(data)
 
     def validate_name(self, value):
-        value = (value or "").strip()
+        value = _strict_text(value, "name")
         if len(value) < 2:
             raise serializers.ValidationError("name must be at least 2 characters.")
         return value
@@ -1281,20 +1309,32 @@ class HappyHourSerializer(StrictModelSerializer):
         if not isinstance(value, list) or len(value) == 0:
             raise serializers.ValidationError("days must be a non-empty list.")
         for d in value:
-            if not isinstance(d, int) or d < 0 or d > 6:
+            # Heavy40-D: True is an int -- [True] stored as Monday.
+            if (isinstance(d, bool) or not isinstance(d, int)
+                    or d < 0 or d > 6):
                 raise serializers.ValidationError("Each day must be an integer 0–6.")
         if len(set(value)) != len(value):
             raise serializers.ValidationError("days must not contain duplicates.")
         return value
 
     def validate_percent_off(self, value):
+        # Heavy40-D: non-number crashed the comparison on a direct
+        # call; True read as 1%.
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise serializers.ValidationError(
+                "percent_off must be between 1 and 90.")
         if value < 1 or value > 90:
             raise serializers.ValidationError("percent_off must be between 1 and 90.")
         return value
 
     def validate(self, attrs):
-        start = attrs.get("start_time")
-        end = attrs.get("end_time")
+        # Heavy40-D: a partial update carrying one side judged
+        # against nothing -- start == stored end stored a window
+        # that never opens. Judge against the stored other side.
+        start = attrs.get(
+            "start_time", getattr(self.instance, "start_time", None))
+        end = attrs.get(
+            "end_time", getattr(self.instance, "end_time", None))
         if start is not None and end is not None and start == end:
             raise serializers.ValidationError(
                 {"end_time": "start_time and end_time must differ."}
@@ -1304,6 +1344,16 @@ class HappyHourSerializer(StrictModelSerializer):
         if cat_ids is not None:
             if not isinstance(cat_ids, list):
                 raise serializers.ValidationError({"category_ids": "category_ids must be a list."})
+            # Heavy40-D: True/1.0/"1" mapped onto a real category,
+            # an unhashable item crashed the set lookup and a huge
+            # id overflowed the pk query. Positive bigint ints only,
+            # refused before any query.
+            if any(isinstance(i, bool) or not isinstance(i, int)
+                   or i < 1 or i > 9223372036854775807
+                   for i in cat_ids):
+                raise serializers.ValidationError(
+                    {"category_ids":
+                     "category_ids must be positive integer ids."})
             from .models import Category as _Cat
             valid_ids = set(_Cat.objects.filter(id__in=cat_ids).values_list("id", flat=True))
             bad = [i for i in cat_ids if i not in valid_ids]

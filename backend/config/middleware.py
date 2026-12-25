@@ -240,6 +240,12 @@ class RequestLoggingMiddleware:
         "auth", "reset_token", "customer_name", "full_name",
         "tel", "mobile", "mobile_number", "otp_code",
         "verification_code", "client_secret", "bearer",
+        # Heavy40-D: keep in sync (location/payment/identity/
+        # search spellings; redact_query_string marker-matches).
+        "latitude", "longitude", "gps_lat", "plate", "iban",
+        "rib", "cvv", "cvc", "card_number", "jwt", "apikey",
+        "private_key", "query", "keyword", "cin", "passport",
+        "dob", "birth_date", "salary",
     })
     _REDACTED = "***"
 
