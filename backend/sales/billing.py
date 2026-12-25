@@ -52,10 +52,29 @@ from .models import AdminAuditLog, Subscription, SubscriptionInvoice, TierUpgrad
 
 def _trial_days_from_env(value) -> int:
     """Parse KEPOLI_TRIAL_DAYS fail-safe: a typo must never crash import
-    (whole API down) or grant a zero/absurd trial. Default 14, clamp 1..90."""
+    (whole API down) or grant a zero/absurd trial. Default 14, clamp 1..90.
+
+    Next65 A fresh: int(str(...)) also coerced respelled text --
+    underscore (9_0), Arabic-Indic/fullwidth digits -- so a
+    respelled env value silently granted a trial length never
+    typed in plain form, while a plain typo defaulted. Plain
+    ASCII digit text only (optional sign); respelled is a typo.
+    """
+    if isinstance(value, bool):
+        return 14
+    if isinstance(value, int):
+        return max(1, min(value, 90))
+    if not isinstance(value, str):
+        return 14
+    text = value.strip()
+    if not text:
+        return 14
+    body = text[1:] if text[:1] in "+-" else text
+    if not (body and body.isascii() and body.isdigit()):
+        return 14
     try:
-        days = int(str(value or "").strip() or 14)
-    except (TypeError, ValueError):
+        days = int(text)
+    except ValueError:
         return 14
     return max(1, min(days, 90))
 
