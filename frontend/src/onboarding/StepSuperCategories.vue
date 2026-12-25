@@ -181,6 +181,7 @@
         @click.self="closeEditor"
       >
         <div ref="editorDialogRef" role="dialog" aria-modal="true" aria-labelledby="step-super-categories-editor-dialog-title" class="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl">
+          <fieldset class="m-0 min-w-0 border-0 p-0" :disabled="saving" :aria-busy="saving">
           <div class="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/95 px-4 py-4 sm:px-5">
             <div class="space-y-1">
               <p class="ui-kicker">{{ t("stepSuperCategories.title") }}</p>
@@ -310,6 +311,7 @@
               {{ editingRow && isRowDirty(editingRow) ? t("stepSuperCategories.doneUnsaved") : t("common.close") }}
             </button>
           </div>
+          </fieldset>
         </div>
       </div>
     </Teleport>
@@ -321,6 +323,7 @@
         @click.self="closeQuickModal"
       >
         <div ref="quickDialogRef" role="dialog" aria-modal="true" aria-labelledby="step-super-categories-quick-dialog-title" class="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-950 shadow-2xl">
+          <fieldset class="m-0 min-w-0 border-0 p-0" :disabled="saving" :aria-busy="saving">
           <div class="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/95 px-4 py-4">
             <div class="space-y-1">
               <p class="ui-kicker">{{ t("stepSuperCategories.title") }}</p>
@@ -407,6 +410,7 @@
               {{ t("stepSuperCategories.add") }}
             </button>
           </div>
+          </fieldset>
         </div>
       </div>
     </Teleport>
@@ -733,14 +737,17 @@ const load = async () => {
 };
 
 const openEditor = (localId) => {
+  if (saving.value) return;
   editorLocalId.value = String(localId || "");
   editorOpen.value = true;
 };
 const closeEditor = () => {
+  if (saving.value) return;
   editorOpen.value = false;
   editorLocalId.value = "";
 };
 const openQuickModal = () => {
+  if (saving.value) return;
   quickRow.name = "";
   quickRow.name_i18n = {};
   quickRow.position = rows.length;
@@ -753,10 +760,12 @@ const openQuickModal = () => {
   nextTick(() => quickNameInputRef.value?.focus());
 };
 const closeQuickModal = () => {
+  if (saving.value) return;
   quickModalOpen.value = false;
 };
 
 const quickAdd = () => {
+  if (saving.value) return;
   const name = String(quickRow.name || "").trim();
   if (name.length < 2) {
     quickAddError.value = t("stepSuperCategories.nameMin");

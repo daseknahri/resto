@@ -255,13 +255,17 @@
           </div>
 
           <div v-if="!lead.fullyBooked" class="mt-4 flex flex-wrap items-center gap-3">
+            <!-- Heavy40 A: anchors are never fieldset-disabled; lock the
+                 WhatsApp handoff explicitly while submitting/after success. -->
             <a
               v-if="tenant.isMenuOnlyMode && whatsappHref"
-              :href="whatsappHref"
+              :href="submitted || lead.submitting ? undefined : whatsappHref"
+              :aria-disabled="submitted || lead.submitting ? 'true' : undefined"
               target="_blank"
               rel="noopener noreferrer"
               class="ui-btn-primary ui-touch-target inline-flex items-center gap-2"
-              @click="trackContactClick('whatsapp_reservation')"
+              :class="submitted || lead.submitting ? 'pointer-events-none opacity-65' : ''"
+              @click="onWhatsappReservationClick"
             >
               <AppIcon name="chat" class="h-4 w-4 shrink-0" aria-hidden="true" />
               {{ t("reservationPage.whatsappMessage") }}
@@ -710,6 +714,14 @@ const submitReservation = async () => {
     submitted.value = true;
     trackEvent("reservation_submit", { source: "customer_reservation_page" });
   }
+};
+
+const onWhatsappReservationClick = (event) => {
+  if (submitted.value || lead.submitting) {
+    event.preventDefault();
+    return;
+  }
+  trackContactClick('whatsapp_reservation');
 };
 
 const trackContactClick = (target) => {

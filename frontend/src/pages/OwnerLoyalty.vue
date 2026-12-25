@@ -450,6 +450,11 @@ const form = reactive({
   birthday_bonus_points: 0,
 });
 
+// Heavy40 A: dirty baseline — onActivated revalidate must not overwrite
+// unsaved edits on revisit. applyConfig (load/save success) re-baselines.
+const savedSnapshot = ref(JSON.stringify({ ...form }));
+const isDirty = computed(() => JSON.stringify({ ...form }) !== savedSnapshot.value);
+
 const previewEarn = computed(() => {
   const pts = Number(form.points_per_unit) || 0;
   return t('ownerLoyalty.previewEarn', { pts, amount: 1 });
@@ -475,12 +480,17 @@ const applyConfig = (data) => {
   form.first_order_bonus_points = data.first_order_bonus_points ?? 0;
   form.birthday_bonus_points = data.birthday_bonus_points ?? 0;
   if (data.stats) stats.value = data.stats;
+  savedSnapshot.value = JSON.stringify({ ...form });
 };
 
 const fetchConfig = async () => {
   const cached = readCache(LOYALTY_CACHE_KEY);
+  // Evaluated at apply time: edits made during the fetch also survive.
+  // Stats/cache still refresh; only the form overwrite is skipped.
+  const preserveEdits = () => isDirty.value || saving.value;
   if (cached) {
-    applyConfig(cached);
+    if (!preserveEdits()) applyConfig(cached);
+    else if (cached.stats) stats.value = cached.stats;
     if (isFresh(LOYALTY_CACHE_KEY, LOYALTY_TTL_MS)) return;
     updating.value = true;
   } else {
@@ -489,7 +499,8 @@ const fetchConfig = async () => {
   fetchError.value = false;
   try {
     const res = await api.get('/owner/loyalty/');
-    applyConfig(res.data);
+    if (!preserveEdits()) applyConfig(res.data);
+    else if (res.data?.stats) stats.value = res.data.stats;
     writeCache(LOYALTY_CACHE_KEY, res.data);
   } catch {
     if (!cached) fetchError.value = true;

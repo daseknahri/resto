@@ -78,8 +78,9 @@ describe("heavy39a onboarding steps locked while saving", () => {
 
   it("StepTheme body is a fieldset disabled while saving + re-entry guard", () => {
     const s = read("onboarding/StepTheme.vue");
-    expect(s).toMatch(/<fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="saving" :aria-busy="saving">/);
-    expect(s).toMatch(/if \(saving\.value \|\| !profileLoaded\.value\) return;/);
+    // Heavy40 A pin flip: lock strengthened to saving||uploading.
+    expect(s).toMatch(/<fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="saving \|\| uploadingLogo \|\| uploadingHero" :aria-busy="saving \|\| uploadingLogo \|\| uploadingHero">/);
+    expect(s).toMatch(/if \(saving\.value \|\| uploadingLogo\.value \|\| uploadingHero\.value \|\| !profileLoaded\.value\) return;/);
   });
 });
 

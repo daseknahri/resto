@@ -1,8 +1,10 @@
 ﻿<template>
   <div class="space-y-4">
     <!-- Heavy39 A: fieldset locks colours/presets/uploads/back while saving;
-         snapshotTheme() after save would mark mid-flight edits as saved. -->
-    <fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="saving" :aria-busy="saving">
+         snapshotTheme() after save would mark mid-flight edits as saved.
+         Heavy40 A: also locked while a logo/hero upload is in flight
+         (colours/presets/picker/clear/drop racing the upload). -->
+    <fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="saving || uploadingLogo || uploadingHero" :aria-busy="saving || uploadingLogo || uploadingHero">
     <section v-if="!standalone" class="ui-panel space-y-3 p-5 ui-reveal">
       <h2 class="text-xl font-semibold text-white">{{ t("stepTheme.title") }}</h2>
       <p class="ui-subtle">{{ t("stepTheme.description") }}</p>
@@ -301,7 +303,7 @@
       </div>
     </section>
 
-    <TemplatePickerModal :open="showTemplatePicker" @close="showTemplatePicker = false" @applied="onTemplateApplied" />
+    <TemplatePickerModal :open="showTemplatePicker" :disabled="saving || uploadingLogo || uploadingHero" @close="showTemplatePicker = false" @applied="onTemplateApplied" />
     </fieldset>
   </div>
 </template>
@@ -431,7 +433,7 @@ const clearField = (field) => {
 };
 
 const applyThemePreset = (preset) => {
-  if (!preset) return;
+  if (!preset || saving.value || uploadingLogo.value || uploadingHero.value) return;
   form.primary_color = preset.primary;
   form.secondary_color = preset.secondary;
   clearField("primary_color");
@@ -487,7 +489,7 @@ const saveAndNext = async () => {
   // A3-01: never save the untouched default form — the profile GET must have
   // succeeded first (the button is disabled until then; this guards programmatic
   // calls too).
-  if (saving.value || !profileLoaded.value) return;
+  if (saving.value || uploadingLogo.value || uploadingHero.value || !profileLoaded.value) return;
   saving.value = true;
   status.value = "";
   Object.keys(errors).forEach((k) => delete errors[k]);
@@ -521,7 +523,7 @@ const fileFromEvent = (event) => {
 };
 
 const uploadLogoFile = async (file) => {
-  if (!file) return;
+  if (!file || saving.value || uploadingLogo.value || uploadingHero.value) return;
   uploadingLogo.value = true;
   logoProgress.value = 0;
   clearField("logo_url");
@@ -546,7 +548,7 @@ const uploadLogoFile = async (file) => {
 };
 
 const uploadHeroFile = async (file) => {
-  if (!file) return;
+  if (!file || saving.value || uploadingLogo.value || uploadingHero.value) return;
   uploadingHero.value = true;
   heroProgress.value = 0;
   clearField("hero_url");
@@ -595,12 +597,14 @@ const dropHero = async (event) => {
 };
 
 const clearHero = async () => {
+  if (saving.value || uploadingHero.value) return;
   const old = form.hero_url;
   form.hero_url = "";
   queueCleanup(old);
 };
 
 const clearLogo = async () => {
+  if (saving.value || uploadingLogo.value) return;
   const old = form.logo_url;
   form.logo_url = "";
   queueCleanup(old);
@@ -613,7 +617,7 @@ const onTemplateApplied = async () => {
   // colour/logo/hero edits made since the last save. When the form is dirty,
   // keep the local edits and say so — the next save overwrites the template
   // theme with them; reloading the step takes the template colours instead.
-  if (isThemeDirty.value) {
+  if (isThemeDirty.value || saving.value || uploadingLogo.value || uploadingHero.value) {
     status.value = t("stepTheme.templateAppliedKeptEdits");
     return;
   }

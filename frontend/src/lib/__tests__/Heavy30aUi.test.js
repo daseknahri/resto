@@ -89,7 +89,8 @@ describe("heavy30a trap-without-onEscape dialogs: Escape moves into the trap", (
     ["components/OwnerOrdersTrackModal.vue", /useFocusTrap\(dialogRef, \(\) => props\.open, \{ onEscape: \(\) => emit\('close'\) \}\)/],
     ["components/PushPrimingSheet.vue", /useFocusTrap\(sheetRef, visible, \{ onEscape: \(\) => dismiss\(\) \}\)/],
     ["components/StaffPinSwitch.vue", /useFocusTrap\(dialogRef, visible, \{ onEscape: \(\) => close\(\) \}\)/],
-    ["components/TemplatePickerModal.vue", /useFocusTrap\(dialogRef, \(\) => props\.open, \{ onEscape: \(\) => emit\('close'\) \}\)/],
+    // Heavy40-A: Escape routes through requestClose (disabled guard).
+    ["components/TemplatePickerModal.vue", /useFocusTrap\(dialogRef, \(\) => props\.open, \{ onEscape: \(\) => requestClose\(\) \}\)/],
   ])("%s", (rel, re) => {
     const s = read(rel);
     expect(s).toMatch(re);

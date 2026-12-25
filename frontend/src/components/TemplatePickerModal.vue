@@ -7,7 +7,7 @@
       <div
         v-if="open"
         class="fixed inset-0 z-[2100] flex items-end justify-center bg-black/60 px-4 pb-4 backdrop-blur-sm sm:items-center sm:pb-0"
-        @click.self="$emit('close')"
+        @click.self="requestClose"
       >
           <div
             ref="dialogRef"
@@ -16,6 +16,9 @@
             :aria-labelledby="titleId"
             class="ui-panel w-full max-w-lg max-h-[90dvh] overflow-y-auto space-y-4 p-5 sm:p-6"
           >
+            <!-- Heavy40 A: teleported outside any parent saving fieldset;
+                 disabled locks gallery + close while parent saves/uploads. -->
+            <fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="disabled" :aria-busy="disabled">
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
                 <p class="ui-kicker">{{ t("ownerTemplates.kicker") }}</p>
@@ -25,13 +28,14 @@
               <button
                 class="ui-press ui-touch-target shrink-0 flex items-center justify-center rounded-xl border border-slate-700/60 bg-slate-800/50 text-slate-400 transition hover:border-slate-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
                 :aria-label="t('common.close')"
-                @click="$emit('close')"
+                @click="requestClose"
               >
                 <AppIcon name="close" class="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
             <TemplateGallery @applied="$emit('applied', $event)" />
+            </fieldset>
           </div>
       </div>
     </Transition>
@@ -60,12 +64,17 @@ import { useFocusTrap } from "../composables/useFocusTrap";
 
 const props = defineProps({
   open: { type: Boolean, required: true },
+  disabled: { type: Boolean, default: false },
 });
 
-const dialogRef = ref(null);
-useFocusTrap(dialogRef, () => props.open, { onEscape: () => emit('close') });
-
 const emit = defineEmits(["close", "applied"]);
+
+const requestClose = () => {
+  if (!props.disabled) emit("close");
+};
+
+const dialogRef = ref(null);
+useFocusTrap(dialogRef, () => props.open, { onEscape: () => requestClose() });
 
 const { t } = useI18n();
 
