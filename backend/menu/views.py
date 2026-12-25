@@ -13381,7 +13381,16 @@ class OwnerPromotionListCreateView(APIView):
         if ("is_active" in request.data
                 and not isinstance(request.data.get("is_active"), bool)):
             return Response({"detail": "is_active must be a boolean.", "code": "invalid_is_active"}, status=status.HTTP_400_BAD_REQUEST)
-        name = (request.data.get("name") or "").strip()[:100]
+        # Heavy41 B: over-length name/description/code refuses
+        # instead of silently truncating -- a typed code shortened
+        # to 20 chars never matched at checkout and the duplicate
+        # guard saw only the truncated code (next60-b residual).
+        for _field, _max in (("name", 100), ("description", 200),
+                             ("code", 20)):
+            _val = request.data.get(_field)
+            if isinstance(_val, str) and len(_val.strip()) > _max:
+                return Response({"detail": f"{_field} is too long (max {_max} characters).", "code": "text_too_long"}, status=status.HTTP_400_BAD_REQUEST)
+        name = (request.data.get("name") or "").strip()
         if not name:
             return Response({"detail": "name is required.", "code": "missing_name"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -13415,7 +13424,7 @@ class OwnerPromotionListCreateView(APIView):
         if not _max_ok:
             return Response({"detail": "max_uses must be a positive integer.", "code": "invalid_max_uses"}, status=status.HTTP_400_BAD_REQUEST)
 
-        raw_code = (request.data.get("code") or "").strip().upper()[:20]
+        raw_code = (request.data.get("code") or "").strip().upper()
 
         # Gap round c: money/time validation — a negative fixed discount
         # raised the checkout total, a >100% promo stored nonsense, and
@@ -13452,7 +13461,7 @@ class OwnerPromotionListCreateView(APIView):
 
         promo = Promotion.objects.create(
             name=name,
-            description=(request.data.get("description") or "").strip()[:200],
+            description=(request.data.get("description") or "").strip(),
             promo_type=promo_type,
             discount_value=discount_value,
             min_order_amount=min_order_amount,
@@ -13503,6 +13512,13 @@ class OwnerPromotionDetailView(APIView):
             if (_field in data and data[_field] is not None
                     and not isinstance(data[_field], str)):
                 return Response({"detail": f"{_field} must be text.", "code": "invalid_text"}, status=status.HTTP_400_BAD_REQUEST)
+        # Heavy41 B: over-length refuses (create parity), checked
+        # before any field is applied.
+        for _field, _max in (("name", 100), ("description", 200),
+                             ("code", 20)):
+            _val = data.get(_field)
+            if isinstance(_val, str) and len(_val.strip()) > _max:
+                return Response({"detail": f"{_field} is too long (max {_max} characters).", "code": "text_too_long"}, status=status.HTTP_400_BAD_REQUEST)
         if "is_active" in data and not isinstance(data["is_active"], bool):
             return Response({"detail": "is_active must be a boolean.", "code": "invalid_is_active"}, status=status.HTTP_400_BAD_REQUEST)
         for _field in ("discount_value", "min_order_amount"):
@@ -13524,9 +13540,9 @@ class OwnerPromotionDetailView(APIView):
                 {"detail": _window_error, "code": "invalid_window"},
                 status=status.HTTP_400_BAD_REQUEST)
         if "name" in data:
-            p.name = (data["name"] or "").strip()[:100]
+            p.name = (data["name"] or "").strip()
         if "description" in data:
-            p.description = (data["description"] or "").strip()[:200]
+            p.description = (data["description"] or "").strip()
         if "promo_type" in data:
             pt = (data["promo_type"] or "").strip()
             if pt in ("percentage", "fixed", "free_delivery"):
@@ -13558,7 +13574,7 @@ class OwnerPromotionDetailView(APIView):
             elif raw != "":
                 p.max_uses = _strict_promo_max_uses(raw)[0]
         if "code" in data:
-            p.code = (data["code"] or "").strip().upper()[:20]
+            p.code = (data["code"] or "").strip().upper()
 
         # Gap round c: same money/time/name validation as create, checked
         # on the post-patch state BEFORE save (a refused patch mutates
