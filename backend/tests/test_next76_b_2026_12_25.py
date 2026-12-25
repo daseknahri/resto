@@ -101,7 +101,8 @@ class Next76BTests(SimpleTestCase):
             "code_hash": _otp_code_hash("123456"),
             "expires_at": 9999999999}
         objects_mock.get_or_create.return_value = (_customer(), True)
-        for phone in ("+1234567",  # heavy54 union: heavy45-D door is 7-15 digits, first non-zero (strict superset); 6-digit pin flipped "+212612345678",
+        for phone in (# heavy54 union pin flip: heavy45-D door 7-15 digits first non-zero (strict superset of next {6,15}); 6-digit accept pin -> 7-digit
+                      "+1234567", "+212612345678",
                       "+123456789012345"):
             with self.subTest(phone=phone):
                 resp = self._post({"phone": phone, "code": "123456"})

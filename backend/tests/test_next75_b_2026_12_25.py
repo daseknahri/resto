@@ -57,7 +57,8 @@ class Next75BTests(SimpleTestCase):
     def test_plain_e164_lengths_still_pass(self, send_mock, cache_mock):
         cache_mock.get.return_value = None
         cache_mock.add.return_value = True
-        for phone in ("+1234567",  # heavy54 union: heavy45-D door is 7-15 digits, first non-zero (strict superset); 6-digit pin flipped "+212612345678",
+        for phone in (# heavy54 union pin flip: heavy45-D door 7-15 digits first non-zero (strict superset of next {6,15}); 6-digit accept pin -> 7-digit
+                      "+1234567", "+212612345678",
                       "+123456789012345"):
             with self.subTest(phone=phone):
                 resp = self._post({"phone": phone})
