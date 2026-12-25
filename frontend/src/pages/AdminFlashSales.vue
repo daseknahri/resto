@@ -126,14 +126,14 @@
           <div class="flex shrink-0 items-center gap-2">
             <button
               class="ui-btn-outline ui-press ui-touch-target px-3 py-1 text-xs font-semibold text-sky-300 hover:border-sky-400/60 disabled:opacity-50"
-              :disabled="busyId === fs.id"
+              :disabled="busyId !== null || creating"
               :aria-label="t('adminFlashSales.edit') + ' ' + fs.name"
               @click="startEdit(fs)"
             >{{ t('adminFlashSales.edit') }}</button>
             <button
               class="ui-btn-outline ui-press ui-touch-target inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold disabled:opacity-50"
               :class="fs.is_active ? 'text-slate-300 hover:border-amber-400/50 hover:text-amber-300' : 'border-emerald-500/40 text-emerald-300 hover:border-emerald-400/70'"
-              :disabled="busyId === fs.id"
+              :disabled="busyId !== null || creating"
               :aria-busy="busyId === fs.id || undefined"
               :aria-label="(fs.is_active ? t('adminFlashSales.pause') : t('adminFlashSales.activate')) + ' ' + fs.name"
               @click="toggleActive(fs)"
@@ -160,7 +160,7 @@
             <div class="flex shrink-0 gap-2">
               <button
                 class="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/20 px-3 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/30 disabled:opacity-50"
-                :disabled="busyId === fs.id"
+                :disabled="busyId !== null || creating"
                 :aria-busy="busyId === fs.id || undefined"
                 @click="deleteSale(fs)"
               >
@@ -212,16 +212,24 @@ const fmtDate = (iso) => {
   }
 };
 
+// Heavy49-A: fetch sequence guard — a refresh started before a
+// toggle/delete/submit landed after the mutation and restored the
+// old sale state (paused sale active again, deleted sale back).
+// Only the latest fetch may apply; mutations invalidate in flight.
+let _fetchSeq = 0;
+const _invalidateFetch = () => { _fetchSeq += 1; loading.value = false; };
 const fetchSales = async () => {
+  const seq = ++_fetchSeq;
   if (!sales.value.length) loading.value = true;
   fetchError.value = false;
   try {
     const res = await api.get('/admin/flash-sales/');
+    if (seq !== _fetchSeq) return;
     sales.value = Array.isArray(res.data) ? res.data : (res.data?.results || []);
   } catch {
-    fetchError.value = true;
+    if (seq === _fetchSeq) fetchError.value = true;
   } finally {
-    loading.value = false;
+    if (seq === _fetchSeq) loading.value = false;
   }
 };
 
@@ -243,6 +251,9 @@ const toLocalInput = (iso) => {
 };
 
 const startEdit = (fs) => {
+  // Heavy49-A: switching the form mid-submit let the completion
+  // wipe the newly opened edit (editingId reset + form cleared).
+  if (creating.value || busyId.value !== null) return;
   editingId.value = fs.id;
   createError.value = '';
   createErrorField.value = '';
@@ -256,6 +267,7 @@ const startEdit = (fs) => {
 };
 
 const cancelEdit = () => {
+  if (creating.value) return;
   editingId.value = null;
   createError.value = '';
   createErrorField.value = '';
@@ -294,6 +306,10 @@ const validateForm = () => {
 };
 
 const submitForm = async () => {
+  // Heavy49-A: serialize submit against toggle/delete and itself —
+  // a toggle racing an edit submit PATCHed from stale is_active,
+  // and a double submit created twice.
+  if (creating.value || busyId.value !== null) return;
   createError.value = '';
   createErrorField.value = '';
   const error = validateForm();
@@ -307,8 +323,9 @@ const submitForm = async () => {
   const untilDate = new Date(form.active_until);
   const maxRaw = String(form.max_redemptions ?? '').trim();
   creating.value = true;
+  const submitEditingId = editingId.value;
   try {
-    if (editingId.value) {
+    if (submitEditingId) {
       // Edit: reuse the existing PATCH — an empty max field clears the cap
       // (unlimited); a set value is validated above and by the server.
       const payload = {
@@ -319,12 +336,15 @@ const submitForm = async () => {
         active_until: untilDate.toISOString(),
         max_redemptions: maxRaw === '' ? null : Number(maxRaw),
       };
-      const res = await api.patch(`/admin/flash-sales/${editingId.value}/`, payload);
-      const idx = sales.value.findIndex((x) => x.id === editingId.value);
+      const res = await api.patch(`/admin/flash-sales/${submitEditingId}/`, payload);
+      _invalidateFetch();
+      const idx = sales.value.findIndex((x) => x.id === submitEditingId);
       if (idx >= 0) sales.value[idx] = res.data;
       toast.show(t('adminFlashSales.updated'), 'success');
-      editingId.value = null;
-      resetForm();
+      if (editingId.value === submitEditingId) {
+        editingId.value = null;
+        resetForm();
+      }
       return;
     }
     const payload = {
@@ -337,6 +357,7 @@ const submitForm = async () => {
     };
     if (maxRaw !== '') payload.max_redemptions = Number(maxRaw);
     const res = await api.post('/admin/flash-sales/', payload);
+    _invalidateFetch();
     sales.value.unshift(res.data);
     toast.show(t('adminFlashSales.created'), 'success');
     resetForm();
@@ -352,10 +373,11 @@ const toggleActive = async (fs) => {
   // overwritten by a second action and cleared by the first action's
   // finally, so a sale could be re-toggled mid-PATCH from stale
   // is_active (or deleted while its toggle was in flight).
-  if (busyId.value !== null) return;
+  if (busyId.value !== null || creating.value) return;
   busyId.value = fs.id;
   try {
     const res = await api.patch(`/admin/flash-sales/${fs.id}/`, { is_active: !fs.is_active });
+    _invalidateFetch();
     const idx = sales.value.findIndex((s) => s.id === fs.id);
     if (idx >= 0) sales.value[idx] = res.data;
   } catch {
@@ -367,10 +389,11 @@ const toggleActive = async (fs) => {
 
 const deleteConfirmId = ref(null);
 const deleteSale = async (fs) => {
-  if (busyId.value !== null) return;
+  if (busyId.value !== null || creating.value) return;
   busyId.value = fs.id;
   try {
     await api.delete(`/admin/flash-sales/${fs.id}/`);
+    _invalidateFetch();
     sales.value = sales.value.filter((s) => s.id !== fs.id);
     deleteConfirmId.value = null;
     toast.show(t('adminFlashSales.deleted'), 'success');
