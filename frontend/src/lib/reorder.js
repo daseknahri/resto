@@ -1,4 +1,13 @@
-import { snapWeightQty, weightLineFields } from './shopCatalog';
+import {
+  dishSoldOutByStock,
+  isPriceOnRequest,
+  isQuoteMode,
+  snapPackQty,
+  snapWeightQty,
+  variantAvailable,
+  variantUnitPrice,
+  weightLineFields,
+} from './shopCatalog';
 // Pure resolution of re-order items against a live menu, shared-shape helper for the
 // marketplace reorder path (MarketplaceMenuPage). Mirrors the tenant reorder spine's
 // contract: drop items that are no longer on the menu OR currently sold out
@@ -50,7 +59,15 @@ export function resolveMarketplaceReorderItems(items, dishMap) {
     // Drop unknown or sold-out dishes. `=== false` (not `!is_available`) matches the
     // unavailableSlugs checkout guard exactly, so reorder drops precisely what checkout
     // would block — and a dish with an absent `is_available` is treated as available.
-    if (!live || live.is_available === false) {
+    // Heavy54 C: combo-unavailable / schedule-closed / quote /
+    // on-request / stock-dead lines seeded a marketplace cart
+    // checkout refuses (quote seeded at price 0); mirror the
+    // unavailableSlugs guard + backend reorder truth and drop.
+    if (!live || live.is_available === false
+        || live.combo_unavailable === true
+        || live.is_schedule_available === false
+        || isQuoteMode(live) || isPriceOnRequest(live)
+        || dishSoldOutByStock(live)) {
       dropped = true;
       continue;
     }
@@ -71,12 +88,28 @@ export function resolveMarketplaceReorderItems(items, dishMap) {
       if (!snap || snap.id == null) continue;
       const liveOpt = liveOptions.get(snap.id);
       if (liveOpt) {
-        keptOptions.push({ id: liveOpt.id, name: liveOpt.name, price_delta: liveOpt.price_delta });
+        keptOptions.push({
+          id: liveOpt.id, name: liveOpt.name,
+          price_delta: liveOpt.price_delta,
+          ...(liveOpt.price_absolute != null
+            ? { price_absolute: liveOpt.price_absolute } : {}),
+        });
       }
     }
     // A selected option that has since left the menu is a real change to the line.
     const snapOptionCount = snapOptions.filter((o) => o && o.id != null).length;
     if (keptOptions.length !== snapOptionCount) priceChanged = true;
+    // Heavy54 C: a selected variant that is now dead (unavailable
+    // / stock exhausted) or two absolute variant prices can never
+    // checkout -- drop the line, backend reorder parity.
+    const liveKept = keptOptions.map((o) => liveOptions.get(o.id));
+    const absolutes = liveKept.filter(
+      (o) => o?.price_absolute != null && o.price_absolute !== '');
+    if (liveKept.some((o) => !variantAvailable(o))
+        || absolutes.length > 1) {
+      dropped = true;
+      continue;
+    }
 
     // Live effective base is happy-hour-aware, matching how the cart builds a fresh line
     // (MarketplaceMenuPage optionPanelUnitPrice / confirmOptionSelection). Option deltas
@@ -84,8 +117,10 @@ export function resolveMarketplaceReorderItems(items, dishMap) {
     const base = Number(live.price) || 0;
     const eff = Number(live.effective_price);
     const effectiveBase = (live.happy_hour && Number.isFinite(eff) && eff < base) ? eff : base;
-    const optionsTotal = keptOptions.reduce((sum, o) => sum + (Number(o.price_delta) || 0), 0);
-    const unitPrice = effectiveBase + optionsTotal;
+    // Heavy54 C: an absolute variant price REPLACES the base
+    // (variantUnitPrice, backend price_line_options parity);
+    // base+delta underpriced the seeded line.
+    const unitPrice = variantUnitPrice(effectiveBase, keptOptions);
 
     // `item.price` is the past order's unit price (already includes the original options'
     // deltas), so comparing it to the freshly-computed unit price flags any drift.
@@ -100,7 +135,9 @@ export function resolveMarketplaceReorderItems(items, dishMap) {
       name: live.name || item.name || live.slug,
       price: base,
       unitPrice,
-      qty: weightFields ? 1 : Math.max(1, Math.floor(Number(item.qty) || 1)),
+      // Heavy54 C: pack lines re-seed on min/step, not off-step.
+      qty: weightFields ? 1 : snapPackQty(
+        live, Math.max(1, Math.floor(Number(item.qty) || 1))),
       ...(weightFields
         ? { ...weightFields, qty_decimal: snapKg > 0 ? snapWeightQty(live, snapKg) : weightFields.qty_decimal }
         : {}),

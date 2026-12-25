@@ -6867,8 +6867,12 @@ class MarketplaceView(APIView):
                     cities_set.add(profile.city)
                 if profile.cuisine_type:
                     cuisines_set.add(profile.cuisine_type)
-                if isinstance(profile.tags, list):
-                    all_tags.update(str(t).lower() for t in profile.tags)
+                # Heavy54 C: facet tags are anonymous filter copy --
+                # raw accumulation shipped a legacy medicine tag
+                # although the row tags were scrubbed (heavy51).
+                all_tags.update(
+                    str(t).lower()
+                    for t in _public_profile_tags(profile.tags))
 
                 is_currently_open = _compute_is_open_now(profile)
 
@@ -6881,7 +6885,7 @@ class MarketplaceView(APIView):
                 # A single tenant with a non-list `tags` (a writable, historically
                 # unvalidated JSON field) must not 500 the marketplace for everyone —
                 # mirror the isinstance guard used at the tag-accumulation site above.
-                profile_tags = [str(t).lower() for t in profile.tags] if isinstance(profile.tags, list) else []
+                profile_tags = [str(t).lower() for t in _public_profile_tags(profile.tags)]
                 if required_tags and not all(rt in profile_tags for rt in required_tags):
                     continue
 
