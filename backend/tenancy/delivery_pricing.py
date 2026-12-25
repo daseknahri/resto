@@ -66,24 +66,53 @@ def _strict_delivery_radius_km(raw):
     return radius
 
 
+def _plain_float(value):
+    """Float for a plain decimal number/text, else None.
+
+    Next74 A fresh (next73 residual): the stored radius, the
+    distance and coordinates were parsed with float(), so
+    respelled text (underscore 1_0, exponent 1e1, Arabic-Indic/
+    fullwidth digits) silently became a radius/distance/point
+    never typed in plain form -- while the radius write door
+    (_strict_delivery_radius_km, next62) and stored pricing
+    _dec (next73) refuse respelled text. Plain decimal text
+    only for string values; numbers/Decimal unchanged.
+    Booleans are not numbers here (next15 C).
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or not text.isascii():
+            return None
+        body = text[1:] if text[:1] in "+-" else text
+        if body.count(".") > 1 \
+                or not body.replace(".", "", 1).isdigit():
+            return None
+        value = text
+    # Non-string values keep base float() semantics (Decimal,
+    # Fraction, other numerics -- incl. mock-shaped job rows in
+    # dispatch tests, whose float() is 1.0); only respelled
+    # text is refused. Chunk1 integration caught the narrower
+    # type gate breaking redispatch/unassign arrival-flag
+    # resets (3 tests) -- widened back to base for non-strings.
+    try:
+        return float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def haversine_km(lat1, lng1, lat2, lng2) -> float:
     """Great-circle distance in km between two lat/lng points.
 
     Returns 0.0 if any coordinate is missing/unparseable.
     """
-    # Next15 C fresh: float(True) == 1.0 measured distances from
-    # a boolean "coordinate" at (1, 1). Booleans are unparseable.
-    if any(isinstance(v, bool) for v in (lat1, lng1, lat2, lng2)):
+    # Next15 C: booleans are unparseable. Next74 A: respelled
+    # coordinate text is unparseable too (_plain_float).
+    coords = [_plain_float(v) for v in (lat1, lng1, lat2, lng2)]
+    if any(v is None for v in coords):
         return 0.0
-    try:
-        rlat1, rlng1, rlat2, rlng2 = (
-            math.radians(float(lat1)),
-            math.radians(float(lng1)),
-            math.radians(float(lat2)),
-            math.radians(float(lng2)),
-        )
-    except (TypeError, ValueError):
-        return 0.0
+    rlat1, rlng1, rlat2, rlng2 = (math.radians(v) for v in coords)
     # Next16 C fresh: NaN/Inf coords survived float() and
     # min(1.0, NaN) kept 1.0, measuring ~half the Earth's
     # circumference instead of "unparseable" 0.0.
@@ -107,15 +136,11 @@ def valid_coord(lat, lng) -> bool:
     flat-fee pricing instead of computing a bogus thousands-of-km distance from
     (0, 0) that would trip the out-of-range guard and falsely reject the order.
     """
-    # Next15 C fresh: (True, True) was a valid point at (1, 1) --
-    # ride estimate/create and dispatch accepted a boolean as a
-    # coordinate. Booleans are not coordinates.
-    if isinstance(lat, bool) or isinstance(lng, bool):
-        return False
-    try:
-        lat = float(lat)
-        lng = float(lng)
-    except (TypeError, ValueError):
+    # Next15 C: booleans are not coordinates. Next74 A:
+    # respelled coordinate text is not a coordinate either.
+    lat = _plain_float(lat)
+    lng = _plain_float(lng)
+    if lat is None or lng is None:
         return False
     if not (math.isfinite(lat) and math.isfinite(lng)):
         return False
@@ -210,23 +235,17 @@ def compute_delivery_fee(profile, *, distance_km=None, food_subtotal=Decimal("0"
     radius = getattr(profile, "delivery_radius_km", None)
     # Next16 C fresh: radius True read as 1 km, NaN silently
     # disabled the radius, negative made every order out of range.
-    if isinstance(radius, bool):
+    # Next74 A: respelled stored radius text reads unconfigured.
+    radius = _plain_float(radius) if radius not in (None, "") else None
+    if radius is not None and (
+            not math.isfinite(radius) or radius < 0):
         radius = None
-    else:
-        try:
-            radius = float(radius) if radius not in (None, "") else None
-        except (TypeError, ValueError):
-            radius = None
-        if radius is not None and (
-                not math.isfinite(radius) or radius < 0):
-            radius = None
 
     dist = None
-    if distance_km is not None and not isinstance(distance_km, bool):
-        try:
-            dist = round(float(distance_km), 1)
-        except (TypeError, ValueError):
-            dist = None
+    if distance_km is not None:
+        # Next74 A: respelled distance text reads unknown.
+        parsed_dist = _plain_float(distance_km)
+        dist = round(parsed_dist, 1) if parsed_dist is not None else None
         # Next16 C fresh: NaN distance crashed the fee quantize,
         # Inf read as out-of-range; both are "distance unknown".
         if dist is not None and (not math.isfinite(dist) or dist < 0):
