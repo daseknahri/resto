@@ -57,6 +57,10 @@ def _customer(**over):
 
 
 class WsDeliveryCodeOracleTests(SimpleTestCase):
+    # Heavy52-D: database_sync_to_async closes old connections
+    # in its thread; allow DB so the blocker never trips it.
+    databases = {"default"}
+
     def _check(self, session_customer_id, code):
         from realtime.consumers import _check_order_ownership
 
@@ -64,8 +68,13 @@ class WsDeliveryCodeOracleTests(SimpleTestCase):
         order = SimpleNamespace(id=3, customer_id=99)
         with patch("django_tenants.utils.schema_context",
                    return_value=nullcontext()), \
-                patch("menu.models.Order") as order_model:
+                patch("menu.models.Order") as order_model, \
+                patch("accounts.models.Customer.objects") as custs:
             order_model.objects.filter.return_value.only.return_value.first.return_value = order
+            # Heavy52-D: session ownership also requires a live,
+            # non-suspended customer (HTTP auth parity).
+            custs.filter.return_value.values_list.return_value \
+                .first.return_value = False
             return asyncio.run(_check_order_ownership(
                 tenant, "ORD-1", session_customer_id, code, None))
 
