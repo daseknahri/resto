@@ -2218,10 +2218,12 @@ def heal_invoice_amount(invoice_id: int, actor, amount,
     if amount is None or isinstance(amount, bool) or isinstance(
             amount, (list, tuple, dict)):
         raise ValueError("amount must be a positive decimal.")
-    # Heavy46 B: Decimal() parsed respelled string amounts
-    # (Arabic-Indic/fullwidth/underscore/exponent) onto a healed
-    # amount never typed in plain form. Plain decimal text only
-    # for strings; JSON numbers unchanged.
+    # Heavy46 B + next67 A union: Decimal() parsed respelled string
+    # amounts (Arabic-Indic/fullwidth/underscore/exponent) onto a
+    # healed amount never typed in plain form. Plain decimal text
+    # only for strings; JSON numbers unchanged. The heavy regex is
+    # the strict superset of next67's guard (it also refuses the
+    # .5 / 10. shorthand spellings, house plain-text rule).
     if isinstance(amount, str) and not re.fullmatch(
             r"[+-]?[0-9]+(\.[0-9]+)?", amount.strip()):
         raise ValueError("amount must be a positive decimal.")
