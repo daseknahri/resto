@@ -246,6 +246,19 @@ class QuantizedMoneyField(serializers.DecimalField):
                 or (isinstance(data, str)
                     and (not data.isascii() or "_" in data)):
             self.fail("invalid")
+        # Next64 A fresh (next63 residual): Decimal(str(...)) also
+        # coerces respelled text -- underscore (5_0), exponent
+        # (5e1), Arabic-Indic/fullwidth digits -- to a clean
+        # Decimal upstream of the service boundary that now
+        # refuses those spellings. Plain decimal text only
+        # (service parity); refuse, never reinterpret.
+        if isinstance(data, str):
+            text = data.strip()
+            body = text[1:] if text[:1] in "+-" else text
+            if not text.isascii() or "_" in text \
+                    or body.count(".") > 1 \
+                    or not body.replace(".", "", 1).isdigit():
+                self.fail("invalid")
         try:
             parsed = Decimal(str(data).strip())
             if not parsed.is_finite() or parsed != parsed.quantize(
