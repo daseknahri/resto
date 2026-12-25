@@ -76,7 +76,7 @@
 // Wave D-B manual assign/reassign picker (owner + admin). Candidates and the
 // assign POST are parent-supplied URLs; a 404/409 (backend not live yet, or
 // the driver just took another job) degrades to an honest message, no crash.
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from '../composables/useI18n';
 import api from '../lib/api';
 import { isFeatureUnavailable, normalizeDriverCandidates } from '../lib/deliveryWaveDb';
@@ -113,21 +113,44 @@ const noteText = ref('');
 // BE: offline / stale-GPS assign needs a recorded override_reason.
 const needsOverride = computed(() => Boolean(selected.value && !selected.value.assignable));
 
+// Heavy48-A: load sequence + identity guard — close/reopen raced
+// two candidate loads and the slow first one overwrote the reopened
+// list; a parent switching jobs (new load/assign URLs) kept the
+// previous job's candidates and selection, so a driver could be
+// confirmed against the wrong job. Only the latest load for the
+// current URL while open may apply, and a URL switch resets.
+let _loadSeq = 0;
 const load = async () => {
+  const seq = ++_loadSeq;
+  const url = props.loadUrl;
   loading.value = true;
   unavailable.value = false;
   error.value = '';
   try {
-    const { data } = await api.get(props.loadUrl);
+    const { data } = await api.get(url);
+    if (seq !== _loadSeq || props.loadUrl !== url || !open.value) return;
     candidates.value = normalizeDriverCandidates(data);
   } catch (err) {
+    if (seq !== _loadSeq || props.loadUrl !== url || !open.value) return;
     candidates.value = [];
     if (isFeatureUnavailable(err)) unavailable.value = true;
     else error.value = t('driverAssign.loadFailed');
   } finally {
-    loading.value = false;
+    if (seq === _loadSeq) loading.value = false;
   }
 };
+
+watch(() => [props.loadUrl, props.assignUrl], () => {
+  _loadSeq += 1;
+  open.value = false;
+  loading.value = false;
+  unavailable.value = false;
+  error.value = '';
+  candidates.value = [];
+  selectedId.value = null;
+  overrideReason.value = '';
+  noteText.value = '';
+});
 
 const toggle = () => {
   open.value = !open.value;
@@ -136,13 +159,17 @@ const toggle = () => {
 
 const confirmAssign = async () => {
   if (!selected.value || busy.value) return;
+  const assignUrl = props.assignUrl;
   busy.value = true;
   error.value = '';
   try {
     const body = { ...props.assignBody, driver_id: selected.value.id };
     if (overrideReason.value.trim()) body.override_reason = overrideReason.value.trim();
     if (props.noteBodyField) body[props.noteBodyField] = noteText.value.trim();
-    const { data } = await api.post(props.assignUrl, body);
+    const { data } = await api.post(assignUrl, body);
+    // Parent switched jobs mid-POST: the watch already reset the
+    // picker for the new job — don't close/clear/emit into it.
+    if (props.assignUrl !== assignUrl) return;
     open.value = false;
     selectedId.value = null;
     overrideReason.value = '';

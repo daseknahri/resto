@@ -253,7 +253,7 @@
                 <button
                   class="ui-btn-outline ui-press w-full py-2 text-sm disabled:opacity-50"
                   :class="detail.is_driver ? '' : 'border-sky-500/40 text-sky-300 hover:border-sky-400/70'"
-                  :disabled="togglingDriver"
+                  :disabled="togglingDriver || togglingSuspend || savingProfile || crediting"
                   @click="toggleDriver"
                 >{{ detail.is_driver ? t('adminCustomers.removeDriver') : t('adminCustomers.makeDriver') }}</button>
 
@@ -261,7 +261,7 @@
                 <button
                   class="ui-btn-outline ui-press w-full py-2 text-sm disabled:opacity-50"
                   :class="detail.is_suspended ? 'border-emerald-500/40 text-emerald-300 hover:border-emerald-400/70' : 'border-red-500/40 text-red-300 hover:border-red-400/70'"
-                  :disabled="togglingSuspend"
+                  :disabled="togglingSuspend || togglingDriver || savingProfile || crediting"
                   @click="toggleSuspend"
                 >{{ detail.is_suspended ? t('adminCustomers.reactivate') : t('adminCustomers.suspend') }}</button>
 
@@ -283,12 +283,12 @@
                     <div class="flex gap-2">
                       <button
                         class="ui-btn-primary ui-press flex-1 py-2 text-sm disabled:opacity-50"
-                        :disabled="savingProfile"
+                        :disabled="savingProfile || togglingDriver || togglingSuspend || crediting"
                         @click="saveProfile"
                       >{{ savingProfile ? t('common.loading') : t('common.save') }}</button>
                       <button
                         class="ui-btn-outline ui-press px-4 py-2 text-sm disabled:opacity-50"
-                        :disabled="savingProfile"
+                        :disabled="savingProfile || togglingDriver || togglingSuspend || crediting"
                         @click="editingProfile = false"
                       >{{ t('common.cancel') }}</button>
                     </div>
@@ -302,7 +302,7 @@
                     <input v-model="creditAmount" type="number" step="0.01" min="0.01" max="100000" class="ui-input flex-1 text-sm" :placeholder="t('adminCustomers.creditAmount')" :aria-label="t('adminCustomers.creditAmount')" :aria-invalid="creditErrorField === 'amount' ? 'true' : undefined" :aria-describedby="creditErrorField === 'amount' ? 'admin-customers-credit-error' : undefined" />
                     <button
                       class="ui-btn-primary ui-press inline-flex shrink-0 items-center gap-1.5 px-4 py-2 text-sm disabled:opacity-50"
-                      :disabled="crediting || !creditAmount"
+                      :disabled="crediting || togglingDriver || togglingSuspend || savingProfile || !creditAmount"
                       :aria-busy="crediting"
                       @click="creditWallet"
                     >
@@ -433,7 +433,12 @@ const fmtDate = (iso) => {
   }
 };
 
+// Heavy48-A: list sequence guard — search/filter/page fetches raced
+// with no ordering, so a slow earlier response overwrote the newer
+// filter's customers. Only the latest fetch may apply.
+let _listSeq = 0;
 const fetchCustomers = async () => {
+  const seq = ++_listSeq;
   loading.value = true;
   fetchError.value = false;
   try {
@@ -442,12 +447,13 @@ const fetchCustomers = async () => {
     if (verifiedOnly.value) params.verified_only = 1;
     if (driversOnly.value) params.drivers_only = 1;
     const res = await api.get('/admin/customers/', { params });
+    if (seq !== _listSeq) return;
     customers.value = res.data?.results || [];
     total.value = res.data?.total || 0;
   } catch {
-    fetchError.value = true;
+    if (seq === _listSeq) fetchError.value = true;
   } finally {
-    loading.value = false;
+    if (seq === _listSeq) loading.value = false;
   }
 };
 
@@ -494,6 +500,20 @@ const loadingOrders = ref(false);
 const ordersError = ref(''); // cross-restaurant orders fetch failed (vs genuinely empty)
 const ordersScanned = ref(0);
 const ledgerStale = ref(false);
+// Heavy48-A: detail identity guards. openDetail/fetchOrders/
+// refreshLedger had no ordering: a slow detail for customer A landed
+// under selected B (balance/ledger of A, actions posting to B), and
+// the credit/suspend/driver/profile actions read selected/detail
+// AFTER their confirm await, so switching customers during the
+// confirm retargeted the action. Loads are sequence+identity
+// guarded, actions capture the customer id at entry and re-check it
+// after the confirm, and detail actions serialize on any busy lock.
+let _detailSeq = 0;
+let _ordersSeq = 0;
+let _ledgerSeq = 0;
+const _detailBusy = () =>
+  crediting.value || togglingDriver.value || togglingSuspend.value ||
+  savingProfile.value;
 
 const CREDIT_MAX = 100000; // mirrors the server cap (AdminCustomerCreditView: amount > 100000 -> 400)
 const ORDER_STATUS_KEY = {
@@ -509,22 +529,25 @@ const ORDER_STATUS_KEY = {
 const orderStatusLabel = (s) => t(ORDER_STATUS_KEY[s] || 'orderStatus.statusUnknown');
 
 const fetchOrders = async (id) => {
+  const seq = ++_ordersSeq;
   orders.value = [];
   ordersTotal.value = 0;
   ordersError.value = '';
   loadingOrders.value = true;
   try {
     const res = await api.get(`/admin/customers/${id}/orders/`);
+    if (seq !== _ordersSeq || selected.value?.id !== id) return;
     orders.value = res.data?.results || [];
     // A2-04: the backend returns the total count — surface it (latest 50 of N).
     ordersTotal.value = res.data?.count || 0;
     ordersScanned.value = res.data?.scanned_restaurants || 0;
   } catch {
+    if (seq !== _ordersSeq || selected.value?.id !== id) return;
     orders.value = [];
     ordersTotal.value = 0;
     ordersError.value = t('adminCustomers.ordersError');
   } finally {
-    loadingOrders.value = false;
+    if (seq === _ordersSeq) loadingOrders.value = false;
   }
 };
 
@@ -547,15 +570,20 @@ const isOutflow = (type) => type === 'payment' || type === 'transfer_out' || typ
 
 const refreshLedger = () => {
   if (!selected.value) return;
+  const id = selected.value.id;
+  const seq = ++_ledgerSeq;
   ledgerStale.value = false;
-  return api.get(`/admin/customers/${selected.value.id}/`).then((r) => {
-    detail.value = r.data;
+  return api.get(`/admin/customers/${id}/`).then((r) => {
+    if (seq === _ledgerSeq && selected.value?.id === id) detail.value = r.data;
   }).catch(() => {
-    ledgerStale.value = true;
+    if (seq === _ledgerSeq && selected.value?.id === id) ledgerStale.value = true;
   });
 };
 
 const openDetail = async (c) => {
+  const seq = ++_detailSeq;
+  _ledgerSeq += 1;
+  _ordersSeq += 1;
   selected.value = c;
   detail.value = null;
   creditAmount.value = '';
@@ -571,22 +599,26 @@ const openDetail = async (c) => {
   loadingDetail.value = true;
   try {
     const res = await api.get(`/admin/customers/${c.id}/`);
+    if (seq !== _detailSeq || selected.value?.id !== c.id) return;
     detail.value = res.data;
   } catch {
+    if (seq !== _detailSeq || selected.value?.id !== c.id) return;
     detailError.value = t('adminCustomers.fetchError');
   } finally {
-    loadingDetail.value = false;
+    if (seq === _detailSeq) loadingDetail.value = false;
   }
   fetchOrders(c.id); // marketplace-wide order history (scans tenant schemas, on-demand)
 };
 
-const syncRow = (patch) => {
-  const row = customers.value.find((c) => c.id === selected.value?.id);
+const syncRow = (patch, id = selected.value?.id) => {
+  const row = customers.value.find((c) => c.id === id);
   if (row) Object.assign(row, patch);
 };
 
 const creditWallet = async () => {
-  if (crediting.value) return; // double-tap guard
+  if (_detailBusy() || !selected.value) return; // double-tap + serialize
+  const customerId = selected.value.id;
+  const note = creditNote.value.trim();
   creditError.value = '';
   creditErrorField.value = '';
   const amount = parseFloat(creditAmount.value);
@@ -600,26 +632,34 @@ const creditWallet = async () => {
     confirmLabel: t('adminCustomers.creditConfirmCta'),
     danger: true,
   });
-  if (!okCredit) return;
+  // Heavy48-A: the confirm named customer A — if the panel moved to
+  // B (or another detail action started) while it was open, abort
+  // instead of crediting B with A's confirmed amount.
+  if (!okCredit || selected.value?.id !== customerId || _detailBusy()) return;
   crediting.value = true;
   creditKey = boundIdempotencyKey(creditKey, [
-    selected.value.id, amount.toFixed(2), creditNote.value.trim(),
+    customerId, amount.toFixed(2), note,
   ]);
   try {
-    const res = await api.post(`/admin/customers/${selected.value.id}/credit/`, {
+    const res = await api.post(`/admin/customers/${customerId}/credit/`, {
       amount: amount.toFixed(2),
-      note: creditNote.value.trim(),
+      note,
       idempotency_key: creditKey.key,
     });
     creditKey = null;
-    if (detail.value) detail.value.wallet_balance = res.data.new_balance;
-    syncRow({ wallet_balance: res.data.new_balance });
-    creditAmount.value = '';
-    creditNote.value = '';
+    if (selected.value?.id === customerId && detail.value) {
+      detail.value.wallet_balance = res.data.new_balance;
+      creditAmount.value = '';
+      creditNote.value = '';
+    }
+    syncRow({ wallet_balance: res.data.new_balance }, customerId);
     // refresh the ledger quietly (no skeleton flash); retry once on failure, else flag as stale
-    api.get(`/admin/customers/${selected.value.id}/`).then((r) => {
-      detail.value = r.data;
-    }).catch(() => refreshLedger());
+    const ledgerSeq = ++_ledgerSeq;
+    api.get(`/admin/customers/${customerId}/`).then((r) => {
+      if (ledgerSeq === _ledgerSeq && selected.value?.id === customerId) {
+        detail.value = r.data;
+      }
+    }).catch(() => { if (selected.value?.id === customerId) refreshLedger(); });
   } catch (err) {
     // A2-29: shared extractor + translated fallback — the raw backend English
     // detail must not reach the admin (same class as C-06).
@@ -630,6 +670,8 @@ const creditWallet = async () => {
 };
 
 const toggleSuspend = async () => {
+  if (_detailBusy() || !selected.value || !detail.value) return;
+  const customerId = selected.value.id;
   const suspending = !detail.value.is_suspended;
   const ok = await confirm({
     title: t(suspending ? 'adminCustomers.suspendConfirmTitle' : 'adminCustomers.reactivateConfirmTitle', { name: detail.value.name || '' }),
@@ -637,12 +679,14 @@ const toggleSuspend = async () => {
     confirmLabel: t(suspending ? 'adminCustomers.suspend' : 'adminCustomers.reactivate'),
     danger: suspending,
   });
-  if (!ok) return;
+  if (!ok || selected.value?.id !== customerId || _detailBusy()) return;
   togglingSuspend.value = true;
   try {
-    const res = await api.patch(`/admin/customers/${selected.value.id}/`, { is_suspended: suspending });
-    if (detail.value) detail.value.is_suspended = res.data.is_suspended;
-    syncRow({ is_suspended: res.data.is_suspended });
+    const res = await api.patch(`/admin/customers/${customerId}/`, { is_suspended: suspending });
+    if (selected.value?.id === customerId && detail.value) {
+      detail.value.is_suspended = res.data.is_suspended;
+    }
+    syncRow({ is_suspended: res.data.is_suspended }, customerId);
   } catch (err) {
     toast.show(extractApiErrorMessage(err, t('adminCustomers.suspendFailed')), 'error');
   } finally {
@@ -660,6 +704,8 @@ const startEdit = () => {
 };
 
 const saveProfile = async () => {
+  if (_detailBusy() || !selected.value) return;
+  const customerId = selected.value.id;
   editError.value = '';
   editErrorField.value = '';
   const name = editName.value.trim();
@@ -672,14 +718,14 @@ const saveProfile = async () => {
   }
   savingProfile.value = true;
   try {
-    const res = await api.patch(`/admin/customers/${selected.value.id}/`, { name, phone, email });
-    if (detail.value) {
+    const res = await api.patch(`/admin/customers/${customerId}/`, { name, phone, email });
+    if (selected.value?.id === customerId && detail.value) {
       detail.value.name = res.data.name;
       detail.value.phone = res.data.phone;
       detail.value.email = res.data.email;
+      editingProfile.value = false;
     }
-    syncRow({ name: res.data.name, phone: res.data.phone, email: res.data.email });
-    editingProfile.value = false;
+    syncRow({ name: res.data.name, phone: res.data.phone, email: res.data.email }, customerId);
     toast.show(t('adminCustomers.profileSaved'), 'success');
   } catch (err) {
     editError.value = extractApiErrorMessage(err, t('common.saveFailed'));
@@ -689,6 +735,8 @@ const saveProfile = async () => {
 };
 
 const toggleDriver = async () => {
+  if (_detailBusy() || !selected.value || !detail.value) return;
+  const customerId = selected.value.id;
   const removing = detail.value.is_driver;
   if (removing) {
     // A2-01: removing a driver re-opens their in-flight delivery jobs to
@@ -701,11 +749,14 @@ const toggleDriver = async () => {
     });
     if (!ok) return;
   }
+  if (selected.value?.id !== customerId || _detailBusy()) return;
   togglingDriver.value = true;
   try {
-    const res = await api.patch(`/admin/customers/${selected.value.id}/`, { is_driver: !detail.value.is_driver });
-    if (detail.value) detail.value.is_driver = res.data.is_driver;
-    syncRow({ is_driver: res.data.is_driver });
+    const res = await api.patch(`/admin/customers/${customerId}/`, { is_driver: !removing });
+    if (selected.value?.id === customerId && detail.value) {
+      detail.value.is_driver = res.data.is_driver;
+    }
+    syncRow({ is_driver: res.data.is_driver }, customerId);
     if (removing) {
       const reopened = res.data.reopened_deliveries || 0;
       toast.show(
