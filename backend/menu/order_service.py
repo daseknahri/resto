@@ -620,6 +620,37 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
             "code": "multiple_absolute_variant_prices",
             "dish_slug": dish.slug,
         }
+    # Heavy41 C: serializer forbids negative variant prices on
+    # write, but legacy/import rows reach checkout -- a negative
+    # or non-finite absolute/delta folded into a negative/NaN
+    # unit price (same class heavy32 C guarded in reorder).
+    def _finite_amount(raw):
+        try:
+            value = Decimal(str(raw))
+        except Exception:
+            return None
+        return value if value.is_finite() else None
+
+    for _opt in bound_options:
+        if _is_absolute(_opt):
+            _amount = _finite_amount(_opt.price_absolute)
+            if _amount is None or _amount < 0:
+                return None, None, {
+                    "detail": f"'{_opt.name}' has an invalid price "
+                              f"for '{dish.name}'.",
+                    "code": "variant_price_invalid",
+                    "dish_slug": dish.slug,
+                    "option_id": _opt.id,
+                }
+        elif _finite_amount(
+                getattr(_opt, "price_delta", 0) or 0) is None:
+            return None, None, {
+                "detail": f"'{_opt.name}' has an invalid price "
+                          f"for '{dish.name}'.",
+                "code": "variant_price_invalid",
+                "dish_slug": dish.slug,
+                "option_id": _opt.id,
+            }
     unit_price = (Decimal(str(_absolutes[0].price_absolute))
                   if _absolutes else base_unit_price)
     option_snapshots = []
@@ -638,6 +669,16 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
                            if isinstance(getattr(opt, "unit_label", ""), str)
                            else ""),
         })
+    # Heavy41 C: a large negative legacy delta (or a non-finite
+    # base) must never price a line below zero; a small negative
+    # discount delta with a positive total still sells.
+    _final = _finite_amount(unit_price)
+    if _final is None or _final < 0:
+        return None, None, {
+            "detail": f"'{dish.name}' has an invalid price.",
+            "code": "variant_price_invalid",
+            "dish_slug": dish.slug,
+        }
     return unit_price, option_snapshots, None
 
 

@@ -82,6 +82,47 @@ def vertical_for_tenant_id(tenant_id):
     return vertical_for_business_type(bt) if bt else None
 
 
+def business_types_for_tenant_ids(tenant_ids) -> dict:
+    """Batch {tenant_id: business_type} for order-list rows.
+
+    Heavy41 C: the cross-tenant account order list needs each
+    row's shop/kitchen vocabulary; one Profile query for the page
+    instead of a lookup per row. Best-effort: unresolvable ids are
+    absent and callers fall back to the row's vertical.
+    """
+    ids = {i for i in (tenant_ids or []) if i}
+    if not ids:
+        return {}
+    try:
+        from tenancy.models import Profile
+
+        return {
+            tenant_id: bt
+            for tenant_id, bt in Profile.objects.filter(
+                tenant_id__in=ids
+            ).values_list("tenant_id", "business_type")
+            if bt
+        }
+    except Exception:
+        return {}
+
+
+def business_type_for_vertical(vertical) -> str:
+    """Vocabulary fallback when a row's tenant profile is gone.
+
+    Heavy41 C: legacy CustomerOrderRef rows carry only the
+    vertical; shops/pharmacy must never read kitchen wording, so
+    they map to a shop type, everything else to the legacy
+    restaurant default.
+    """
+    v = str(vertical or "").strip().lower()
+    if v == PHARMACY:
+        return "pharmacy"
+    if v == SHOPS:
+        return "other"
+    return "restaurant"
+
+
 def enabled_verticals() -> frozenset:
     """The platform's currently enabled verticals (from ``settings.VERTICALS_ENABLED``)."""
     from django.conf import settings

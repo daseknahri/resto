@@ -226,7 +226,7 @@
               <p class="truncate text-sm font-semibold text-[var(--color-secondary)]">
                 {{ t('customerAccount.orderNumber', { number: order.order_number }) }}
               </p>
-              <p class="text-[11px] text-slate-400">{{ statusLabel(order.status) }}</p>
+              <p class="text-[11px] text-slate-400">{{ statusLabel(order.status, order.business_type) }}</p>
               <p v-if="scheduledDueLabel(order)" class="mt-0.5 text-[10px] font-semibold text-violet-300/90">
                 {{ scheduledDueLabel(order) }}
               </p>
@@ -476,7 +476,7 @@
                     :to="{ name: 'order-status', params: { orderNumber: ord.order_number } }"
                     class="font-semibold text-[var(--color-secondary)] hover:opacity-80"
                   >{{ t('customerAccount.orderNumber', { number: ord.order_number }) }}</RouterLink>
-                  <span class="rounded-full border border-slate-700/60 bg-slate-900/50 px-1.5 py-0.5 text-[10px] text-slate-400">{{ statusLabel(ord.status) }}</span>
+                  <span class="rounded-full border border-slate-700/60 bg-slate-900/50 px-1.5 py-0.5 text-[10px] text-slate-400">{{ statusLabel(ord.status, ord.business_type) }}</span>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 text-slate-500">
                   <span v-if="ord.total" class="tabular-nums text-slate-400">{{ formatCurrency(ord.total, ord.currency || 'MAD') }}</span>
@@ -2135,7 +2135,9 @@ const formatDate = (iso) => {
   } catch { return iso; }
 };
 
-const statusLabel = (s) => s ? t(customerStatusKey(s)) : '';
+// Heavy41 C: shop orders read "Packing" in the account lists too.
+const statusLabel = (s, businessType) =>
+  s ? t(customerStatusKey(s, businessType)) : '';
 
 const TX_LABEL_MAP = {
   topup:   'customerAccount.walletTxTopup',
