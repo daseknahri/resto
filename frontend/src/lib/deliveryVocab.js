@@ -42,3 +42,24 @@ export function pickupLabelKey(businessType, variant) {
   // Unknown variant — safe fallback
   return 'deliveryVocab.atPickupRestaurant';
 }
+
+/**
+ * Heavy38 C: owner order-dashboard vocabulary. Shops pack orders,
+ * kitchens prepare them - the confirmed -> preparing -> ready action
+ * and status labels follow the business type (pharmacy packs too;
+ * parapharmacy only, medicines stay blocked). Status VALUES are
+ * unchanged, only the words the owner reads.
+ */
+export function ownerOrderLabelKey(businessType, variant) {
+  const shop = isShopBusinessType((businessType || '').toLowerCase());
+  if (variant === 'start') {
+    return shop ? 'ownerOrders.startPacking' : 'ownerOrders.startPreparing';
+  }
+  if (variant === 'preparing') {
+    return shop ? 'ownerOrders.statusPacking' : 'ownerOrders.statusPreparing';
+  }
+  if (variant === 'ready') {
+    return shop ? 'ownerOrders.markPacked' : 'ownerOrders.markReady';
+  }
+  return 'ownerOrders.statusPreparing';
+}

@@ -1250,15 +1250,25 @@
             <button class="ui-btn-primary ui-press px-4 py-2 text-xs font-semibold" :disabled="order.updatingOrderId === o.id" @click="updateStatus(o, 'confirmed')">
               {{ t("ownerOrders.confirm") }}
             </button>
+            <!-- Heavy38 C: flagged stock shortage - proactive override
+                 instead of discovering it via a failed confirm. -->
+            <button
+              v-if="Array.isArray(o.stock_shortage) && o.stock_shortage.length"
+              class="ui-btn-outline ui-press px-4 py-2 text-xs font-semibold text-amber-200"
+              :disabled="order.updatingOrderId === o.id"
+              @click="confirmWithStockOverride(o).then((ok) => ok && toast.show(t('ownerOrders.updated'), 'success'))"
+            >
+              {{ t("ownerOrders.stockShortageOverride") }}
+            </button>
           </template>
           <template v-else-if="o.status === 'confirmed'">
             <button class="ui-btn-primary ui-press px-4 py-2 text-xs font-semibold" :disabled="order.updatingOrderId === o.id" @click="updateStatus(o, 'preparing')">
-              {{ t("ownerOrders.startPreparing") }}
+              {{ t(ownerOrderLabelKey(tenant.businessType, "start")) }}
             </button>
           </template>
           <template v-else-if="o.status === 'preparing'">
             <button class="ui-btn-primary ui-press px-4 py-2 text-xs font-semibold" :disabled="order.updatingOrderId === o.id" @click="updateStatus(o, 'ready')">
-              {{ t("ownerOrders.markReady") }}
+              {{ t(ownerOrderLabelKey(tenant.businessType, "ready")) }}
             </button>
           </template>
           <template v-else-if="o.status === 'ready'">
@@ -1514,6 +1524,7 @@ import { upcomingOrders, minutesUntilScheduled, isDueSoon } from "../lib/ownerLi
 import api from "../lib/api";
 import { boundIdempotencyKey } from "../lib/idempotency";
 import { formatWeightQty } from "../lib/shopCatalog";
+import { ownerOrderLabelKey } from "../lib/deliveryVocab";
 import { useOrderStore } from "../stores/order";
 import { useToastStore } from "../stores/toast";
 import { useTenantStore } from "../stores/tenant";
@@ -2152,7 +2163,7 @@ const statusLabel = (s) => ({
   scheduled: t("ownerOrders.statusScheduled"),
   pending: t("ownerOrders.statusPending"),
   confirmed: t("ownerOrders.statusConfirmed"),
-  preparing: t("ownerOrders.statusPreparing"),
+  preparing: t(ownerOrderLabelKey(tenant.businessType, "preparing")),
   ready: t("ownerOrders.statusReady"),
   out_for_delivery: t("ownerOrders.outForDelivery"),
   completed: t("ownerOrders.statusCompleted"),
