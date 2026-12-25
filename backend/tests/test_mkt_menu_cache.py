@@ -201,9 +201,10 @@ class CodEligiblePerCustomerTests(_MktMenuCacheBase):
         self.assertTrue(resp_a.data["cod_eligible"], "trusted customer must be COD-eligible")
         self.assertFalse(resp_b.data["cod_eligible"], "untrusted customer must NOT be COD-eligible")
 
-        # cod_enabled (the OWNER toggle) is the same for both — it IS cached in the body.
-        self.assertTrue(resp_a.data["cod_enabled"])
-        self.assertTrue(resp_b.data["cod_enabled"])
+        # Heavy53 C: cod_enabled (the OWNER toggle) no longer ships
+        # in the public marketplace payload at all.
+        self.assertNotIn("cod_enabled", resp_a.data)
+        self.assertNotIn("cod_enabled", resp_b.data)
 
         # The heavy body was built exactly ONCE across the two requests (2nd was a cache HIT),
         # so the differing cod_eligible cannot have come from a rebuild — it is per-request.

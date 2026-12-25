@@ -591,7 +591,7 @@ import CustomerAuthModal from '../components/CustomerAuthModal.vue';
 import PushPrimingSheet from '../components/PushPrimingSheet.vue';
 import { useCustomerStore } from '../stores/customer';
 import { customerStatusKey } from '../lib/orderStatusMeta';
-import { contactLabelKey } from '../lib/deliveryVocab';
+import { cancelFailedLabelKey, contactLabelKey } from '../lib/deliveryVocab';
 
 const { t, formatDateTime, formatCurrency } = useI18n();
 const route = useRoute();
@@ -946,7 +946,7 @@ const cancelOrder = async () => {
     await fetchStatus();
   } catch (err) {
     const code = err?.response?.data?.code;
-    toast.show(code === 'cancel_too_late' ? t('mktOrderStatus.cancelTooLate') : t('mktOrderStatus.cancelFailed'), 'error');
+    toast.show(code === 'cancel_too_late' ? t('mktOrderStatus.cancelTooLate') : t(cancelFailedLabelKey(order.value?.business_type)), 'error');
     cancelConfirming.value = false;
   } finally {
     cancelling.value = false;

@@ -3614,6 +3614,9 @@ class OrderHandoffView(APIView):
         priced_lines = 0
         quote_lines = 0
         unpriced_quote_lines = 0
+        # Heavy53 C: a weight line's total is an estimate re-priced
+        # at final weight -- the grand total must say so.
+        weight_estimated_lines = 0
         for item in requested_items:
             dish = dishes_by_slug[item["slug"]]
             qty = int(item["qty"])
@@ -3733,6 +3736,7 @@ class OrderHandoffView(APIView):
                                getattr(dish, "weight_tolerance_pct", None))
                 line_total = _est["estimated"]
                 priced_lines += 1
+                weight_estimated_lines += 1
                 total += line_total
                 if currency is None:
                     currency = dish.currency or "USD"
@@ -3798,14 +3802,15 @@ class OrderHandoffView(APIView):
                 )
 
         _cur = currency or fallback_currency or "USD"
+        _est_mark = "~" if weight_estimated_lines else ""
         if not priced_lines:
             pass  # quote-only: lines already say "quote request", no Total: 0
         elif unpriced_quote_lines and _wa_delivery_fee is not None:
             # Heavy52 C: pickup mixed cart -- subtotal only, never a
             # grand Total covering just the priced lines.
-            lines.append(f"{L['subtotal']}: {total} {_cur}")
+            lines.append(f"{L['subtotal']}: {_est_mark}{total} {_cur}")
         elif _wa_delivery_fee is None:
-            lines.append(f"{L['subtotal']}: {total} {_cur}")
+            lines.append(f"{L['subtotal']}: {_est_mark}{total} {_cur}")
             # Heavy51 C: shop vocab -- a grocery/retail/pharmacy
             # tenant's fee is not confirmed "by the restaurant".
             # Restaurant/cafe/blank keep the restaurant wording
@@ -3817,11 +3822,12 @@ class OrderHandoffView(APIView):
                 if _bt not in ("", "restaurant", "cafe")
                 else L["fee_pending"])
         elif _wa_delivery_fee > 0:
-            lines.append(f"{L['subtotal']}: {total} {_cur}")
+            lines.append(f"{L['subtotal']}: {_est_mark}{total} {_cur}")
             lines.append(f"{L['fee']}: {_wa_delivery_fee} {_cur}")
-            lines.append(f"{L['total']}: {total + _wa_delivery_fee} {_cur}")
+            lines.append(
+                f"{L['total']}: {_est_mark}{total + _wa_delivery_fee} {_cur}")
         else:
-            lines.append(f"{L['total']}: {total} {_cur}")
+            lines.append(f"{L['total']}: {_est_mark}{total} {_cur}")
 
         if payload.get("customer_note"):
             lines.append(f"{L['customer_note']}: {payload['customer_note']}")
@@ -3854,6 +3860,8 @@ class OrderHandoffView(APIView):
                 # unpriced (subtotal above is the priced part only).
                 "total": None if (not priced_lines or _wa_delivery_fee is None or unpriced_quote_lines) else str(total + _wa_delivery_fee),
                 "delivery_fee_pending": bool(priced_lines) and _wa_delivery_fee is None,
+                # Heavy53 C: subtotal/total include a weight estimate.
+                "total_estimated": bool(weight_estimated_lines),
                 "quote_request_only": not priced_lines,
                 "has_quote_lines": bool(quote_lines),
                 "currency": _cur,
