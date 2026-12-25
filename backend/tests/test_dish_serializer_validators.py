@@ -151,9 +151,11 @@ class DishValidateTagsTests(SimpleTestCase):
         self.assertEqual(result, ["pizza"])
 
     def test_tags_truncated_to_32_chars(self):
-        long_tag = "a" * 50
-        result = self._s().validate_tags([long_tag])
-        self.assertEqual(len(result[0]), 32)
+        # Heavy40-D pin flip: overlong tags refuse instead of
+        # truncating distinct tags into aliases.
+        from rest_framework import serializers as _ser
+        with self.assertRaises(_ser.ValidationError):
+            self._s().validate_tags(["a" * 50])
 
     def test_order_preserved_for_distinct_tags(self):
         result = self._s().validate_tags(["vegan", "spicy", "hot"])
