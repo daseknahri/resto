@@ -467,9 +467,12 @@ const quickActions = computed(() => {
   if (phoneHref.value) actions.push({ key: "phone", href: phoneHref.value, label: t("customerLeadPage.callNow") });
   if (googleMapsUrl.value) actions.push({ key: "maps", href: googleMapsUrl.value, label: t("common.location") });
   // Reserve links to the internal reservation page (external link shown
-  // separately below) — only when the capability exists: menu-only/shop
-  // tenants have no reservations surface to land on.
-  if (tenant.capabilities.reservations !== false && !tenant.isMenuOnlyMode) {
+  // separately below) — only when the capability exists: shop tenants
+  // have no reservations surface to land on. Heavy45 C: P1 restaurant/
+  // cafe reserve via WhatsApp (canWhatsappReserve, same exception the
+  // nav + router already make); shops stay hidden.
+  if ((tenant.capabilities.reservations !== false && !tenant.isMenuOnlyMode)
+      || tenant.canWhatsappReserve) {
     actions.push({ key: "reserve", to: { name: "reserve" }, label: t("customerLayout.navReserve") });
   }
   return actions;

@@ -240,6 +240,25 @@ def medicine_block_reason(dish):
         # generic product name ("Boite 30", brand "Doliprane").
         if _text_is_medicine(_attrs(dish).get("brand")):
             return MEDICINE_CODE
+        # Heavy45 C: customer-visible lanes the guard never judged --
+        # a medicine named only in the description (+i18n) or in
+        # public tags under a generic product name displayed and
+        # transacted online. Same lexicon, same accident-prevention
+        # stance as name/brand (owner rewords a false positive).
+        if _text_is_medicine(getattr(dish, "description", "")):
+            return MEDICINE_CODE
+        desc_i18n = getattr(dish, "description_i18n", None)
+        if isinstance(desc_i18n, dict):
+            for value in desc_i18n.values():
+                if _text_is_medicine(value):
+                    return MEDICINE_CODE
+        tags = getattr(dish, "tags", None)
+        if isinstance(tags, str):
+            tags = [tags]
+        if isinstance(tags, (list, tuple)):
+            for tag in tags:
+                if _text_is_medicine(tag):
+                    return MEDICINE_CODE
         category = getattr(dish, "category", None)
         if category is not None:
             if _text_is_medicine(getattr(category, "name", ""),
@@ -250,6 +269,20 @@ def medicine_block_reason(dish):
                 for value in cat_i18n.values():
                     if _text_is_medicine(value, category=True):
                         return MEDICINE_CODE
+            # Heavy45 C: the section (super-category) above the
+            # category was never judged -- "Medicaments" section +
+            # generic "Douleur" category sold past the guard.
+            super_category = getattr(category, "super_category", None)
+            if super_category is not None:
+                if _text_is_medicine(
+                        getattr(super_category, "name", ""),
+                        category=True):
+                    return MEDICINE_CODE
+                sc_i18n = getattr(super_category, "name_i18n", None)
+                if isinstance(sc_i18n, dict):
+                    for value in sc_i18n.values():
+                        if _text_is_medicine(value, category=True):
+                            return MEDICINE_CODE
         # A combo containing a medicine is a medicine sale.
         components = getattr(dish, "combo_components", None)
         if components is not None:
@@ -262,6 +295,24 @@ def medicine_block_reason(dish):
         # Never let a guard bug break ordinary ordering; the explicit
         # flag/name checks above run first and are exception-safe on
         # plain data. (Combo prefetch errors land here.)
+        return None
+    return None
+
+
+def option_group_block_reason(name, name_i18n=None):
+    """MEDICINE_CODE when an option GROUP name is a medicine.
+
+    Heavy45 C: the group name ("Doliprane") over generic options
+    ("Boite 30") was neither judged at selection nor hidden publicly.
+    """
+    try:
+        if _text_is_medicine(name):
+            return MEDICINE_CODE
+        if isinstance(name_i18n, dict):
+            for value in name_i18n.values():
+                if _text_is_medicine(value):
+                    return MEDICINE_CODE
+    except Exception:
         return None
     return None
 
@@ -282,16 +333,29 @@ def selected_options_block_reason(options):
                 name = opt.get("name")
                 name_i18n = opt.get("name_i18n")
                 brand = opt.get("brand")
+                # Heavy45 C: snapshot dicts carry group_name (see
+                # price_line_options); legacy snapshots may nest it.
+                group = opt.get("group")
+                group_name = opt.get("group_name") or (
+                    group.get("name") if isinstance(group, dict) else None)
+                group_i18n = opt.get("group_name_i18n") or (
+                    group.get("name_i18n")
+                    if isinstance(group, dict) else None)
             else:
                 name = getattr(opt, "name", "")
                 name_i18n = getattr(opt, "name_i18n", None)
                 brand = getattr(opt, "brand", "")
+                group = getattr(opt, "group", None)
+                group_name = getattr(group, "name", None)
+                group_i18n = getattr(group, "name_i18n", None)
             if _text_is_medicine(name) or _text_is_medicine(brand):
                 return MEDICINE_CODE
             if isinstance(name_i18n, dict):
                 for value in name_i18n.values():
                     if _text_is_medicine(value):
                         return MEDICINE_CODE
+            if option_group_block_reason(group_name, group_i18n):
+                return MEDICINE_CODE
     except Exception:
         return None
     return None
