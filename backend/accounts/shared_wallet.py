@@ -14,6 +14,7 @@ legs alike. Either flag alone is inert: SHARED on its own reads like
 Do not enable for real money or market it until the e-money license
 + user go. P1 tenants (menu_whatsapp) are refused: no payment/wire.
 """
+import re
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
@@ -54,10 +55,28 @@ def disabled_code():
 
 
 def _cfg(name, default):
+    # Heavy51 B fresh (next72 B residual): Decimal(str(...))
+    # coerced respelled env/settings text -- Arabic-Indic/
+    # fullwidth, underscore, exponent, ".5"/"10." shorthand,
+    # sub-cent -- into the top-up/balance limits, and NaN/
+    # Infinity parsed cleanly so every limit comparison was
+    # False and the caps silently did not apply. Plain
+    # cent-exact decimal text only; anything else (incl.
+    # non-finite numbers) reads as the flagged default.
+    value = getattr(settings, name, default)
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return Decimal(default)
+    if isinstance(value, str) and not re.fullmatch(
+            r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+        return Decimal(default)
     try:
-        return Decimal(str(getattr(settings, name, default)))
+        amount = Decimal(str(value).strip())
+        if not amount.is_finite() or amount != amount.quantize(CENT):
+            return Decimal(default)
     except (InvalidOperation, ValueError):
         return Decimal(default)
+    return amount
 
 
 def _amount(value):

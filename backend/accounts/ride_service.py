@@ -15,6 +15,7 @@ platform-wide fare config from PlatformConfig.
 Module-level imports of the seams we mock in tests (so @patch("accounts.ride_service.X") works).
 """
 import logging
+import re
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import connection
@@ -52,12 +53,28 @@ def _dec(value) -> Decimal:
     # Non-finite/bool/negative fare config reads as 0.
     if isinstance(value, bool):
         return Decimal("0")
-    try:
-        if value in (None, ""):
+    # Heavy51 B fresh (next72 B residual): Decimal(str(...))
+    # coerced respelled fare-config text -- Arabic-Indic/
+    # fullwidth, underscore, exponent, ".5"/"10." shorthand,
+    # sub-cent -- pricing a ride at an amount never typed in
+    # plain form. Plain cent-exact decimal text only for
+    # strings; stored Decimal/int/float config unchanged.
+    if isinstance(value, str) and value.strip():
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
             return Decimal("0")
-        amount = Decimal(str(value))
-    except Exception:
-        return Decimal("0")
+        try:
+            amount = Decimal(value.strip())
+            if amount != amount.quantize(_CENT):
+                return Decimal("0")
+        except Exception:
+            return Decimal("0")
+    else:
+        try:
+            if value in (None, ""):
+                return Decimal("0")
+            amount = Decimal(str(value))
+        except Exception:
+            return Decimal("0")
     if not amount.is_finite() or amount < 0:
         return Decimal("0")
     return amount
