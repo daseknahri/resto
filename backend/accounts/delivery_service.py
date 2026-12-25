@@ -22,12 +22,28 @@ def _strict_entry_id(value):
         return None
     if isinstance(value, str):
         text = value.strip()
-        if not (text and text.isascii() and text.isdigit()):
+        # Next58 C fresh: a >4300-digit string crashed int().
+        if not (text and len(text) <= 19
+                and text.isascii() and text.isdigit()):
             return None
         value = int(text)
     if not isinstance(value, int) or not 1 <= value <= 2 ** 63 - 1:
         return None
     return value
+
+
+def _strict_actor_id(value):
+    """Next58 C fresh: actor_user_id was stored raw into an
+    IntegerField audit stamp -- a float/True misattributed it, a
+    huge id overflowed. None (no actor) or a positive int32 /
+    ASCII digit string only; anything else is the sentinel
+    False (the caller refuses)."""
+    if value is None:
+        return None
+    clean = _strict_entry_id(value)
+    if clean is None or clean > 2 ** 31 - 1:
+        return False
+    return clean
 
 
 # R6-11: a picked-up driver is "silent" when no position fix arrived for this
@@ -305,6 +321,33 @@ def resolve_frozen_job(job_id, *, action, driver_id=None,
     if job_id is None:
         raise FrozenResolutionError(
             "A job_id is required.", code="bad_job_id")
+    # Next58 C fresh: driver_id had no bigint bound (overflowed
+    # the pk lookup), the note/reason truncated at 300 (clipping
+    # the human record) and actor_user_id was unchecked. Refuse
+    # garbage/overlong before any lookup; a missing note/reason
+    # keeps its required-code inside, as before.
+    actor_user_id = _strict_actor_id(actor_user_id)
+    if actor_user_id is False:
+        raise FrozenResolutionError(
+            "actor_user_id is invalid.", code="bad_actor_user_id")
+    if action == "reassign":
+        driver_id = _strict_entry_id(driver_id)
+        if driver_id is None:
+            raise FrozenResolutionError(
+                "A driver_id is required to reassign a frozen job.",
+                code="driver_required",
+            )
+        if isinstance(food_transfer_note, str) and len(
+                food_transfer_note.strip()) > 300:
+            raise FrozenResolutionError(
+                "food_transfer_note must be 300 characters or fewer.",
+                code="bad_food_transfer_note",
+            )
+    elif isinstance(reason, str) and len(reason.strip()) > 300:
+        raise FrozenResolutionError(
+            "reason must be 300 characters or fewer.",
+            code="bad_reason",
+        )
     with transaction.atomic():
         job = (
             DeliveryJob.objects.select_for_update().filter(pk=job_id).first()
@@ -407,7 +450,7 @@ def resolve_frozen_job(job_id, *, action, driver_id=None,
             job.driver = new_driver
             job.status = DeliveryJob.Status.PICKED_UP
             job.assigned_at = now
-            job.food_transfer_note = note[:300]
+            job.food_transfer_note = note
             job.frozen_at = None
             job.offered_to = None
             job.offer_expires_at = None
@@ -436,7 +479,7 @@ def resolve_frozen_job(job_id, *, action, driver_id=None,
         job.status = DeliveryJob.Status.FAILED
         job.failed_at = now
         job.failure_reason = DeliveryJob.FailureReason.DRIVER_UNABLE
-        job.failure_note = fail_reason[:300]
+        job.failure_note = fail_reason
         job.resolution = ""
         job.frozen_at = None
         job.save(update_fields=[
@@ -856,26 +899,36 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
     # assigned to the wrong driver. Only int / digit-string ids
     # are judged; a non-string override reason refuses instead of
     # crashing .strip() (500).
-    if isinstance(driver_id, bool) or isinstance(driver_id, float):
+    # Next58 C fresh: driver_id had no bigint bound, actor_user_id
+    # was stored raw into an IntegerField, actor_role truncated
+    # at 12 and override_reason at 300. Strict bounded audit
+    # fields, refusing before any lookup.
+    driver_id = _strict_entry_id(driver_id)
+    if driver_id is None:
         raise DeliveryActionError(
             "A driver_id is required.", code="driver_required", http_status=400)
-    try:
-        if isinstance(driver_id, str):
-            _text = driver_id.strip()
-            if not (_text and _text.isascii() and _text.isdigit()):
-                raise ValueError("bad driver id")
-            driver_id = int(_text)
-        elif not isinstance(driver_id, int):
-            raise ValueError("bad driver id")
-    except (TypeError, ValueError):
+    actor_user_id = _strict_actor_id(actor_user_id)
+    if actor_user_id is False:
         raise DeliveryActionError(
-            "A driver_id is required.", code="driver_required", http_status=400)
+            "actor_user_id is invalid.",
+            code="bad_actor_user_id", http_status=400)
+    if actor_role is None:
+        actor_role = ""
+    if not isinstance(actor_role, str) or len(actor_role.strip()) > 12:
+        raise DeliveryActionError(
+            "actor_role must be text of 12 characters or fewer.",
+            code="bad_actor_role", http_status=400)
+    actor_role = actor_role.strip()
     if override_reason is not None and not isinstance(
             override_reason, str):
         raise DeliveryActionError(
             "override_reason must be text.",
             code="bad_override_reason", http_status=400)
-    override_reason = (override_reason or "").strip()[:300]
+    override_reason = (override_reason or "").strip()
+    if len(override_reason) > 300:
+        raise DeliveryActionError(
+            "override_reason must be 300 characters or fewer.",
+            code="bad_override_reason", http_status=400)
     with transaction.atomic():
         job = (
             DeliveryJob.objects.select_for_update().filter(pk=job_id).first()
@@ -1057,7 +1110,7 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
         if job.released_by_driver_id == driver_id:
             job.release_exclusion_until = None
         job.manually_assigned_by_user_id = actor_user_id
-        job.manually_assigned_by_role = (actor_role or "")[:12]
+        job.manually_assigned_by_role = actor_role
         job.manually_assigned_at = now
         job.manual_assign_override_reason = override_reason
         job.manual_assign_previous_driver_id = previous_driver_id
