@@ -70,6 +70,42 @@ def _order_model():
     return _views.Order
 
 
+def _stmt_money_opt(value, *, cent=True):
+    """Strict stored-money read: Decimal, or None when unreadable.
+
+    Heavy53 B fresh (heavy52-B residual): row ``float()`` /
+    ``Decimal(str(...))`` reads coerced respelled/sub-cent/bool/
+    inf stored text into the owner statement. Plain decimal text
+    only for strings (cent-exact unless ``cent=False`` for the
+    rate); stored Decimal/int/float unchanged.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return None
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return None
+        try:
+            amount = Decimal(value.strip())
+            if cent and amount != amount.quantize(Decimal("0.01")):
+                return None
+        except Exception:
+            return None
+        return amount
+    try:
+        amount = Decimal(str(value))
+    except Exception:
+        return None
+    return amount if amount.is_finite() else None
+
+
+def _stmt_money(value, *, cent=True):
+    amount = _stmt_money_opt(value, cent=cent)
+    return amount if amount is not None else Decimal(0)
+
+
 def _capture_status(captured, amount):
     """Capture state of one statement row, from the recorded vs captured
     figures only — no per-row journal query (the statement spans a full
@@ -85,32 +121,8 @@ def _capture_status(captured, amount):
     # Heavy52 B fresh (heavy51-B residual): Decimal(str(...))
     # coerced respelled/sub-cent/bool captured/amount text into
     # fully-accrued commission on the owner statement, and NaN
-    # comparisons raised. Plain cent-exact decimal text only for
-    # strings; respelled/non-finite reads 0, stored
-    # Decimal/int/float unchanged.
-    def _stmt_money(value):
-        if value is None or value == "":
-            return Decimal(0)
-        if isinstance(value, bool) or not isinstance(
-                value, (int, float, str, Decimal)):
-            return Decimal(0)
-        if isinstance(value, str):
-            if not re.fullmatch(
-                    r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
-                return Decimal(0)
-            try:
-                amount = Decimal(value.strip())
-                if amount != amount.quantize(Decimal("0.01")):
-                    return Decimal(0)
-            except Exception:
-                return Decimal(0)
-            return amount
-        try:
-            amount = Decimal(str(value))
-        except Exception:
-            return Decimal(0)
-        return amount if amount.is_finite() else Decimal(0)
-
+    # comparisons raised. _stmt_money (heavy53 B module-level)
+    # reads respelled/non-finite as 0.
     captured = _stmt_money(captured)
     amount = _stmt_money(amount)
     if captured == amount and amount > 0:
@@ -201,25 +213,25 @@ def compute_statement(profile, year, month, *, branch_id=None):
             "order_number": o.order_number,
             "created_at": o.created_at.isoformat(),
             "customer_name": o.customer_name or "",
-            "total": float(o.total),
+            "total": float(_stmt_money(o.total)),
             # Delivery fee is NOT restaurant revenue — it passes through to the driver
             # (minus platform's delivery commission). net_payout subtracts it so the
             # restaurant sees only what it actually earns.
-            "delivery_fee": float(o.delivery_fee),
-            "commission_amount": float(o.commission_amount),
+            "delivery_fee": float(_stmt_money(o.delivery_fee)),
+            "commission_amount": float(_stmt_money(o.commission_amount)),
             # Money rail (7 Dec 2026): actually accrued into the platform
             # balance. getattr: the mock-based suites feed SimpleNamespace
             # rows that carry no commission_captured (they read 0 / pending).
-            "commission_captured": float(getattr(o, "commission_captured", 0) or 0),
+            "commission_captured": float(_stmt_money(getattr(o, "commission_captured", 0))),
             "capture_status": _capture_status(getattr(o, "commission_captured", 0), o.commission_amount),
             # A5: surface the snapshotted rate so each row's commission is auditable.
-            "commission_rate_applied": float(o.commission_rate_applied),
+            "commission_rate_applied": float(_stmt_money(o.commission_rate_applied, cent=False)),
             # R7-25: the customer tip belongs to staff, not the restaurant —
             # it passes through the order total but must NOT inflate the payout.
             # getattr: the mock-based suites feed SimpleNamespace rows that
             # carry no tip_amount (they read 0).
-            "tip_amount": float(getattr(o, "tip_amount", 0) or 0),
-            "net_payout": float((o.total - o.delivery_fee - o.commission_amount - (getattr(o, "tip_amount", 0) or 0)).quantize(Decimal("0.01"))),
+            "tip_amount": float(_stmt_money(getattr(o, "tip_amount", 0))),
+            "net_payout": float((_stmt_money(o.total) - _stmt_money(o.delivery_fee) - _stmt_money(o.commission_amount) - _stmt_money(getattr(o, "tip_amount", 0))).quantize(Decimal("0.01"))),
             "currency": o.currency,
             "status": o.status,
             # D-01 (Run 8): payment state. Under G1 placement billing an
@@ -265,11 +277,11 @@ def compute_statement(profile, year, month, *, branch_id=None):
                 "_tips": Decimal("0"),
             }
         bucket["order_count"] += 1
-        bucket["_revenue"] += Decimal(str(o["total"]))
-        bucket["_delivery_fees"] += Decimal(str(o["delivery_fee"]))
-        bucket["_commission"] += Decimal(str(o["commission_amount"]))
-        bucket["_captured"] += Decimal(str(o.get("commission_captured", 0) or 0))
-        bucket["_tips"] += Decimal(str(o["tip_amount"]))
+        bucket["_revenue"] += _stmt_money(o["total"])
+        bucket["_delivery_fees"] += _stmt_money(o["delivery_fee"])
+        bucket["_commission"] += _stmt_money(o["commission_amount"])
+        bucket["_captured"] += _stmt_money(o.get("commission_captured", 0))
+        bucket["_tips"] += _stmt_money(o["tip_amount"])
 
     per_currency = []
     for bucket in _by_cur.values():
@@ -512,10 +524,10 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
         doc.setFont("Helvetica", 8)
         date_str = o["created_at"][:10]
         row_vals = [o["order_number"], date_str,
-                    f"{o['currency']} {o['total']:,.2f}",
-                    f"{o['currency']} {o['commission_amount']:,.2f}",
-                    f"{o['currency']} {float(o.get('commission_captured', 0) or 0):,.2f}",
-                    f"{o['currency']} {o['net_payout']:,.2f}",
+                    f"{o['currency']} {float(_stmt_money(o['total'])):,.2f}",
+                    f"{o['currency']} {float(_stmt_money(o['commission_amount'])):,.2f}",
+                    f"{o['currency']} {float(_stmt_money(o.get('commission_captured', 0))):,.2f}",
+                    f"{o['currency']} {float(_stmt_money(o['net_payout'])):,.2f}",
                     "COD" if o.get("is_cod") else "Paid"]
         for i, val in enumerate(row_vals):
             if i < 2:
@@ -539,10 +551,10 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
         _label = "TOTALS" if len(per_currency) == 1 else f"TOTALS ({_cur})"
         doc.setFont("Helvetica-Bold", 9)
         doc.drawString(margin + 2 * mm, y, _label)
-        doc.drawRightString(col_x[2] + col_widths[2] - 2 * mm, y, f"{_cur} {_pc['total_revenue']:,.2f}")
-        doc.drawRightString(col_x[3] + col_widths[3] - 2 * mm, y, f"{_cur} {_pc['total_commission']:,.2f}")
-        doc.drawRightString(col_x[4] + col_widths[4] - 2 * mm, y, f"{_cur} {_pc.get('total_commission_captured', 0):,.2f}")
-        doc.drawRightString(col_x[5] + col_widths[5] - 2 * mm, y, f"{_cur} {_pc['net_payout']:,.2f}")
+        doc.drawRightString(col_x[2] + col_widths[2] - 2 * mm, y, f"{_cur} {float(_stmt_money(_pc['total_revenue'])):,.2f}")
+        doc.drawRightString(col_x[3] + col_widths[3] - 2 * mm, y, f"{_cur} {float(_stmt_money(_pc['total_commission'])):,.2f}")
+        doc.drawRightString(col_x[4] + col_widths[4] - 2 * mm, y, f"{_cur} {float(_stmt_money(_pc.get('total_commission_captured', 0))):,.2f}")
+        doc.drawRightString(col_x[5] + col_widths[5] - 2 * mm, y, f"{_cur} {float(_stmt_money(_pc['net_payout'])):,.2f}")
         y -= 5 * mm
 
     # Footer on the final page (earlier pages got theirs at each page break).
@@ -586,13 +598,13 @@ def frozen_orders_data(stmt):
             "order_number": line.order_number,
             "created_at": line.created_at.isoformat(),
             "customer_name": line.customer_name,
-            "total": float(line.total),
-            "delivery_fee": float(line.delivery_fee),
-            "commission_amount": float(line.commission_amount),
-            "commission_captured": float(getattr(line, "commission_captured", 0) or 0),
+            "total": float(_stmt_money(line.total)),
+            "delivery_fee": float(_stmt_money(line.delivery_fee)),
+            "commission_amount": float(_stmt_money(line.commission_amount)),
+            "commission_captured": float(_stmt_money(getattr(line, "commission_captured", 0))),
             "capture_status": getattr(line, "capture_status", "") or "",
-            "commission_rate_applied": float(line.commission_rate_applied),
-            "net_payout": float(line.net_payout),
+            "commission_rate_applied": float(_stmt_money(line.commission_rate_applied, cent=False)),
+            "net_payout": float(_stmt_money(line.net_payout)),
             "currency": line.currency,
             "status": line.status,
             # D-01: frozen payment state ("" on snapshots issued before the
@@ -672,15 +684,15 @@ def issue_statement(profile, year, month, *, issued_by, reissue=False, reason=""
                     order_number=row["order_number"],
                     created_at=_dt.fromisoformat(row["created_at"]),
                     customer_name=row["customer_name"],
-                    total=Decimal(str(row["total"])),
-                    delivery_fee=Decimal(str(row["delivery_fee"])),
-                    commission_amount=Decimal(str(row["commission_amount"])),
-                    commission_captured=Decimal(str(row.get("commission_captured", 0) or 0)),
+                    total=_stmt_money(row["total"]),
+                    delivery_fee=_stmt_money(row["delivery_fee"]),
+                    commission_amount=_stmt_money(row["commission_amount"]),
+                    commission_captured=_stmt_money(row.get("commission_captured", 0)),
                     capture_status=row.get("capture_status", "") or "",
-                    commission_rate_applied=Decimal(
-                        str(row["commission_rate_applied"])
+                    commission_rate_applied=_stmt_money(
+                        row["commission_rate_applied"], cent=False
                     ),
-                    net_payout=Decimal(str(row["net_payout"])),
+                    net_payout=_stmt_money(row["net_payout"]),
                     currency=row["currency"],
                     status=row["status"],
                     payment_status=row.get("payment_status", "") or "",
@@ -752,10 +764,14 @@ def find_statement_drift():
         _live_total = _live.get("total")
         _frozen_commission = getattr(line, "commission_amount", None)
         _frozen_total = getattr(line, "total", None)
+        # Heavy53 B fresh: Decimal(str(...)) equality let respelled
+        # live/frozen text mask drift; an unreadable stored figure
+        # is itself drift to flag, never a match.
         _commission_drifted = (
             _live_commission is not None
             and _frozen_commission is not None
-            and Decimal(str(_live_commission)) != Decimal(str(_frozen_commission))
+            and _stmt_money_opt(_live_commission)
+            != _stmt_money_opt(_frozen_commission)
         )
         # The total comparison only applies while the order is still COMPLETED:
         # a live (not yet completed) order's total is expected to move.
@@ -764,7 +780,8 @@ def find_statement_drift():
             _live_total is not None
             and _frozen_total is not None
             and _live_status == str(_Order.Status.COMPLETED)
-            and Decimal(str(_live_total)) != Decimal(str(_frozen_total))
+            and _stmt_money_opt(_live_total)
+            != _stmt_money_opt(_frozen_total)
         )
         if not (_commission_drifted or _total_drifted):
             continue

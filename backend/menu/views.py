@@ -8308,12 +8308,29 @@ def _recompute_order_totals(order):
     # the bill, a negative discount charged extra. Only finite
     # positive money counts; drift reads as 0.
     def _money(value):
-        if isinstance(value, bool):
+        # Heavy53 B fresh (heavy52-B residual): Decimal(str(...))
+        # coerced respelled stored text -- Arabic-Indic/fullwidth,
+        # underscore, exponent, ".5"/"10." shorthand, sub-cent --
+        # into the recomputed bill. Plain cent-exact decimal text
+        # only for strings; stored Decimal/int/float unchanged.
+        if isinstance(value, bool) or (value is not None
+                and not isinstance(value, (int, float, str, Decimal))):
             return Decimal("0")
-        try:
-            amount = Decimal(str(value or "0"))
-        except Exception:
-            return Decimal("0")
+        if isinstance(value, str):
+            if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?",
+                                value.strip()):
+                return Decimal("0")
+            try:
+                amount = Decimal(value.strip())
+                if amount != amount.quantize(Decimal("0.01")):
+                    return Decimal("0")
+            except Exception:
+                return Decimal("0")
+        else:
+            try:
+                amount = Decimal(str(value or "0"))
+            except Exception:
+                return Decimal("0")
         return amount if amount.is_finite() and amount > 0 else Decimal("0")
 
     non_voided = [i for i in order.items.all() if not i.is_voided and not i.is_comped]
@@ -8356,12 +8373,40 @@ def _allocate_seat_payables(seat_foods, *, total, promo=Decimal("0"), loyalty=De
     _CENT = Decimal("0.01")
     if not seat_foods:
         return {}
-    _total = Decimal(str(total))
-    _promo = Decimal(str(promo or "0"))
-    _loyalty = Decimal(str(loyalty or "0"))
-    _tip = Decimal(str(tip or "0"))
-    _fee = Decimal(str(delivery_fee or "0"))
-    _foods = [(s, Decimal(str(f))) for s, f in seat_foods]
+
+    def _alloc_money(value):
+        # Heavy53 B fresh: bare Decimal(str(...)) coerced respelled
+        # stored text into the seat split and NaN crashed quantize.
+        # Plain cent-exact decimal text only for strings (sign
+        # keeps); stored Decimal/int/float unchanged, unreadable 0.
+        if value is None or value == "":
+            return Decimal("0")
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float, str, Decimal)):
+            return Decimal("0")
+        if isinstance(value, str):
+            if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?",
+                                value.strip()):
+                return Decimal("0")
+            try:
+                amount = Decimal(value.strip())
+                if amount != amount.quantize(_CENT):
+                    return Decimal("0")
+            except Exception:
+                return Decimal("0")
+            return amount
+        try:
+            amount = Decimal(str(value))
+        except Exception:
+            return Decimal("0")
+        return amount if amount.is_finite() else Decimal("0")
+
+    _total = _alloc_money(total)
+    _promo = _alloc_money(promo)
+    _loyalty = _alloc_money(loyalty)
+    _tip = _alloc_money(tip)
+    _fee = _alloc_money(delivery_fee)
+    _foods = [(s, _alloc_money(f)) for s, f in seat_foods]
     _food_total = sum((f for _s, f in _foods), Decimal("0"))
     if _food_total > 0:
         _weights = {s: f / _food_total for s, f in _foods}
@@ -8410,13 +8455,42 @@ def _recompute_marketplace_commission(order, remaining_food_subtotal):
     """
     if order.source != Order.Source.MARKETPLACE:
         return False
-    _rate = Decimal(str(order.commission_rate_applied or "0"))
+
+    def _plain(value, *, cent):
+        # Heavy53 B fresh: bare Decimal(str(...)) coerced respelled
+        # stored rate/discount text into the recomputed commission
+        # and NaN crashed the comparison. Plain decimal text only
+        # for strings (rate sub-cent keeps, discounts cent-exact);
+        # stored Decimal/int/float unchanged, unreadable 0.
+        if value is None or value == "":
+            return Decimal("0")
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float, str, Decimal)):
+            return Decimal("0")
+        if isinstance(value, str):
+            if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?",
+                                value.strip()):
+                return Decimal("0")
+            try:
+                amount = Decimal(value.strip())
+                if cent and amount != amount.quantize(Decimal("0.01")):
+                    return Decimal("0")
+            except Exception:
+                return Decimal("0")
+            return amount
+        try:
+            amount = Decimal(str(value))
+        except Exception:
+            return Decimal("0")
+        return amount if amount.is_finite() else Decimal("0")
+
+    _rate = _plain(order.commission_rate_applied, cent=False)
     if _rate <= Decimal("0"):
         return False
     _base = commissionable_food_base(
-        Decimal(str(remaining_food_subtotal)),
-        Decimal(str(order.promotion_discount or "0")),
-        Decimal(str(order.loyalty_discount or "0")),
+        _plain(remaining_food_subtotal, cent=True),
+        _plain(order.promotion_discount, cent=True),
+        _plain(order.loyalty_discount, cent=True),
     )
     _new_commission = (_base * _rate).quantize(Decimal("0.01"))
     order.commission_amount = (

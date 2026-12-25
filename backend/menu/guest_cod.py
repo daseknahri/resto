@@ -230,6 +230,46 @@ def _worst_flag(flag_model, digits_set):
     ))
 
 
+def _cod_total(total):
+    """Strict COD total read: plain cent-exact Decimal or None.
+
+    Heavy53 B fresh (heavy52-B residual): see cod_cap_error.
+    Stored Decimal/int/float unchanged.
+    """
+    if total is None or total == "":
+        return None
+    if isinstance(total, bool) or not isinstance(
+            total, (int, float, str, Decimal)):
+        return None
+    if isinstance(total, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?",
+                            total.strip()):
+            return None
+        try:
+            amount = Decimal(total.strip())
+            if amount != amount.quantize(Decimal("0.01")):
+                return None
+        except Exception:
+            return None
+        return amount
+    try:
+        amount = Decimal(str(total))
+    except Exception:
+        return None
+    return amount if amount.is_finite() else None
+
+
+def _cfg_int_or_off(profile, name, default):
+    """Guest-lane cfg int: explicit None/False/""/0 stays off (0),
+    respelled/truncating text falls back to the flagged default
+    via _profile_int (the trusted lane already reads this way;
+    heavy53 B closes the guest-lane raw int() reads)."""
+    raw = getattr(profile, name, default)
+    if raw is None or raw is False or raw == "":
+        return 0
+    return _profile_int(profile, name, default)
+
+
 def cod_cap_error(profile, *, lane, total):
     """Value-cap error for a COD lane ("guest" | "trusted"), or None.
 
@@ -239,9 +279,14 @@ def cod_cap_error(profile, *, lane, total):
     next3-B): the guards ran on the discounted total, so a strip could
     place a COD order above the cap the lane was approved under.
     0 = off, same convention as the guards."""
+    # Heavy53 B fresh (heavy52-B residual): Decimal(str(total))
+    # let a respelled total under the cap pass and NaN/list crash
+    # the guard. Plain cent-exact total only; an unreadable total
+    # refuses the lane (fail closed, cap-off unchanged).
+    _total = _cod_total(total)
     if lane == "trusted":
         cap = _profile_decimal(profile, "cod_max_total", "1000.00")
-        if cap > 0 and Decimal(str(total)) > cap:
+        if cap > 0 and (_total is None or _total > cap):
             return {
                 "detail": f"Cash-on-handover orders are limited to {cap}. Please reduce the order or call the restaurant.",
                 "code": "trusted_cod_cap_exceeded",
@@ -252,7 +297,7 @@ def cod_cap_error(profile, *, lane, total):
     if getattr(profile, "guest_cod_max_total", "300") is None:
         return None  # legacy explicit-None = cap off (pre-helper semantics)
     cap = _profile_decimal(profile, "guest_cod_max_total", "300")
-    if cap > 0 and Decimal(str(total)) > cap:
+    if cap > 0 and (_total is None or _total > cap):
         return {
             "detail": f"Guest cash-on-delivery orders are limited to {cap}. Please sign in or reduce the order.",
             "code": "guest_cod_cap_exceeded",
@@ -277,7 +322,8 @@ def _cod_duplicate_error(profile, *, phone, customer_id, total, items, lane):
     """
     from .models import Order
 
-    window = int(getattr(profile, "guest_cod_duplicate_window_minutes", 10) or 0)
+    window = _cfg_int_or_off(
+        profile, "guest_cod_duplicate_window_minutes", 10)
     digits = phone_digits(phone)
     if window <= 0 or not items or not (digits or customer_id):
         return None
@@ -297,7 +343,8 @@ def _cod_duplicate_error(profile, *, phone, customer_id, total, items, lane):
     )
     fingerprint = _items_fingerprint(items)
     for prev in recent:
-        if Decimal(str(prev.total)) == Decimal(str(total)) and \
+        if _cod_total(prev.total) is not None \
+                and _cod_total(prev.total) == _cod_total(total) and \
                 _items_fingerprint(list(prev.items.all())) == fingerprint:
             detail = (
                 "This looks like the same order you just placed. "
@@ -327,7 +374,8 @@ def check_guest_cod(profile, *, phone, ip, total, items,
     # blocklist binds BOTH the contact phone and the account phone.
     _flag_digits = {d for d in (digits, phone_digits(account_phone)) if d}
     flag = _worst_flag(GuestCodPhoneFlag, _flag_digits)
-    threshold = int(getattr(profile, "guest_cod_no_show_block_threshold", 3) or 0)
+    threshold = _cfg_int_or_off(
+        profile, "guest_cod_no_show_block_threshold", 3)
     if flag and (flag.blocked or (threshold > 0 and flag.no_show_count >= threshold)):
         return {
             "detail": "Cash on delivery is not available for this phone number. Please sign in or call the restaurant.",
@@ -338,7 +386,8 @@ def check_guest_cod(profile, *, phone, ip, total, items,
     if _cap_err is not None:
         return _cap_err
 
-    per_phone = int(getattr(profile, "guest_cod_max_orders_per_phone_per_day", 3) or 0)
+    per_phone = _cfg_int_or_off(
+        profile, "guest_cod_max_orders_per_phone_per_day", 3)
     if per_phone > 0 and digits:
         # Count trusted-COD orders for the same phone too (21 Dec 2026
         # next4-B): lane-switching (trusted by day, guest by night)
@@ -371,7 +420,8 @@ def check_guest_cod(profile, *, phone, ip, total, items,
                 "code": "guest_cod_phone_rate_limited",
             }
 
-    per_ip = int(getattr(profile, "guest_cod_max_orders_per_ip_per_hour", 5) or 0)
+    per_ip = _cfg_int_or_off(
+        profile, "guest_cod_max_orders_per_ip_per_hour", 5)
     if per_ip > 0 and ip:
         count = Order.objects.filter(
             _quota_q(),
@@ -533,7 +583,8 @@ def record_guest_no_show(profile, *, phone, reason=""):
     digits = phone_digits(phone)
     if not digits:
         return None
-    threshold = int(getattr(profile, "guest_cod_no_show_block_threshold", 3) or 0) if profile else 3
+    threshold = _cfg_int_or_off(
+        profile, "guest_cod_no_show_block_threshold", 3) if profile else 3
     for _attempt in range(2):
         try:
             with transaction.atomic():

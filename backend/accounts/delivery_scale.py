@@ -18,6 +18,7 @@ Gate philosophy (never silently starve a job):
   schedule, so turning it on never locks out unscheduled drivers.
 """
 import logging
+import re
 import uuid
 from datetime import datetime, time, timedelta
 from decimal import Decimal
@@ -37,12 +38,22 @@ def _money(value) -> Decimal:
     if isinstance(value, bool) or not isinstance(
             value, (int, float, str, Decimal)):
         return _ZERO
+    # Heavy53 B fresh (heavy52-B residual): the isdigit() body
+    # check still counted shorthand ".5" / "10." / "+.5" and
+    # sub-cent "10.505" stored cash text toward the cap. Plain
+    # cent-exact decimal text only for strings; stored
+    # Decimal/int/float unchanged.
     if isinstance(value, str):
-        _text = value.strip()
-        _body = _text[1:] if _text[:1] in "+-" else _text
-        if not _text.isascii() or _body.count(".") > 1 \
-                or not _body.replace(".", "", 1).isdigit():
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?",
+                            value.strip()):
             return _ZERO
+        try:
+            amount = Decimal(value.strip())
+            if amount != amount.quantize(Decimal("0.01")):
+                return _ZERO
+        except Exception:
+            return _ZERO
+        return amount if amount > 0 else _ZERO
     try:
         amount = Decimal(str(value or "0"))
     except Exception:
