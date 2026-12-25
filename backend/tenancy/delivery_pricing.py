@@ -31,6 +31,41 @@ _CENT = Decimal("0.01")
 MAX_PLAUSIBLE_KM = 100.0
 
 
+def _strict_delivery_radius_km(raw):
+    """Radius km in [0, MAX_PLAUSIBLE_KM] as float, or None.
+
+    Next62 A fresh (next61 residual): both radius doors (owner
+    PATCH, admin tenant-delivery PATCH) parsed with float(), so
+    underscore text ("1_0" -> 10), non-ASCII digit text and
+    exponent text silently became a radius the operator never
+    typed -- the garbage-text family next61 closed for the
+    decimal fields beside it. Plain decimal numbers only;
+    refuse garbage, never coerce.
+    """
+    if isinstance(raw, bool) or raw is None \
+            or isinstance(raw, (list, dict)):
+        return None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text or not text.isascii() or "_" in text:
+            return None
+        body = text[1:] if text[:1] in "+-" else text
+        if body.count(".") > 1 \
+                or not body.replace(".", "", 1).isdigit():
+            return None
+        raw = text
+    elif not isinstance(raw, (int, float, Decimal)):
+        return None
+    try:
+        radius = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(radius) or radius < 0 \
+            or radius > MAX_PLAUSIBLE_KM:
+        return None
+    return radius
+
+
 def haversine_km(lat1, lng1, lat2, lng2) -> float:
     """Great-circle distance in km between two lat/lng points.
 

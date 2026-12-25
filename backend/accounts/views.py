@@ -16730,20 +16730,15 @@ class OwnerDeliveryRadiusUpdateView(APIView):
 
     def patch(self, request, *args, **kwargs):
         tenant = getattr(request, "tenant", None)
-        if isinstance(request.data.get("delivery_radius_km"), bool):
+        # Next62 A: plain numbers only (float() coerced
+        # underscore/non-ASCII/exponent text into a radius).
+        from tenancy.delivery_pricing import _strict_delivery_radius_km
+        radius = _strict_delivery_radius_km(
+            request.data.get("delivery_radius_km", 0))
+        if radius is None:
             return Response(
                 {"detail": "delivery_radius_km must be a positive number."},
                 status=400)
-        try:
-            radius = float(request.data.get("delivery_radius_km", 0))
-            # Gap 15 Dec: NaN passed `radius < 0` and Infinity was
-            # stored — a NaN radius silently disables the out-of-range
-            # guard (dist > NaN is False). Cap at the plausible max.
-            import math as _math
-            if not _math.isfinite(radius) or radius < 0 or radius > 100:
-                raise ValueError
-        except (TypeError, ValueError):
-            return Response({"detail": "delivery_radius_km must be a positive number."}, status=400)
 
         from django_tenants.utils import schema_context
         from tenancy.models import Profile
