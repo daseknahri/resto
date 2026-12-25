@@ -24161,8 +24161,21 @@ class AdminWalletListView(APIView):
         from decimal import Decimal as _Dec
 
         search = (request.query_params.get("search") or "").strip()
+        # Heavy46 B: Decimal() parsed respelled min_balance text
+        # (Arabic-Indic/fullwidth/underscore/exponent) onto a filter
+        # never typed in plain form, and NaN/Infinity/huge reached
+        # the DB filter. Plain decimal text within the wallet column
+        # bound only; anything else takes the existing garbage
+        # fallback of 0.
+        import re as _re_mb
+
+        _mb_raw = str(request.query_params.get("min_balance") or "0").strip()
         try:
-            min_balance = _Dec(str(request.query_params.get("min_balance") or "0"))
+            if not _re_mb.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", _mb_raw):
+                raise ValueError("respelled min_balance")
+            min_balance = _Dec(_mb_raw)
+            if abs(min_balance) > _Dec("99999999.99"):
+                min_balance = _Dec("0")
         except Exception:
             min_balance = _Dec("0")
 
