@@ -59,27 +59,37 @@ _BEARER_RE = re.compile(r"(?i)\bBearer[\s:]+[A-Za-z0-9._~+/=-]{8,}")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}")
 # Heavy43-D: spaced [at]/[dot], %40 and &#64; email respellings.
 # Heavy46-D: %2E / &#46; dots and spaced "example . com" dodged.
+# Heavy47-D: hex-entity (&#x40;/&#x2e;) and fullwidth
+# (\uff20/\uff0e) email respellings dodged the decimal-entity set.
 _AT_EMAIL_RE = re.compile(
-    r"[^\s/@]+\s*(?:\[at\]|\(at\)|%40|&#64;)\s*"
-    r"([^\s/@]+?)(?:\s*\.\s*|\s*\[dot\]\s*|\s*\(dot\)\s*"
-    r"|%2e|&#46;)"
-    r"([^\s/@.,;]+)", re.IGNORECASE)
+    r"[^\s/@\uff20]+\s*(?:\[at\]|\(at\)|%40|&#64;|&#x40;|\uff20)\s*"
+    r"([^\s/@\uff20]+?)(?:\s*\.\s*|\s*\[dot\]\s*|\s*\(dot\)\s*"
+    r"|%2e|&#46;|&#x2e;|\uff0e)"
+    r"([^\s/@.,;\uff0e]+)", re.IGNORECASE)
 # Heavy43-D: secret assignments / Basic auth / token URLs in free
 # text (exception + breadcrumb messages) rode verbatim -- only
 # Bearer/JWT/email/phone shapes were scrubbed.
 # Heavy46-D: compound names (session_token, client_secret,
 # otp_code, private_key...) dodged -- \b does not fire after "_",
 # so the bare token/secret alternative never matched inside them.
+# Heavy47-D: dashed/dotted compounds (pass-word, api.key,
+# private.key, otp.code) dodged the [_-] separator alphabet.
 _SECRET_ASSIGN_RE = re.compile(
-    r"(?i)\b(password|passwd|pass_word|secret|api[_-]?key|"
-    r"access[_-]?token|refresh[_-]?token|session[_-]?token|"
-    r"csrf[_-]?token|reset[_-]?token|auth[_-]?token|"
-    r"tracking[_-]?token|client[_-]?secret|webhook[_-]?secret|"
-    r"signing[_-]?secret|secret[_-]?key|private[_-]?key|"
-    r"encryption[_-]?key|otp[_-]?code|delivery[_-]?code|"
-    r"pickup[_-]?code|verification[_-]?code|backup[_-]?code|"
+    r"(?i)\b(password|passwd|pass[_.-]?word|secret|api[_.-]?key|"
+    r"access[_.-]?token|refresh[_.-]?token|session[_.-]?token|"
+    r"csrf[_.-]?token|reset[_.-]?token|auth[_.-]?token|"
+    r"tracking[_.-]?token|client[_.-]?secret|webhook[_.-]?secret|"
+    r"signing[_.-]?secret|signing[_.-]?key|secret[_.-]?key|"
+    r"private[_.-]?key|encryption[_.-]?key|otp[_.-]?code|"
+    r"delivery[_.-]?code|pickup[_.-]?code|"
+    r"verification[_.-]?code|backup[_.-]?code|"
     r"token|otp|pin|code|credential|authorization)\b"
     r"([\"']?\s*(?:=|:)\s*[\"']?)([^\s\"',;]{4,})")
+# Heavy47-D: a standalone long-hex token (activation/reset tokens
+# are 48 hex) and a letter-interleaved phone (06a12b34c56d78)
+# rode verbatim -- only anchored/shaped forms were scrubbed.
+_LONG_HEX_RE = re.compile(r"[0-9a-fA-F]{32,}")
+_LETTER_PHONE_RE = re.compile(r"(?:\d{1,3}[A-Za-z]){3,}\d{1,3}")
 _BASIC_RE = re.compile(r"(?i)\bBasic[\s:]+[A-Za-z0-9+/=]{8,}")
 _URL_TEXT_RE = re.compile(
     r"https?://[^\s\"'<>()]+"
@@ -152,6 +162,10 @@ def _scrub_text(value: str) -> str:
     value = re.sub(r"(?i)\b(otp|pin)(\s+)\d{4,8}\b",
                    r"\1\2***", value)
     value = _JWT_RE.sub("***", value)
+    value = _LONG_HEX_RE.sub("***", value)
+    value = _LETTER_PHONE_RE.sub(
+        lambda m: "***" if sum(c.isdigit() for c in m.group(0)) >= 9
+        else m.group(0), value)
 
     def _phone_repl(match):
         # isdigit, not \D: superscript digits are not regex digits.

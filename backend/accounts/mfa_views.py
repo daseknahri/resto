@@ -211,6 +211,33 @@ def _is_enrollment_role(user) -> bool:
     )
 
 
+def _strict_pending_pk(request):
+    """Heavy47-D: the pending-MFA session values are written only
+    as a real pk int + float timestamp (LoginView 202). Respelled
+    values -- True (-> user 1), "3", 3.0, a huge int (DB-overflow
+    500), a string/NaN/inf/future timestamp (TypeError 500, or a
+    challenge that never expires) -- must fail closed at every
+    reader, mirroring strict_session_customer_id (heavy46-D).
+    Returns the pk or None."""
+    import math as _math
+
+    session = getattr(request, "session", None) or {}
+    pk = session.get("_mfa_pending_user_id")
+    ts = session.get("_mfa_pending_ts")
+    if isinstance(pk, bool) or not isinstance(pk, int):
+        return None
+    if not 1 <= pk <= 9223372036854775807:
+        return None
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return None
+    if not _math.isfinite(ts) or ts <= 0:
+        return None
+    age = timezone.now().timestamp() - ts
+    if age < -300 or age > MFA_PENDING_TTL_SECONDS:
+        return None
+    return pk
+
+
 def _resolve_mfa_actor(request):
     """Resolve the user for MFA setup/confirm (M-10).
 
@@ -232,11 +259,11 @@ def _resolve_mfa_actor(request):
     user = getattr(request, "user", None)
     if user is not None and getattr(user, "is_authenticated", False):
         return user, False
-    pending_pk = request.session.get("_mfa_pending_user_id")
-    pending_ts = request.session.get("_mfa_pending_ts")
-    if not pending_pk or not request.session.get("_mfa_enrollment_required"):
-        return None, False
-    if not pending_ts or (timezone.now().timestamp() - pending_ts) > MFA_PENDING_TTL_SECONDS:
+    pending_pk = _strict_pending_pk(request)
+    # Heavy47-D: enrollment flag is written as a real bool;
+    # "false"/1/[True] truthiness must not open the pending path.
+    if pending_pk is None or request.session.get(
+            "_mfa_enrollment_required") is not True:
         return None, False
     try:
         pending_user = User.objects.get(pk=pending_pk)
@@ -517,10 +544,9 @@ class MFAVerifyView(APIView):
     throttle_classes = [MFAVerifyBurstThrottle, MFAVerifySustainedThrottle]
 
     def post(self, request):
-        pending_pk = request.session.get("_mfa_pending_user_id")
-        pending_ts = request.session.get("_mfa_pending_ts")
+        pending_pk = _strict_pending_pk(request)
 
-        if not pending_pk:
+        if not request.session.get("_mfa_pending_user_id"):
             return Response(
                 {"detail": "No pending MFA challenge. Please log in first."},
                 status=status.HTTP_401_UNAUTHORIZED,
@@ -528,7 +554,9 @@ class MFAVerifyView(APIView):
 
         # Guard against stale / malformed pending sessions. A challenge with NO
         # timestamp is treated as expired (fail closed) rather than silently allowed.
-        if not pending_ts or (timezone.now().timestamp() - pending_ts) > MFA_PENDING_TTL_SECONDS:
+        # Heavy47-D: respelled pk/ts (True/"3"/future/NaN) fail
+        # closed here too instead of int-mapping / never expiring.
+        if pending_pk is None:
             request.session.pop("_mfa_pending_user_id", None)
             request.session.pop("_mfa_pending_ts", None)
             return Response(

@@ -61,10 +61,20 @@ class JsonFormatter(logging.Formatter):
                     value = _scrub_log_value(key, value)
                 except Exception:
                     value = REDACTED
-                if key in payload:
-                    payload[f"context_{key}"] = value
+                # Heavy47-D: PII can ride in the structured KEY
+                # itself ({"alice@example.com": ...}); scrub it
+                # like sentry dict keys (heavy42-D).
+                safe_key = key
+                if isinstance(key, str):
+                    try:
+                        from config.sentry import _scrub_text
+                        safe_key = _scrub_text(key)
+                    except Exception:
+                        safe_key = REDACTED
+                if safe_key in payload:
+                    payload[f"context_{safe_key}"] = value
                 else:
-                    payload[key] = value
+                    payload[safe_key] = value
 
         if record.exc_info:
             try:
@@ -138,6 +148,9 @@ _SENSITIVE_KEY_MARKERS = (
     # Heavy43-D: split spellings + ip_addr/forwarded/redirect lanes.
     "e_mail", "whats_app", "pass_word", "ip_addr", "remote_addr",
     "forwarded", "redirect", "return_url",
+    # Heavy47-D: encryption/signing key compounds (compact check
+    # below catches dashed/dotted spellings).
+    "encryption_key", "signing_key",
 )
 
 # Heavy43-D: part-matched query keys (substring would over-hit:
@@ -168,7 +181,35 @@ def _is_sensitive_query_key(key) -> bool:
         return True
     if set(re.split(r"[^a-z0-9]+", lowered)) & _SENSITIVE_QUERY_PARTS:
         return True
-    return any(marker in lowered for marker in _SENSITIVE_KEY_MARKERS)
+    if any(marker in lowered for marker in _SENSITIVE_KEY_MARKERS):
+        return True
+    # Heavy47-D: dashed/dotted compounds (pass-word, api.key,
+    # whats-app, private-key) dodged every substring marker --
+    # judge the compacted key too (sentry parity, heavy43-D).
+    compact = re.sub(r"[^a-z0-9]", "", lowered)
+    return any(marker.replace("_", "") in compact
+               for marker in _SENSITIVE_KEY_MARKERS)
+
+
+def _is_pii_query_value(value) -> bool:
+    """Heavy47-D: a benign key can still carry PII in the VALUE
+    (ref=<phone>, utm_source=<email>, campaign=<letter-phone>,
+    ref=<long-hex token>); key-only redaction logged it verbatim."""
+    text = str(value or "").strip()
+    if not text:
+        return False
+    if "@" in text and "." in text.split("@", 1)[-1]:
+        return True
+    if re.fullmatch(r"[0-9a-fA-F]{32,}", text):
+        return True
+    digits = "".join(c for c in text if c.isdigit())
+    if len(digits) < 9:
+        return False
+    if all(c.isdigit() or c in "+()-. _,;:|~*\\" for c in text):
+        return True
+    match = re.search(r"(?:\d{1,3}[A-Za-z]){3,}\d", text)
+    return bool(match) and sum(
+        c.isdigit() for c in match.group(0)) >= 9
 _TOKEN_PATH_PREFIXES = (
     "/api/private-media/",
     "/api/unsubscribe/",
@@ -294,7 +335,8 @@ def redact_query_string(raw_qs: str) -> str:
     except Exception:
         return ""
     return urlencode([
-        (k, REDACTED if _is_sensitive_query_key(k) else v)
+        (k, REDACTED if _is_sensitive_query_key(k)
+         or _is_pii_query_value(v) else v)
         for k, v in pairs
     ])
 

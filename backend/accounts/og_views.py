@@ -50,6 +50,27 @@ _OG_CACHE_PATH_MAX = 128
 _OG_CACHE_PATH_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_./?=&%:+~-]")
 
 
+def _og_value_is_pii(value) -> bool:
+    """Heavy47-D: a benign OG param can carry PII in the VALUE
+    (ref=<phone>, utm_source=<email>) into the public-cached
+    canonical; key-only dropping kept it."""
+    text = str(value or "").strip()
+    if not text:
+        return False
+    if "@" in text and "." in text.split("@", 1)[-1]:
+        return True
+    if re.fullmatch(r"[0-9a-fA-F]{32,}", text):
+        return True
+    digits = "".join(c for c in text if c.isdigit())
+    if len(digits) < 9:
+        return False
+    if all(c.isdigit() or c in "+()-. _,;:|~*\\" for c in text):
+        return True
+    match = re.search(r"(?:\d{1,3}[A-Za-z]){3,}\d", text)
+    return bool(match) and sum(
+        c.isdigit() for c in match.group(0)) >= 9
+
+
 def _og_cache_key(tenant, path: str) -> str:
     """Build the cache key from the RESOLVED tenant id (not the spoofable Host)
     plus a length-bounded, sanitised path. `tenant` is None for the platform
@@ -140,8 +161,14 @@ class OGView(View):
         # cached (max-age=600) -- strip credential/PII query params a
         # shared tracking link may carry (token/phone/code/...), keep
         # benign params (lang, utm_*) for the canonical/redirect.
-        if "?" in path:
-            _base, _qs = path.split("?", 1)
+        # Heavy47-D: the base path itself can carry a bearer/phone
+        # segment (/track/<token>, /customers/<phone>) into the
+        # public-cached canonical -- only query params were
+        # stripped. Same segment scrub as the request log.
+        from config.logging_utils import redact_path as _redact_path
+        _base, _sep, _qs = path.partition("?")
+        _base = _redact_path(_base)
+        if _sep:
             # Heavy45-D: exact-key drop missed tracking_token /
             # access_token / voucher / delivery_code respellings
             # and ;-joined params hid inside the previous value;
@@ -175,14 +202,24 @@ class OGView(View):
             # previous value (log-scrub parity, heavy43-D).
             _qs = re.sub(r"\|(?=[A-Za-z_][\w.-]*=)", "&",
                          _qs.replace(";", "&"))
+            # Heavy47-D: dashed/dotted keys (pass-word, whats-app)
+            # dodged fragment substrings -- judge compacted too;
+            # benign-key PII values drop as well.
             _kept = [
                 (k, v) for k, v in parse_qsl(_qs, keep_blank_values=True)
                 # Heavy46-D: exact lat/lng/q (fragments would
                 # over-hit "related"/"plate").
                 if k.lower() not in ("t", "lat", "lng", "q")
                 and not any(f in k.lower() for f in _drop_fragments)
+                and not any(
+                    f.replace("_", "") in re.sub(
+                        r"[^a-z0-9]", "", k.lower())
+                    for f in _drop_fragments)
+                and not _og_value_is_pii(v)
             ]
             path = _base + (f"?{urlencode(_kept)}" if _kept else "")
+        else:
+            path = _base
         path = path.split("#", 1)[0]
 
         # ── 2. Determine host ─────────────────────────────────────────────────
