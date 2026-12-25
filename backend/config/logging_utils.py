@@ -79,12 +79,15 @@ _SENSITIVE_KEY_MARKERS = (
     "guest", "driver", "rider", "voucher", "coupon", "promo",
     "referral", "device", "fingerprint", "endpoint",
     "subscription", "webhook", "nonce",
+    # Heavy42-D: username/owner/client/member/geo/ip spellings.
+    "username", "user", "owner", "client", "member", "employee",
+    "visitor", "geo", "city",
 )
 
 
 def _is_sensitive_query_key(key) -> bool:
     lowered = str(key or "").strip().lower()
-    return lowered in SENSITIVE_QUERY_PARAMS or any(
+    return lowered in SENSITIVE_QUERY_PARAMS or lowered == "ip" or any(
         marker in lowered for marker in _SENSITIVE_KEY_MARKERS)
 _TOKEN_PATH_PREFIXES = (
     "/api/private-media/",
@@ -102,6 +105,9 @@ _TOKEN_PATH_PREFIXES = (
     "/ws/order/",
     "/track/",
     "/r/",
+    # Heavy42-D: SPA activation/reset token path segments.
+    "/activate/",
+    "/reset-password/",
 )
 REDACTED = "***"
 
@@ -176,7 +182,10 @@ def redact_query_string(raw_qs: str) -> str:
     if not raw_qs:
         return ""
     try:
-        pairs = parse_qsl(raw_qs, keep_blank_values=True)
+        # Heavy42-D: semicolon-joined params (;phone=...) hid the
+        # sensitive pair inside the previous value.
+        pairs = parse_qsl(
+            str(raw_qs).replace(";", "&"), keep_blank_values=True)
     except Exception:
         return ""
     return urlencode([

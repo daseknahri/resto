@@ -79,7 +79,8 @@ def _scrub_phone(text, phone) -> str:
                "6": "\u0666\u06f6", "7": "\u0667\u06f7",
                "8": "\u0668\u06f8", "9": "\u0669\u06f9"}
     for spelling in sorted(spellings, key=len, reverse=True):
-        pattern = r"\+?" + r"[\s\-()./]*".join(
+        # Heavy42-D: comma/colon/semicolon/underscore grouped echo.
+        pattern = r"\+?" + r"[\s\-()./_,;:]*".join(
             f"[{d}{_arabic[d]}]" for d in spelling)
         out = _re.sub(pattern, _mask_phone(phone), out)
     # Exact spellings last: replacing the bare digits first would

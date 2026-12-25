@@ -29,7 +29,7 @@ _DIGIT_RUN_RE = re.compile(
     r"\+?[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]"
     # Heavy41-D: slash/underscore-separated phones (06/12/34/56/78)
     # broke the run at every separator and stored verbatim.
-    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\s()./_-]{7,}"
+    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\s()./_,;:-]{7,}"
     r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]")
 
 
@@ -84,6 +84,20 @@ def mask_recipient(recipient) -> tuple[str, str]:
     raw = str(recipient or "").strip()
     if not raw:
         return "", ""
+    # Heavy42-D: a comma/colon-separated PHONE is one recipient,
+    # not a list; name+phone and wa.me links stored verbatim.
+    _wa = re.search(r"(?:wa\.me/|whatsapp\.com/send\?phone=)\+?(\d{7,15})", raw)
+    if _wa:
+        return _mask_phone_value(_wa.group(1)), recipient_hash_for(_wa.group(1))
+    if sum(ch.isdigit() for ch in raw) >= 7 and all(
+            ch.isdigit() or ch in "+-(). /_,;:" for ch in raw):
+        return _mask_phone_value(raw), recipient_hash_for(raw)
+    _name_phone = re.search(
+        r"\+?[\d][\d\s()./_,;:-]{6,}\d", raw)
+    if "@" not in raw and _name_phone and sum(
+            ch.isdigit() for ch in _name_phone.group(0)) >= 9:
+        return (_mask_phone_value(_name_phone.group(0)),
+                recipient_hash_for(_name_phone.group(0)))
     if "," in raw or ";" in raw:
         parts = [p.strip() for p in re.split(r"[,;]", raw) if p.strip()]
         # Heavy41-D: a mixed list (email + phone) failed the
@@ -117,6 +131,10 @@ def scrub_pii_text(text) -> str:
     """Mask email addresses and phone-like digit runs in free text."""
     raw = str(text or "")
     raw = _EMAIL_RE.sub(lambda m: _mask_email_value(m.group(0)), raw)
+    # Heavy42-D: [at]/(at) email respelling.
+    raw = re.sub(
+        r"[^\s/@]+(?:\[at\]|\(at\))([^\s/@]+\.[^\s/@]+)",
+        lambda m: "***@" + m.group(1).lower(), raw, flags=re.IGNORECASE)
 
     def _phone_sub(match):
         digits = ascii_phone_digits(match.group(0))

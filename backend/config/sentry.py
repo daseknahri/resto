@@ -41,7 +41,12 @@ _SENSITIVE_KEY_FRAGMENTS = (
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 # Heavy41-D: dotted / parenthesised / underscore / slash phone
 # respellings (06.12.34.56.78) dodged the space/hyphen alphabet.
-_PHONE_RE = re.compile(r"\+?\d[\d\s\-()./_]{7,}\d")
+_PHONE_RE = re.compile(r"\+?\d[\d\s\-()./_,;:]{7,}\d")
+# Heavy42-D: bearer/JWT/[at]-email free-text shapes rode verbatim.
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}")
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}")
+_AT_EMAIL_RE = re.compile(
+    r"[^\s/@]+(?:\[at\]|\(at\))([^\s/@]+\.[^\s/@]+)", re.IGNORECASE)
 # Heavy41-D: identity/bearer key PARTS (customer_name, delivery_code,
 # latitude, iban...) rode to Sentry verbatim -- only the fragment
 # list above was matched. Parts, not substrings, so innocent keys
@@ -54,6 +59,10 @@ _SENSITIVE_KEY_PARTS = frozenset({
     "guest", "driver", "rider", "licence", "license", "recipient",
     "contact", "private", "query", "keyword", "whatsapp", "code",
     "pin",
+    # Heavy42-D: username/account/wallet/voucher/device/person ids.
+    "username", "account", "wallet", "voucher", "coupon", "device",
+    "fingerprint", "owner", "client", "member", "employee", "staff",
+    "visitor", "ip", "geo", "city",
 })
 
 
@@ -62,7 +71,8 @@ def _is_sensitive_key(key) -> bool:
         return False
     # Heavy41-D: camelCase keys (customerName) split into parts too.
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
-    lowered = spaced.lower().replace("-", "_")
+    # Heavy42-D: dotted/space keys (customer.name) split too.
+    lowered = re.sub(r"[^a-z0-9]+", "_", spaced.lower()).strip("_")
     # URL-ish keys are redacted (path + query) in _scrub_value, not
     # scrubbed whole -- "query_string" must not match the "query"
     # part and lose its benign params.
@@ -83,6 +93,9 @@ def _scrub_text(value: str) -> str:
     from config.logging_utils import mask_email
 
     value = _EMAIL_RE.sub(lambda m: mask_email(m.group(0)), value)
+    value = _AT_EMAIL_RE.sub(lambda m: "***@" + m.group(1).lower(), value)
+    value = _BEARER_RE.sub("Bearer ***", value)
+    value = _JWT_RE.sub("***", value)
 
     def _phone_repl(match):
         digits = re.sub(r"\D", "", match.group(0))
@@ -98,11 +111,16 @@ def _scrub_value(key, value):
     if _is_sensitive_key(key):
         return "***"
     if isinstance(value, dict):
-        return {k: _scrub_value(k, v) for k, v in value.items()}
+        # Heavy42-D: PII can ride in the KEY itself
+        # ({"john@example.com": ...}); scrub string keys too.
+        return {(_scrub_text(k) if isinstance(k, str) else k):
+                _scrub_value(k, v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_scrub_value(None, v) for v in value]
     if isinstance(key, str) and isinstance(value, str):
-        lowered = key.lower().replace("-", "_")
+        # Heavy42-D: camelCase URL keys (requestUrl, queryString).
+        spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
+        lowered = re.sub(r"[^a-z0-9]+", "_", spaced.lower()).strip("_")
         if lowered == "query_string":
             from config.logging_utils import redact_query_string
             return redact_query_string(value)
@@ -115,6 +133,12 @@ def _scrub_value(key, value):
             return redact_url(value)
     if isinstance(value, str):
         return _scrub_text(value)
+    # Heavy42-D: bytes/Decimal PII is not str/int/float.
+    if isinstance(value, (bytes, bytearray)):
+        return _scrub_text(bytes(value).decode("utf-8", "replace"))
+    from decimal import Decimal
+    if isinstance(value, Decimal) and abs(value) >= 100_000_000:
+        return "***"
     # Heavy41-D: a numeric phone/account value under an innocent key
     # is not text, so _scrub_text never saw it.
     if isinstance(value, bool):

@@ -6,7 +6,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import ErrorDetail
 from django.utils import timezone
 
-from config.drf_fields import StrictModelSerializer
+from config.drf_fields import StrictCharField, StrictModelSerializer
 
 from .models import Plan, Profile, Tenant
 from .tiering import external_plan_code, plan_display_name, plan_entitlements
@@ -319,7 +319,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
     # Explicit CharField (not the model ChoiceField): legacy template values
     # "grid"/"list" must reach validate_menu_card_layout for normalisation
     # instead of failing choice validation on every whole-profile save.
-    menu_card_layout = serializers.CharField(required=False, allow_blank=True, max_length=10)
+    # Heavy42-D: numeric layout coerced to text before validation.
+    menu_card_layout = StrictCharField(required=False, allow_blank=True, max_length=10)
 
     class Meta:
         model = Profile
