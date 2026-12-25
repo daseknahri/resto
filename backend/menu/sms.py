@@ -78,11 +78,20 @@ def _scrub_phone(text, phone) -> str:
                "4": "\u0664\u06f4", "5": "\u0665\u06f5",
                "6": "\u0666\u06f6", "7": "\u0667\u06f7",
                "8": "\u0668\u06f8", "9": "\u0669\u06f9"}
+    # Heavy48-D: fullwidth / superscript / circled digit echoes
+    # and zero-width separators dodged the digit alphabet.
+    _extra = {"0": "\uff10\u2070\u24ea", "1": "\uff11\u00b9\u2460",
+              "2": "\uff12\u00b2\u2461", "3": "\uff13\u00b3\u2462",
+              "4": "\uff14\u2074\u2463", "5": "\uff15\u2075\u2464",
+              "6": "\uff16\u2076\u2465", "7": "\uff17\u2077\u2466",
+              "8": "\uff18\u2078\u2467", "9": "\uff19\u2079\u2468"}
     for spelling in sorted(spellings, key=len, reverse=True):
         # Heavy42-D: comma/colon/semicolon/underscore grouped echo.
         # Heavy43-D: */|/~ grouped echo.
-        pattern = r"\+?" + r"[\s\-()./_,;:|~*]*".join(
-            f"[{d}{_arabic[d]}]" for d in spelling)
+        pattern = r"\+?" + (
+            r"[\s\-()./_,;:|~*"
+            r"\u200b\u200c\u200d\ufeff\u2060\u00ad]*").join(
+            f"[{d}{_arabic[d]}{_extra[d]}]" for d in spelling)
         out = _re.sub(pattern, _mask_phone(phone), out)
     # Exact spellings last: replacing the bare digits first would
     # leave the "00" of an international echo behind.

@@ -53,22 +53,13 @@ _OG_CACHE_PATH_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_./?=&%:+~-]")
 def _og_value_is_pii(value) -> bool:
     """Heavy47-D: a benign OG param can carry PII in the VALUE
     (ref=<phone>, utm_source=<email>) into the public-cached
-    canonical; key-only dropping kept it."""
-    text = str(value or "").strip()
-    if not text:
-        return False
-    if "@" in text and "." in text.split("@", 1)[-1]:
-        return True
-    if re.fullmatch(r"[0-9a-fA-F]{32,}", text):
-        return True
-    digits = "".join(c for c in text if c.isdigit())
-    if len(digits) < 9:
-        return False
-    if all(c.isdigit() or c in "+()-. _,;:|~*\\" for c in text):
-        return True
-    match = re.search(r"(?:\d{1,3}[A-Za-z]){3,}\d", text)
-    return bool(match) and sum(
-        c.isdigit() for c in match.group(0)) >= 9
+    canonical; key-only dropping kept it. Heavy48-D: delegate to
+    the log-query value judge so (at)/(dot) / double-encoded
+    email, separator letter-phone, grouped-hex and embedded
+    phone-run values drop with the same alphabet."""
+    from config.logging_utils import _is_pii_query_value
+
+    return _is_pii_query_value(value)
 
 
 def _og_cache_key(tenant, path: str) -> str:
@@ -205,15 +196,20 @@ class OGView(View):
             # Heavy47-D: dashed/dotted keys (pass-word, whats-app)
             # dodged fragment substrings -- judge compacted too;
             # benign-key PII values drop as well.
+            # Heavy48-D: fullwidth/homoglyph keys
+            # (ｐａｓｓｗｏｒｄ=, tokеn=) dodged the ASCII
+            # fragment judge; fold before judging (log parity).
+            from config.logging_utils import fold_key_text as _fold
             _kept = [
                 (k, v) for k, v in parse_qsl(_qs, keep_blank_values=True)
                 # Heavy46-D: exact lat/lng/q (fragments would
                 # over-hit "related"/"plate").
-                if k.lower() not in ("t", "lat", "lng", "q")
-                and not any(f in k.lower() for f in _drop_fragments)
+                if _fold(k).lower() not in ("t", "lat", "lng", "q")
+                and not any(f in _fold(k).lower()
+                            for f in _drop_fragments)
                 and not any(
                     f.replace("_", "") in re.sub(
-                        r"[^a-z0-9]", "", k.lower())
+                        r"[^a-z0-9]", "", _fold(k).lower())
                     for f in _drop_fragments)
                 and not _og_value_is_pii(v)
             ]

@@ -82,9 +82,22 @@ def mask_recipient(recipient) -> tuple[str, str]:
     Single email/phone -> masked + hash. Comma list (admin alerts) ->
     each masked, no single hash. Anything else -> verbatim, no hash.
     """
-    raw = str(recipient or "").strip()
+    # Heavy48-D: fullwidth email (alice＠example.com) and
+    # zero-width spellings stored verbatim; fold before judging.
+    import unicodedata as _ud
+    raw = _ud.normalize("NFKC", "".join(
+        c for c in str(recipient or "")
+        if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad")).strip()
     if not raw:
         return "", ""
+    # Heavy48-D: letter-interleaved / separator letter-phone
+    # recipient (06a-12b-34c-56d-78) stored reconstructable.
+    _letter_phone = re.search(
+        r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d{1,3}", raw)
+    if _letter_phone and sum(
+            ch.isdigit() for ch in _letter_phone.group(0)) >= 9:
+        return (_mask_phone_value(_letter_phone.group(0)),
+                recipient_hash_for(_letter_phone.group(0)))
     # Heavy42-D: a comma/colon-separated PHONE is one recipient,
     # not a list; name+phone and wa.me links stored verbatim.
     _wa = re.search(r"(?:wa\.me/|whatsapp\.com/send\?phone=)\+?(\d{7,15})", raw)
@@ -93,8 +106,11 @@ def mask_recipient(recipient) -> tuple[str, str]:
     # Heavy43-D: [at]/[dot] email recipient stored verbatim; hash
     # the canonical address so erase/export still match.
     _at = re.search(
-        r"([^\s<>\[\]()@]+)\s*(?:\[at\]|\(at\))\s*"
-        r"([^\s<>\[\]()@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*)"
+        # Heavy48-D: hex-entity email recipient (alice&#x40;...)
+        # stored verbatim.
+        r"([^\s<>\[\]()@]+)\s*(?:\[at\]|\(at\)|&#x40;?|&#64;?)\s*"
+        r"([^\s<>\[\]()@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*"
+        r"|&#x2e;?|&#46;?)"
         r"([^\s<>\[\]()@.,;]+)", raw, re.IGNORECASE)
     if _at:
         _email = f"{_at.group(1)}@{_at.group(2)}.{_at.group(3)}".lower()
@@ -149,13 +165,26 @@ def mask_recipient(recipient) -> tuple[str, str]:
 
 def scrub_pii_text(text) -> str:
     """Mask email addresses and phone-like digit runs in free text."""
-    raw = str(text or "")
+    # Heavy48-D: zero-width/fullwidth spellings (alice＠...,
+    # 06\u200b12...) broke every shape below; fold first.
+    import unicodedata as _ud
+    raw = _ud.normalize("NFKC", "".join(
+        c for c in str(text or "")
+        if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad"))
     raw = _EMAIL_RE.sub(lambda m: _mask_email_value(m.group(0)), raw)
+    # Heavy48-D: separator letter-phone in detail/error text.
+    raw = re.sub(
+        r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d{1,3}",
+        lambda m: _mask_phone_value(m.group(0)) if sum(
+            ch.isdigit() for ch in m.group(0)) >= 9 else m.group(0),
+        raw)
     # Heavy42-D: [at]/(at) email respelling. Heavy43-D: spaced
     # [at]/[dot], %40 and &#64; spellings.
     raw = re.sub(
-        r"[^\s/@]+\s*(?:\[at\]|\(at\)|%40|&#64;)\s*"
-        r"([^\s/@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*)"
+        # Heavy48-D: hex-entity / no-semicolon entity spellings.
+        r"[^\s/@]+\s*(?:\[at\]|\(at\)|%2540|%40|&#64;?|&#x40;?)\s*"
+        r"([^\s/@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*"
+        r"|&#46;?|&#x2e;?)"
         r"([^\s/@.,;]+)",
         lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(),
         raw, flags=re.IGNORECASE)
