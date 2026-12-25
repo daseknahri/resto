@@ -114,9 +114,24 @@ class LocalizedProfileContentMixin:
                     f"{field_label} translation locale must be like 'en', 'fr', or 'ar'.",
                     code="i18n_map_invalid",
                 )
-            text = str(raw_text or "").strip()
+            # Next57 A fresh: a non-string translation str()-coerced
+            # ("['x']" / "True" / "123" stored as the translated
+            # text) and duplicate normalised locales overwrote --
+            # the settings-import lane refused both (next40/next47),
+            # the profile lane did not. Blank/None still drops.
+            if raw_text is not None and not isinstance(raw_text, str):
+                raise serializers.ValidationError(
+                    f"{field_label} translation for '{locale}' must be text.",
+                    code="i18n_map_invalid",
+                )
+            text = (raw_text or "").strip()
             if not text:
                 continue
+            if locale in cleaned:
+                raise serializers.ValidationError(
+                    f"{field_label} has duplicate locale '{locale}'.",
+                    code="i18n_map_invalid",
+                )
             if len(text) > max_length:
                 raise serializers.ValidationError(
                     f"{field_label} translation for '{locale}' must be {max_length} characters or fewer.",
@@ -710,9 +725,34 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
             if not isinstance(raw_entry, dict):
                 raise serializers.ValidationError("Business hours day entry must be an object.", code="hours_schedule_invalid")
 
-            enabled = bool(raw_entry.get("enabled", False))
-            open_time = str(raw_entry.get("open", "") or "").strip()
-            close_time = str(raw_entry.get("close", "") or "").strip()
+            # Next57 A fresh: bool("false") opened a closed day,
+            # duplicate normalised days overwrote, unknown entry
+            # keys were ignored and non-string times coerced.
+            if set(raw_entry) - {"enabled", "open", "close"}:
+                raise serializers.ValidationError(
+                    "Business hours day entry has unknown keys.",
+                    code="hours_schedule_invalid",
+                )
+            if day in cleaned:
+                raise serializers.ValidationError(
+                    f"Business hours day '{day}' is duplicated.",
+                    code="hours_schedule_invalid",
+                )
+            enabled = raw_entry.get("enabled", False)
+            if not isinstance(enabled, bool):
+                raise serializers.ValidationError(
+                    "Business hours 'enabled' must be true or false.",
+                    code="hours_schedule_invalid",
+                )
+            for _key in ("open", "close"):
+                _val = raw_entry.get(_key, "")
+                if _val is not None and not isinstance(_val, str):
+                    raise serializers.ValidationError(
+                        f"Business hours '{_key}' must be text.",
+                        code="hours_schedule_invalid",
+                    )
+            open_time = (raw_entry.get("open", "") or "").strip()
+            close_time = (raw_entry.get("close", "") or "").strip()
 
             if enabled:
                 if not _TIME_RE.match(open_time):
