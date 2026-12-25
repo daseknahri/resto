@@ -187,6 +187,18 @@ def plan_not_sellable_reason(plan) -> str | None:
         and billing_period.strip().lower() != "monthly"
     ):
         return "plan_period_unsupported"
+    # Next72 A fresh: Decimal(str(...)) coerced respelled stored
+    # text (underscore 9_9, exponent 9.9e1, Arabic-Indic/fullwidth
+    # digits), so a drifted price read as sellable while
+    # plan_amount (next71) reads the same text as 0.00 unpriced --
+    # a sellable-but-unpriced tier. Plain decimal text only for
+    # string prices; numbers/Decimal unchanged.
+    if isinstance(price, str):
+        _text = price.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return "plan_unpriced"
     try:
         from decimal import Decimal
 
