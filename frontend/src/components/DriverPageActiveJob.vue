@@ -262,13 +262,13 @@
                 v-if="job.restaurant_phone"
                 :href="`tel:${job.restaurant_phone}`"
                 class="flex items-center gap-3 rounded-xl border border-amber-700/50 bg-amber-900/15 px-3 py-3 transition-colors hover:border-amber-600/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
-                :aria-label="`${t('driver.callRestaurant')}: ${job.restaurant_name || job.restaurant_phone}`"
+                :aria-label="`${t(callLabelKey(job.business_type))}: ${job.restaurant_name || job.restaurant_phone}`"
               >
                 <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/15">
                   <AppIcon name="phone" class="h-4 w-4 text-amber-300" aria-hidden="true" />
                 </span>
                 <div class="min-w-0 flex-1">
-                  <p class="text-[11px] uppercase tracking-wider text-slate-500">{{ t('driver.callRestaurant') }}</p>
+                  <p class="text-[11px] uppercase tracking-wider text-slate-500">{{ t(callLabelKey(job.business_type)) }}</p>
                   <p class="truncate text-sm text-slate-200" :title="job.restaurant_name || job.restaurant_phone || undefined">{{ job.restaurant_name || job.restaurant_phone }}</p>
                 </div>
                 <span class="shrink-0 text-xs font-semibold text-amber-300">{{ t('driver.call') }}</span>
@@ -323,6 +323,7 @@ import AppIcon from './AppIcon.vue';
 import DriverJobActionsPanel from './DriverJobActionsPanel.vue';
 import { amountDue, isReturning, noShowEvidence } from '../lib/deliveryWaveDb';
 import { dropoffDetailLines } from '../lib/deliveryWaveDc';
+import { callLabelKey } from '../lib/deliveryVocab';
 import { useI18n } from '../composables/useI18n';
 
 const { t } = useI18n();

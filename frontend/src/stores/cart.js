@@ -787,6 +787,10 @@ export const useCartStore = defineStore("cart", {
             slug,
             name: String(raw?.name || raw?.dish_name || "").trim(),
             qty: clampQty(raw?.qty ?? 1),
+            // Heavy44 C: keep the kg amount of a past weight line;
+            // dropping it re-seeded 1 piece at the per-kg price.
+            qty_decimal: Number(raw?.qty_decimal) > 0
+              ? Number(raw.qty_decimal) : null,
             note: typeof raw?.note === "string" ? raw.note : "",
             orig_price: Number.isFinite(origPrice) ? origPrice : null,
             option_ids: normalizeOptionIds(optionIds),
@@ -840,6 +844,14 @@ export const useCartStore = defineStore("cart", {
             price: currentPrice,
             currency: res.currency || "MAD",
             qty: line.qty,
+            // Heavy44 C: resolver shop knobs -- weight lines keep
+            // their kg, pack lines snap to min/step in normalize.
+            selling_mode: res.selling_mode || "piece",
+            qty_decimal: line.qty_decimal,
+            unit_step: res.unit_step,
+            min_qty: res.min_qty,
+            pack_min_qty: res.pack_min_qty,
+            pack_step_qty: res.pack_step_qty,
             note: line.note,
             option_ids: validOptionIds,
             option_labels: line.option_labels,
@@ -877,6 +889,16 @@ export const useCartStore = defineStore("cart", {
               price: Number(item.price || 0),
               currency: String(item.currency || currency || "MAD"),
               qty: Number(item.qty || 1),
+              // Heavy44 C: reorder from recent orders needs the
+              // weight/pack shape, not just piece qty.
+              qty_decimal: Number(item.qty_decimal) > 0
+                ? Number(item.qty_decimal) : null,
+              selling_mode: typeof item.selling_mode === "string"
+                ? item.selling_mode : "piece",
+              unit_step: item.unit_step ?? null,
+              min_qty: item.min_qty ?? null,
+              pack_min_qty: item.pack_min_qty ?? null,
+              pack_step_qty: item.pack_step_qty ?? null,
               note: String(item.note || ""),
               option_ids: Array.isArray(item.option_ids) ? item.option_ids : [],
               option_labels: Array.isArray(item.option_labels) ? item.option_labels : [],
