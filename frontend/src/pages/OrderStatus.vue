@@ -44,7 +44,7 @@
       <AppIcon name="info" class="mx-auto h-10 w-10 text-slate-500" aria-hidden="true" />
       <p class="text-base font-semibold text-slate-100">{{ t("orderStatus.notFound") }}</p>
       <RouterLink :to="{ name: 'menu' }" class="ui-btn-outline inline-flex px-5 py-2.5 text-sm">
-        {{ t("orderStatus.backToMenu") }}
+        {{ t(backToCatalogLabelKey(tenant.businessType)) }}
       </RouterLink>
     </div>
 
@@ -198,7 +198,7 @@
         <p class="text-2xl font-bold text-red-200">{{ t("orderStatus.cancelledTitle") }}</p>
         <p class="mt-1.5 text-sm text-red-100/80">{{ t("orderStatus.cancelledBody") }}</p>
         <RouterLink :to="{ name: 'menu' }" class="mt-4 ui-btn-primary inline-flex items-center justify-center px-5 py-2 text-sm">
-          {{ t("orderStatus.backToMenu") }}
+          {{ t(backToCatalogLabelKey(tenant.businessType)) }}
         </RouterLink>
       </div>
 
@@ -789,7 +789,7 @@
             {{ t("orderStatus.reorder") }}
           </button>
           <RouterLink :to="{ name: 'menu' }" class="ui-btn-outline inline-flex px-4 py-2 text-sm">
-            {{ t("orderStatus.backToMenu") }}
+            {{ t(backToCatalogLabelKey(tenant.businessType)) }}
           </RouterLink>
         </div>
       </div>
@@ -830,7 +830,7 @@ import api from "../lib/api";
 import { getNumberFormat } from "../lib/intlFormatters";
 import { readTrackingToken, storeTrackingToken } from "../lib/trackingToken";
 import { customerStatusKey } from "../lib/orderStatusMeta";
-import { contactLabelKey, pickupLabelKey, whatsappLabelKey } from "../lib/deliveryVocab";
+import { backToCatalogLabelKey, contactLabelKey, pickupLabelKey, whatsappLabelKey } from "../lib/deliveryVocab";
 import { isShopBusinessType } from "../lib/verticals";
 
 const props = defineProps({

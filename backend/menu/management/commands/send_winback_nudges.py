@@ -344,7 +344,12 @@ class Command(BaseCommand):
                 push_url = f"/order/{tenant.slug}"
                 custom_msg = (profile.winback_message or "").strip()
                 title = f"We miss you at {tenant_name}!"
-                body = custom_msg or f"It's been a while — come back and order from {tenant_name}. We'd love to see you again!"
+                # Heavy50 C: a medicine-named winback message falls
+                # back to the generic body (push + email broadcast).
+                from menu.pharmacy_guard import safe_broadcast_text
+                body = safe_broadcast_text(
+                    custom_msg,
+                    f"It's been a while — come back and order from {tenant_name}. We'd love to see you again!")
 
                 self.stdout.write(
                     f"  {tenant.slug} ({day_str}): {len(audience)} nudge(s) to send"
