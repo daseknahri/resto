@@ -358,19 +358,24 @@ _PUBLIC_PROFILE_FIELDS = frozenset({
     "google_maps_url", "reservation_url", "facebook_url",
     "instagram_url", "tiktok_url", "primary_color", "secondary_color",
     "language", "logo_url", "hero_url",
-    "delivery_enabled", "delivery_provider",
-    "account_required_pickup_delivery",
+    "delivery_enabled",
     "delivery_fee", "delivery_base_fee", "delivery_per_km",
     "delivery_free_over", "delivery_radius_km",
     "delivery_minimum_order", "delivery_zone_description",
-    "platform_delivery_enabled", "cod_enabled", "guest_cod_enabled",
+    "guest_cod_enabled",
     "timezone", "receipt_message",
     "menu_theme", "menu_card_layout",
     "cuisine_type", "city", "lat", "lng",
     "price_tier", "tags",
-    "max_covers_per_slot", "slot_duration_minutes",
+    "max_covers_per_slot",
     "is_open", "is_open_now", "is_menu_temporarily_disabled",
-    "menu_disabled_note", "is_menu_published",
+    "menu_disabled_note",
+    # Heavy52 C: delivery_provider / platform_delivery_enabled /
+    # account_required_pickup_delivery / cod_enabled /
+    # slot_duration_minutes / is_menu_published are owner ops /
+    # listing state no public surface reads (eligibility endpoints
+    # are authoritative for COD/account rules); they shipped to
+    # anonymous /api/meta/ callers. Owner/staff keep full profile.
     # Heavy51 C: vat_rate/vat_label are owner fiscal setup,
     # directory_opt_in/published_at are owner listing state --
     # none is read by a public surface; they shipped to anonymous
@@ -443,7 +448,9 @@ def _redact_meta_payload(payload, tier: str):
             public_profile_copy, public_profile_tags)
         for _field in ("description", "menu_disabled_note",
                        "receipt_message",
-                       "delivery_zone_description"):
+                       "delivery_zone_description",
+                       # Heavy52 C: legacy business-hours copy.
+                       "business_hours"):
             if _field in profile:
                 profile[_field] = public_profile_copy(
                     profile.get(_field))
@@ -452,6 +459,11 @@ def _redact_meta_payload(payload, tier: str):
             profile["description_i18n"] = {
                 k: public_profile_copy(v)
                 for k, v in _desc_i18n.items()}
+        _hours_i18n = profile.get("business_hours_i18n")
+        if isinstance(_hours_i18n, dict):
+            profile["business_hours_i18n"] = {
+                k: public_profile_copy(v)
+                for k, v in _hours_i18n.items()}
         if "tags" in profile:
             profile["tags"] = public_profile_tags(profile.get("tags"))
         payload["profile"] = profile

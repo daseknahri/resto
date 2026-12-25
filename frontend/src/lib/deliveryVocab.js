@@ -242,6 +242,44 @@ export function catalogKickerKey(businessType) {
     : 'menu.kicker';
 }
 
+/**
+ * Heavy52 C: shop vocab round 7. Marketplace search hint/browse
+ * read "dishes", the auto-promo row read "Restaurant offer",
+ * wallet-unavailable copy read "call the restaurant" and the
+ * guest-COD body read "before we start cooking" for shops. Shops
+ * reuse existing neutral copy; restaurant, cafe and blank/legacy
+ * keep theirs.
+ */
+export function searchNoMatchHintKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'mktMenu.noMatchDish'
+    : 'mktMenu.noMatchHint';
+}
+
+export function browseAllLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'vocabulary.shop.catalog'
+    : 'mktMenu.browseAll';
+}
+
+export function autoPromoLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'cartPage.promoDiscount'
+    : 'mktMenu.autoPromoDiscount';
+}
+
+export function walletUnavailableLabelKey(businessType, restaurantKey) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'customerAccount.walletUnavailableBody'
+    : restaurantKey;
+}
+
+export function guestCodBodyKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'cartPage.guestCodConfirmCallNote'
+    : 'cartPage.guestCodBody';
+}
+
 export function ownerOrderLabelKey(businessType, variant) {
   const shop = isShopBusinessType((businessType || '').toLowerCase());
   if (variant === 'start') {

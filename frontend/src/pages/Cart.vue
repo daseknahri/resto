@@ -136,7 +136,7 @@
             <!-- Guest COD identity: name + phone for the confirmation call -->
             <div v-if="guestMode || whatsappGuestMode" class="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3" data-testid="guest-cod-panel">
               <p class="text-sm font-semibold text-emerald-200">{{ isMenuOnlyMode ? t('cartPage.menuOnlyTitle') : t('cartPage.guestCodTitle') }}</p>
-              <p class="text-[13px] leading-relaxed text-slate-300">{{ isMenuOnlyMode ? t('cartPage.menuOnlyBody') : t('cartPage.guestCodBody') }}</p>
+              <p class="text-[13px] leading-relaxed text-slate-300">{{ isMenuOnlyMode ? t('cartPage.menuOnlyBody') : t(guestCodBodyKey(tenant.businessType)) }}</p>
               <label class="block space-y-1">
                 <span class="text-xs font-medium text-slate-300">{{ t('cartPage.guestCodName') }}</span>
                 <input id="cart-guest-name" v-model.trim="customerNameModel" type="text" maxlength="120" class="ui-input" autocomplete="name" :aria-invalid="fieldErrors.customer_name ? 'true' : undefined" :aria-describedby="fieldErrors.customer_name ? 'cart-guest-name-error' : undefined" @input="clearFieldError('customer_name')" />
@@ -664,7 +664,7 @@
                   <p class="text-xs font-semibold" :class="!walletUnavailable && walletCoversTotal ? 'text-emerald-300' : 'text-amber-300'">
                     {{ t(walletUnavailable ? 'cartPage.walletUnavailableShort' : 'cartPage.payFromWalletTitle') }}
                   </p>
-                  <p class="text-[11px] text-slate-400">{{ walletUnavailable ? t('cartPage.walletUnavailable') : t('cartPage.payWithCreditsBalance', { balance: walletBalance }) }}</p>
+                  <p class="text-[11px] text-slate-400">{{ walletUnavailable ? t(walletUnavailableLabelKey(tenant.businessType, 'cartPage.walletUnavailable')) : t('cartPage.payWithCreditsBalance', { balance: walletBalance }) }}</p>
                 </div>
                 <AppIcon :name="!walletUnavailable && walletCoversTotal ? 'check' : 'info'" class="h-4 w-4 shrink-0" :class="!walletUnavailable && walletCoversTotal ? 'text-emerald-400' : 'text-amber-400'" />
               </div>
@@ -1041,7 +1041,7 @@ import { pickBestAutoPromo, promoDiscountAmount, promoMeetsMinimum } from '../li
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { storeTrackingToken, trackingQuery } from '../lib/trackingToken';
 import { isQuoteLine } from '../lib/shopCatalog';
-import { catalogUnavailableLabelKey, contactMissingLabelKey, unpublishedCatalogLabelKey, whatsappConfirmNoteKey, whatsappContactKey } from '../lib/deliveryVocab';
+import { catalogUnavailableLabelKey, contactMissingLabelKey, guestCodBodyKey, unpublishedCatalogLabelKey, walletUnavailableLabelKey, whatsappConfirmNoteKey, whatsappContactKey } from '../lib/deliveryVocab';
 import { useVocabulary } from '../composables/useVocabulary';
 
 const router = useRouter();
@@ -2223,7 +2223,7 @@ const validateForm = () => {
   // customer chose trusted cash-on-handover).
   if (!isMenuOnlyMode.value && customerStore.isAuthenticated && requiresPrepay.value && !codChosen.value && orderGrandTotal.value > 0 && (walletUnavailable.value || walletBalance.value < orderGrandTotal.value)) {
     toast.show(walletUnavailable.value
-      ? t('cartPage.walletUnavailable')
+      ? t(walletUnavailableLabelKey(tenant.businessType, 'cartPage.walletUnavailable'))
       : t('cartPage.walletTopUpRequired', {
         balance: formatPrice(walletBalance.value),
         total: formatPrice(orderGrandTotal.value),
@@ -2499,7 +2499,7 @@ const mapOrderApiError = (err, fallback) => {
     return t('cartPage.guestCodCapExceeded', { amount: formatPrice(Number(data?.cap) || guestCodCap.value) });
   }
   if (code === 'wallet_real_money_disabled') {
-    return t('cartPage.walletUnavailable');
+    return t(walletUnavailableLabelKey(tenant.businessType, 'cartPage.walletUnavailable'));
   }
   if (code === 'guest_cod_contact_required') return t('cartPage.guestCodContactRequired');
   if (code === 'guest_cod_address_required') return t('cartPage.guestCodAddressRequired');

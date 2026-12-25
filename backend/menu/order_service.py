@@ -364,7 +364,9 @@ def resolve_available_dishes(slugs, *, now_local=None):
             **CUSTOMER_VISIBLE_DISH_FILTER,
         )
         .select_related("category")
-        .prefetch_related("combo_components__component", "option_groups__options")
+        .prefetch_related(
+            "combo_components__component__category__super_category",
+            "option_groups__options")
     }
     # A combo's own row can pass the availability gate above yet still be unmakeable because a
     # component dish is 86'd (``is_available=False``) or a finite component is sold out. The menu
@@ -384,7 +386,7 @@ def resolve_available_dishes(slugs, *, now_local=None):
     return {
         slug: d
         for slug, d in resolved.items()
-        if not _combo_component_unavailable(d)
+        if not _combo_component_unavailable(d, now_local=now_local)
         and not _dish_schedule_closed(d, now_local)
         and not is_quote_mode(d)
         and not is_price_on_request(d)
@@ -392,23 +394,29 @@ def resolve_available_dishes(slugs, *, now_local=None):
     }
 
 
-def _combo_component_unavailable(dish) -> bool:
-    """True when ``dish`` is a combo made unorderable by one of its components — ANY component with
-    ``is_available=False`` or finite ``stock_qty <= 0``.
+def _combo_component_unavailable(dish, now_local=None) -> bool:
+    """True when ``dish`` is a combo made unorderable by one of its
+    components.
 
-    Byte-for-byte the predicate of ``menu.serializers.MenuItemSerializer.get_combo_unavailable`` (the
-    display flag the client blocks on), so the order path and the menu agree on what a combo's
-    components make available. Relies on the ``combo_components__component`` prefetch done in
-    ``resolve_available_dishes`` (adds no queries), and degrades to "available" on any error exactly
-    as the display does, so it never rejects a combo the menu showed as orderable.
+    Heavy52 C: the predicate had drifted from the display flag
+    (heavy48/49): unpublished, category/section-paused,
+    schedule-closed and quote/service/on-request components read
+    orderable here and transacted at the combo's fixed price.
+    Shares menu.visibility.combo_component_unorderable with the
+    serializer + marketplace stamp. Relies on the
+    ``combo_components__component__category__super_category``
+    prefetch done in ``resolve_available_dishes`` / the WhatsApp
+    handoff fetch (adds no queries), and degrades to "available"
+    on any error exactly as the display does.
     """
     try:
         comps = dish.combo_components.all()
         if not comps:
             return False
+        from menu.visibility import combo_component_unorderable
         for cc in comps:
             comp = cc.component
-            if not comp.is_available:
+            if combo_component_unorderable(comp, now_local=now_local):
                 return True
             if comp.stock_qty is not None and comp.stock_qty <= 0:
                 return True

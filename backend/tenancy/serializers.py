@@ -652,8 +652,17 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
             self._refuse_medicine_copy(text, "Description")
         return cleaned
 
+    def validate_business_hours(self, value):
+        # Heavy52 C: business hours are free-text profile copy
+        # shipped in public meta and shown on the lead page -- a
+        # medicine named there advertised it online.
+        return self._refuse_medicine_copy(value, "Business hours")
+
     def validate_business_hours_i18n(self, value):
-        return self._validate_i18n_map(value, field_label="Business hours", max_length=1000)
+        cleaned = self._validate_i18n_map(value, field_label="Business hours", max_length=1000)
+        for text in (cleaned or {}).values():
+            self._refuse_medicine_copy(text, "Business hours")
+        return cleaned
 
     def validate_tags(self, value):
         # `tags` feeds the public marketplace filter (a list comprehension over it), so a

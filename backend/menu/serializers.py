@@ -626,10 +626,6 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
 
             for cc in comps:
                 comp = cc.component
-                if not comp.is_available:
-                    return True
-                if getattr(comp, "is_published", True) is False:
-                    return True
                 qty = cc.qty if isinstance(cc.qty, int) \
                     and not isinstance(cc.qty, bool) and cc.qty > 0 else 1
                 if comp.stock_qty is not None and comp.stock_qty < qty:
@@ -653,6 +649,15 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
                 else:
                     probe.category = None
                 probe.combo_components = []
+                # Heavy52 C: paused/unpublished category or section,
+                # schedule-closed and quote/on-request components
+                # read available while checkout refuses them (or
+                # transacted request-only products at combo price).
+                # Category judged only when loaded (probe above).
+                from .visibility import combo_component_unorderable
+                if combo_component_unorderable(
+                        probe, now_local=self._schedule_now_local()):
+                    return True
                 if product_block_reason(probe):
                     return True
             return False
