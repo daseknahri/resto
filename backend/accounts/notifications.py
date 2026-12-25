@@ -34,8 +34,11 @@ _DIGIT_RUN_RE = re.compile(
     r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079"
     # Heavy50-D: caret/percent/ampersand/equals/at/degree and
     # unicode-dash phone separators.
+    # Heavy51-D: plus/bang/dollar/question/angle/bracket/brace/
+    # times/divide/section/ellipsis/backslash separators.
     r"\s()./_,;:|~*#^%&=@\u00b0\u2010\u2011\u2212"
-    r"\u2013\u2014\u2022\u00b7'-]{7,}"
+    r"\u2013\u2014\u2022\u00b7'+!$?<>\[\]{}"
+    r"\u00d7\u00f7\u00a7\u2026\\-]{7,}"
     r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]")
 
 
@@ -64,7 +67,14 @@ def _mask_email_value(raw: str) -> str:
     # Heavy41-D: display-name "<john@example.com>" left the closing
     # bracket on the stored domain.
     domain = raw.rsplit("@", 1)[1].strip().lower().rstrip(">).,;]")
-    return f"***@{domain}" if domain else "***"
+    # Heavy51-D: IP-literal / unicode domain stored verbatim
+    # (***@[192.168.1.1) -- only a hostname shape stays, log
+    # mask_email parity.
+    if not domain or any(
+            not (c.isascii() and (c.isalnum() or c in ".-"))
+            for c in domain):
+        return "***"
+    return f"***@{domain}"
 
 
 def _mask_phone_value(raw: str) -> str:
@@ -90,9 +100,18 @@ def mask_recipient(recipient) -> tuple[str, str]:
     # Heavy48-D: fullwidth email (alice＠example.com) and
     # zero-width spellings stored verbatim; fold before judging.
     import unicodedata as _ud
+    # Heavy51-D: bidi/format marks inside the recipient.
     raw = _ud.normalize("NFKC", "".join(
         c for c in str(recipient or "")
-        if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad")).strip()
+        if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad"
+        "\u200e\u200f\u061c\u202a\u202b\u202c\u202d"
+        "\u202e\u2064\u2066\u2067\u2068\u2069\u180e")).strip()
+    # Heavy51-D: leading-zero/named entities contain the list
+    # separators themselves; decode before judging/splitting.
+    raw = re.sub(r"&#0*64;?|&#x0*40;?|&commat;?", "@", raw,
+                 flags=re.IGNORECASE)
+    raw = re.sub(r"&#0*46;?|&#x0*2e;?|&period;?", ".", raw,
+                 flags=re.IGNORECASE)
     # Heavy49-D: ideographic full stop in an email domain.
     raw = raw.replace("\u3002", ".").replace("\uff61", ".")
     # Heavy50-D: literal unicode/hex escape recipient
@@ -110,7 +129,8 @@ def mask_recipient(recipient) -> tuple[str, str]:
     # Heavy48-D: letter-interleaved / separator letter-phone
     # recipient (06a-12b-34c-56d-78) stored reconstructable.
     _letter_phone = re.search(
-        r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d{1,3}", raw)
+        r"(?:\d{1,3}[A-Za-z][-_ #.^+$!?<>\[\]{}"
+        r"\u00d7\u00f7\u00a7\u2026\\]?){3,}\d{1,3}", raw)
     if _letter_phone and sum(
             ch.isdigit() for ch in _letter_phone.group(0)) >= 9:
         return (_mask_phone_value(_letter_phone.group(0)),
@@ -135,14 +155,40 @@ def mask_recipient(recipient) -> tuple[str, str]:
         # Heavy48-D: hex-entity email recipient (alice&#x40;...)
         # stored verbatim.
         # Heavy50-D: named-entity recipient (&commat;/&period;).
-        r"([^\s<>\[\]()@]+)\s*(?:\[at\]|\(at\)|\{at\}|&#x40;?"
-        r"|&#64;?|&commat;?)\s*"
+        # Heavy51-D: angle <at>/<dot> recipient.
+        r"([^\s<>\[\]()@]+)\s*(?:\[at\]|\(at\)|\{at\}|<at>"
+        r"|&#x0*40;?|&#0*64;?|&commat;?)\s*"
         r"([^\s<>\[\]()@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*"
-        r"|\s*\{dot\}\s*|&#x2e;?|&#46;?|&period;?)"
+        r"|\s*\{dot\}\s*|\s*<dot>\s*|&#x0*2e;?|&#0*46;?"
+        r"|&period;?)"
         r"([^\s<>\[\]()@.,;]+)", raw, re.IGNORECASE)
     if _at:
         _email = f"{_at.group(1)}@{_at.group(2)}.{_at.group(3)}".lower()
         return _mask_email_value(_email), recipient_hash_for(_email)
+    # Heavy51-D: slug email recipient (alice-at-example-dot-com /
+    # alice_at_example_dot_com / alice-at-example-com) and
+    # triple-percent recipient stored verbatim.
+    _slug = re.search(
+        r"([A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*)[-_]at[-_]"
+        r"([A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*?)[-_](?:dot[-_])?"
+        r"(com|net|org|io|info|biz)\b", raw, re.IGNORECASE) or re.search(
+        r"([A-Za-z0-9]+)[-_]at[-_]([A-Za-z0-9\-]+)\.([a-z]{2,})",
+        raw)
+    if _slug:
+        _email = (f"{_slug.group(1)}@"
+                  f"{_slug.group(2).replace('-', '.').replace('_', '.')}"
+                  f".{_slug.group(3)}").lower()
+        return _mask_email_value(_email), recipient_hash_for(_email)
+    if "%252540" in raw.lower():
+        from urllib.parse import unquote as _unquote
+        _decoded = raw
+        for _ in range(4):
+            _next = _unquote(_decoded)
+            if _next == _decoded:
+                break
+            _decoded = _next
+        if "@" in _decoded:
+            return mask_recipient(_decoded)
     # Heavy49-D: word-form (alice at example dot com) and
     # spaced-@ (alice @ example.com) recipients stored verbatim.
     # Heavy50-D: word-at literal dot, at-plus-dotword, spaced
@@ -169,17 +215,21 @@ def mask_recipient(recipient) -> tuple[str, str]:
         if len(_parts) > 1 and all(
                 sum(ch.isdigit() for ch in p) >= 9 and all(
                     ch.isdigit()
-                    or ch in "+-(). /_,;:|~*#^%&=@\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
+                    or ch in "+-(). /_,;:|~*#^%&=@!$?<>[]{}"
+                    "\\\u00d7\u00f7\u00a7\u2026\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
                     for ch in p)
                 for p in _parts):
             return ", ".join(mask_recipient(p)[0] for p in _parts), ""
     if sum(ch.isdigit() for ch in raw) >= 7 and all(
             ch.isdigit()
-            or ch in "+-(). /_,;:|~*#^%&=@\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
+            or ch in "+-(). /_,;:|~*#^%&=@!$?<>[]{}"
+            "\\\u00d7\u00f7\u00a7\u2026\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
             for ch in raw):
         return _mask_phone_value(raw), recipient_hash_for(raw)
     _name_phone = re.search(
-        r"\+?[\d][\d\s()./_,;:|~*#^%&=@\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'-]{6,}\d",
+        r"\+?[\d][\d\s()./_,;:|~*#^%&=@!$?<>\[\]{}"
+        r"\u00d7\u00f7\u00a7\u2026\\\u00b0\u2010\u2011"
+        r"\u2212\u2013\u2014\u2022\u00b7'-]{6,}\d",
         raw)
     if "@" not in raw and _name_phone and sum(
             ch.isdigit() for ch in _name_phone.group(0)) >= 9:
@@ -210,7 +260,8 @@ def mask_recipient(recipient) -> tuple[str, str]:
     # (erase/export miss). Mask both, hash the canonical form.
     if sum(ch.isdigit() for ch in unlabelled) >= 7 and all(
             ch.isdigit()
-            or ch in "+-(). /_|~*#^%&=@\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
+            or ch in "+-(). /_|~*#^%&=@!$?<>[]{}"
+            "\\\u00d7\u00f7\u00a7\u2026\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
             for ch in unlabelled):
         return _mask_phone_value(unlabelled), recipient_hash_for(unlabelled)
     return raw, ""
@@ -221,9 +272,17 @@ def scrub_pii_text(text) -> str:
     # Heavy48-D: zero-width/fullwidth spellings (alice＠...,
     # 06\u200b12...) broke every shape below; fold first.
     import unicodedata as _ud
+    # Heavy51-D: bidi/format marks inside detail/error text.
     raw = _ud.normalize("NFKC", "".join(
         c for c in str(text or "")
-        if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad"))
+        if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad"
+        "\u200e\u200f\u061c\u202a\u202b\u202c\u202d"
+        "\u202e\u2064\u2066\u2067\u2068\u2069\u180e"))
+    # Heavy51-D: leading-zero/named entities decode first.
+    raw = re.sub(r"&#0*64;?|&#x0*40;?|&commat;?", "@", raw,
+                 flags=re.IGNORECASE)
+    raw = re.sub(r"&#0*46;?|&#x0*2e;?|&period;?", ".", raw,
+                 flags=re.IGNORECASE)
     raw = raw.replace("\u3002", ".").replace("\uff61", ".")
     # Heavy50-D: literal escape email in detail/error text.
     raw = re.sub(
@@ -234,10 +293,17 @@ def scrub_pii_text(text) -> str:
     raw = re.sub(
         r"\\x([0-9a-fA-F]{2})",
         lambda m: chr(int(m.group(1), 16)), raw)
+    # Heavy51-D: quoted-local / IP-literal email first -- the
+    # plain regex below would leave the quoted local behind.
+    raw = re.sub(
+        r'\"[^\"]+\"@[^\s/@]+\.[A-Za-z]{2,}'
+        r"|[A-Za-z0-9._%+\-]+@\[[0-9.]+\]",
+        "***", raw)
     raw = _EMAIL_RE.sub(lambda m: _mask_email_value(m.group(0)), raw)
     # Heavy48-D: separator letter-phone in detail/error text.
     raw = re.sub(
-        r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d{1,3}",
+        r"(?:\d{1,3}[A-Za-z][-_ #.^+$!?<>\[\]{}"
+        r"\u00d7\u00f7\u00a7\u2026\\]?){3,}\d{1,3}",
         lambda m: _mask_phone_value(m.group(0)) if sum(
             ch.isdigit() for ch in m.group(0)) >= 9 else m.group(0),
         raw)
@@ -246,10 +312,14 @@ def scrub_pii_text(text) -> str:
     raw = re.sub(
         # Heavy48-D: hex-entity / no-semicolon entity spellings.
         # Heavy50-D: named-entity email in detail/error.
-        r"[^\s/@]+\s*(?:\[at\]|\(at\)|\{at\}|%2540|%40|&#64;?"
-        r"|&#x40;?|&commat;?)\s*"
+        # Heavy51-D: angle <at>/<dot>, leading-zero entity and
+        # triple-percent email in detail/error.
+        r"[^\s/@]+\s*(?:\[at\]|\(at\)|\{at\}|<at>"
+        r"|%252540|%2540|%40|&#0*64;?"
+        r"|&#x0*40;?|&commat;?)\s*"
         r"([^\s/@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*"
-        r"|\s*\{dot\}\s*|&#46;?|&#x2e;?|&period;?)"
+        r"|\s*\{dot\}\s*|\s*<dot>\s*|&#0*46;?|&#x0*2e;?"
+        r"|&period;?)"
         r"([^\s/@.,;]+)",
         lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(),
         raw, flags=re.IGNORECASE)
@@ -275,6 +345,21 @@ def scrub_pii_text(text) -> str:
         raw, flags=re.IGNORECASE)
     raw = re.sub(
         r"[A-Za-z0-9._%+\-]+\s+at\s+([A-Za-z0-9\-]+)\.([a-z]{2,})",
+        lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(),
+        raw)
+    # Heavy51-D: slug email and quoted-local/IP-literal email
+    # in detail/error (plain _EMAIL_RE above leaves the quoted
+    # local part / bracket domain behind).
+    raw = re.sub(
+        r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*[-_]at[-_]"
+        r"([A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*?)[-_](?:dot[-_])?"
+        r"(com|net|org|io|info|biz)\b",
+        lambda m: "***@" + (m.group(1).replace("-", ".")
+                            .replace("_", ".") + "."
+                            + m.group(2)).lower(),
+        raw, flags=re.IGNORECASE)
+    raw = re.sub(
+        r"[A-Za-z0-9]+[-_]at[-_]([A-Za-z0-9\-]+)\.([a-z]{2,})",
         lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(),
         raw)
 

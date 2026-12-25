@@ -191,6 +191,10 @@ class OGView(View):
                 # Heavy50-D: passphrase param rode into the
                 # public-cached canonical.
                 "passphrase",
+                # Heavy51-D: passkey/seed/mnemonic/master/
+                # recovery/hmac/digest params rode in too.
+                "passkey", "seed_phrase", "mnemonic",
+                "master_key", "recovery_key", "hmac", "digest",
             )
             # Heavy46-D: pipe-joined params hid inside the
             # previous value (log-scrub parity, heavy43-D).
@@ -201,6 +205,15 @@ class OGView(View):
                          flags=re.IGNORECASE)
             _qs = re.sub(r"&period;?", "%2E", _qs,
                          flags=re.IGNORECASE)
+            # Heavy51-D: leading-zero entities (log parity).
+            _qs = re.sub(r"&#0*64;?|&#x0*40;?", "%40", _qs,
+                         flags=re.IGNORECASE)
+            _qs = re.sub(r"&#0*46;?|&#x0*2e;?", "%2E", _qs,
+                         flags=re.IGNORECASE)
+            # Heavy51-D: semicolon grouped token (log parity).
+            _qs = re.sub(
+                r"[A-Za-z0-9]{4,}(?:;[A-Za-z0-9]{4,}){3,}",
+                lambda m: m.group(0).replace(";", "%3B"), _qs)
             _qs = re.sub(r"\|(?=[A-Za-z_][\w.-]*=)", "&",
                          _qs.replace(";", "&"))
             # Heavy47-D: dashed/dotted keys (pass-word, whats-app)

@@ -37,8 +37,21 @@ _HOMOGLYPHS = str.maketrans({
     "\u00f8": "o", "\u00d8": "O", "\u00e6": "a",
     "\u00c6": "A", "\u00f0": "d", "\u0111": "d",
     "\u0142": "l",
+    # Heavy51-D: IPA/dotless-i (p\u0131n, s\u0259cret, t\u0254ken),
+    # Cyrillic te/en/em/ve (\u0442oken, pho\u043de) and Armenian
+    # o (t\u0585ken) keys dodged the fold.
+    "\u0131": "i", "\u0259": "e", "\u0251": "a",
+    "\u025b": "e", "\u0254": "o",
+    "\u028a": "u", "\u0442": "t", "\u043d": "n",
+    "\u043c": "m", "\u0432": "b", "\u0585": "o",
+    "\u0578": "n",
 })
-_FORMAT_CHARS = "\u200b\u200c\u200d\ufeff\u2060\u00ad"
+# Heavy51-D: bidi/format marks (LRM/RLM/ALM, embeddings,
+# invisible plus) inside a key/email/phone dodged the strip.
+_FORMAT_CHARS = ("\u200b\u200c\u200d\ufeff\u2060\u00ad"
+                 "\u200e\u200f\u061c\u202a\u202b\u202c"
+                 "\u202d\u202e\u2064\u2066\u2067\u2068"
+                 "\u2069\u180e")
 # Heavy49-D: leet spellings (passw0rd, t0ken, ph0ne) dodged every
 # key judge. Leet folding is opt-in for KEY judging only: folding
 # a VALUE would eat the digits the phone-shape checks count.
@@ -214,6 +227,10 @@ _SENSITIVE_KEY_MARKERS = (
     "encryption_key", "signing_key",
     # Heavy50-D: passphrase key logged verbatim.
     "passphrase",
+    # Heavy51-D: passkey/seed/mnemonic/master/recovery/hmac/
+    # digest keys logged verbatim.
+    "passkey", "seed_phrase", "mnemonic", "master_key",
+    "recovery_key", "hmac", "digest",
 )
 
 # Heavy43-D: part-matched query keys (substring would over-hit:
@@ -272,7 +289,8 @@ def _is_pii_query_value(value) -> bool:
         lambda m: chr(int(m.group(1), 16)), text)
     # Heavy48-D: double-encoded (alice%2540example.com) and
     # (at)/(dot) / word at-dot email values under benign keys.
-    decoded = unquote(unquote(text))
+    # Heavy51-D: triple-encoded (alice%252540example.com) value.
+    decoded = unquote(unquote(unquote(text)))
     if "@" in decoded and "." in decoded.split("@", 1)[-1]:
         return True
     if re.search(r"[^\s/@]+\s*(?:\[at\]|\(at\)|\{at\})\s*[^\s/@]+"
@@ -296,6 +314,25 @@ def _is_pii_query_value(value) -> bool:
     if re.search(r"[A-Za-z0-9._%+\-]+\s+at\s+[A-Za-z0-9\-]+"
                  r"\.[a-z]{2,}", decoded):
         return True
+    # Heavy51-D: angle-bracket <at>/<dot>, slug at-dot/at-TLD and
+    # leading-zero entity emails under a benign key.
+    if re.search(r"[^\s/@]+\s*(?:<at>|&#0*64;?|&#x0*40;?)\s*"
+                 r"[^\s/@]+(?:\.|\s*<dot>\s*|&#0*46;?"
+                 r"|&#x0*2e;?)[^\s/@.]+", decoded, re.IGNORECASE):
+        return True
+    if re.search(r"[-_]at[-_].+[-_]dot[-_][A-Za-z]{2,}$",
+                 decoded, re.IGNORECASE):
+        return True
+    if re.search(r"[-_]at[-_].+[-_](?:com|net|org|io|info|biz)$",
+                 decoded, re.IGNORECASE):
+        return True
+    if re.search(r"[-_]at[-_][A-Za-z0-9\-]+\.[a-z]{2,}$", decoded):
+        return True
+    # Heavy51-D: semicolon/colon grouped token value.
+    if re.fullmatch(r"[A-Za-z0-9]{4,}(?:[;:][A-Za-z0-9]{4,}){3,}",
+                    text) and sum(
+            c.isalnum() for c in text) >= 32:
+        return True
     if re.fullmatch(r"[0-9a-fA-F]{32,}", text):
         return True
     # Heavy49-D: a standalone long mixed-alphanumeric token
@@ -318,14 +355,20 @@ def _is_pii_query_value(value) -> bool:
         return False
     # Heavy49-D: hash/en-dash/bullet/middot/apostrophe grouped
     # phones (06#12#..., 06\u201312\u2013...) dodged the separator set.
+        # Heavy51-D: plus/bang/dollar/question/angle/bracket/
+        # brace/times/divide/section/ellipsis separators.
     if all(c.isdigit()
-           or c in "+()-. _,;:|~*\\#^%&=@\u00b0\u2010\u2011"
-                   "\u2212\u2013\u2014\u2022\u00b7'"
+           or c in "+()-. _,;:|~*\\#^%&=@!$?<>[]{}"
+                   "\u00d7\u00f7\u00a7\u2026\u00b0\u2010"
+                   "\u2011\u2212\u2013\u2014\u2022\u00b7'"
            for c in text):
         return True
     # Heavy48-D: separator letter-phone (06a-12b-34c-56d-78).
     # Heavy50-D: hash/space/dot separator letter-phone.
-    match = re.search(r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d", text)
+    # Heavy51-D: caret/plus/bang separator letter-phone.
+    match = re.search(
+        r"(?:\d{1,3}[A-Za-z][-_ #.^+$!?<>\[\]{}"
+        r"\u00d7\u00f7\u00a7\u2026\\]?){3,}\d", text)
     return bool(match) and sum(
         c.isdigit() for c in match.group(0)) >= 9
 _TOKEN_PATH_PREFIXES = (
@@ -386,13 +429,19 @@ def redact_path(path: str) -> str:
     # (06%12%34%56%78) decodes to control/digit soup (%34 is
     # "4") and dodged the decoded-segment judge, logging the
     # original verbatim. Judge raw segments first.
-    _raw_segs = str(path).replace("\\", "/").split("/")
+    # Heavy51-D: backslash-grouped phone segment -- judge the
+    # raw segment before backslashes fold to separators.
+    _raw_segs = str(path).split("/")
     _raw_changed = False
     for _i, _seg in enumerate(_raw_segs):
         if sum(c.isdigit() for c in _seg) >= 9 and all(
                 c.isdigit()
-                or c in "+()-. _,;:|~*#^%&=@\u00b0\u2010\u2011"
-                        "\u2212\u2013\u2014\u2022\u00b7'"
+                # Heavy51-D: bang/angle/bracket/times separators
+                # and backslash phone segment.
+                or c in "+()-. _,;:|~*#^%&=@!$?<>[]{}"
+                        "\\\u00d7\u00f7\u00a7\u2026\u00b0"
+                        "\u2010\u2011\u2212\u2013\u2014"
+                        "\u2022\u00b7'"
                 for c in _seg):
             _raw_segs[_i] = REDACTED
             _raw_changed = True
@@ -432,14 +481,23 @@ def redact_path(path: str) -> str:
             continue
         _digits = "".join(c for c in _seg if c.isdigit())
         _letter_seg = re.search(
-            r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d", _seg)
+            r"(?:\d{1,3}[A-Za-z][-_ #.^+$!?<>\[\]{}"
+            r"\u00d7\u00f7\u00a7\u2026\\]?){3,}\d", _seg)
         if ("@" in _seg or re.search(
-                r"[^\s/@]+(?:\[at\]|\(at\)|\{at\})[^\s/@]+", _seg,
+                # Heavy51-D: angle <at> and slug at-dot segment.
+                r"[^\s/@]+(?:\[at\]|\(at\)|\{at\}|<at>)[^\s/@]+"
+                r"|[-_]at[-_].+[-_]dot[-_]", _seg,
                 re.IGNORECASE)
                 # Heavy49-D: long mixed token segment.
                 or (re.fullmatch(r"[A-Za-z0-9_+/=.~-]{32,}", _seg)
                     and any(c.isdigit() for c in _seg)
                     and any(c.isalpha() for c in _seg))
+                # Heavy51-D: semicolon/colon grouped token
+                # segment.
+                or (re.fullmatch(
+                    r"[A-Za-z0-9]{4,}(?:[;:][A-Za-z0-9]{4,}){3,}",
+                    _seg) and sum(
+                    c.isalnum() for c in _seg) >= 32)
                 # Heavy48-D: separator letter-phone / grouped-hex
                 # token segment outside the token prefixes.
                 or (_letter_seg and sum(
@@ -453,8 +511,10 @@ def redact_path(path: str) -> str:
                 # original segment logged verbatim.
                 or (len(_digits) >= 9 and all(
                     c.isdigit() or ord(c) < 0x20
-                    or c in "+()-. _,;:|~*#^%&=@\u00b0\u2010"
-                            "\u2011\u2212\u2013\u2014\u2022\u00b7'"
+                    or c in "+()-. _,;:|~*#^%&=@!$?<>[]{}"
+                            "\\\u00d7\u00f7\u00a7\u2026"
+                            "\u00b0\u2010\u2011\u2212\u2013"
+                            "\u2014\u2022\u00b7'"
                     for c in _seg))):
             _segs[_i] = REDACTED
             _changed = True
@@ -488,6 +548,19 @@ def redact_query_string(raw_qs: str) -> str:
         _qs = re.sub(r"&commat;?", "%40", str(raw_qs),
                      flags=re.IGNORECASE)
         _qs = re.sub(r"&period;?", "%2E", _qs, flags=re.IGNORECASE)
+        # Heavy51-D: leading-zero entities (&#064;) and &equals;
+        # contain the separators themselves the same way.
+        _qs = re.sub(r"&#0*64;?|&#x0*40;?", "%40", _qs,
+                     flags=re.IGNORECASE)
+        _qs = re.sub(r"&#0*46;?|&#x0*2e;?", "%2E", _qs,
+                     flags=re.IGNORECASE)
+        _qs = re.sub(r"&equals;?|&#0*61;?|&#x0*3d;?", "%3D", _qs,
+                     flags=re.IGNORECASE)
+        # Heavy51-D: semicolon grouped token value -- its
+        # separators are param separators to the split below.
+        _qs = re.sub(
+            r"[A-Za-z0-9]{4,}(?:;[A-Za-z0-9]{4,}){3,}",
+            lambda m: m.group(0).replace(";", "%3B"), _qs)
         pairs = parse_qsl(
             re.sub(r"\|(?=[A-Za-z_][\w.-]*=)", "&",
                    _qs.replace(";", "&")),
