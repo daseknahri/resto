@@ -142,7 +142,8 @@ class DishBulkResetAvailabilityViewTests(SimpleTestCase):
         stock_call = mock_qs.filter.call_args_list[1]
         self.assertEqual(
             stock_call.kwargs,
-            {"id__in": [11, 12], "is_published": True, "stock_qty": 0},
+            {"id__in": [11, 12], "is_published": True, "stock_qty": 0,
+             "stock_auto_zeroed": True},  # heavy44-C marker
         )
         self.assertEqual(
             mock_qs.filter.return_value.update.call_args_list[1].kwargs,
