@@ -538,6 +538,11 @@ const fetchFlashSales = async () => {
 };
 
 const toggleFlashOptIn = async (fs) => {
+  // Heavy45-A: serialize like togglePromoActive (heavy42-A) — the single
+  // flashBusyId lock was overwritten by a second sale's toggle and
+  // cleared by the first toggle's finally, so the second sale could be
+  // re-toggled mid-POST from stale opted_in (duplicate opt-in/opt-out).
+  if (flashBusyId.value !== null) return;
   flashBusyId.value = fs.id;
   try {
     if (fs.opted_in) {
@@ -554,7 +559,7 @@ const toggleFlashOptIn = async (fs) => {
   } catch {
     toast.show(t('ownerPromotions.flashToggleFailed'), 'error');
   } finally {
-    flashBusyId.value = null;
+    if (flashBusyId.value === fs.id) flashBusyId.value = null;
   }
 };
 

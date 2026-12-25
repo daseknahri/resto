@@ -25,7 +25,9 @@
       <p v-if="loading && !items.length" class="px-4 py-8 text-center text-sm text-slate-400">
         {{ t('notifications.loading') }}
       </p>
-      <p v-else-if="error" class="px-4 py-8 text-center text-sm text-red-300">
+      <!-- Heavy45-A: only a first-load failure takes over the panel; a
+           load-more failure keeps the loaded list (error line below it). -->
+      <p v-else-if="error && !items.length" class="px-4 py-8 text-center text-sm text-red-300">
         {{ t('notifications.error') }}
       </p>
       <p v-else-if="!items.length" class="px-4 py-10 text-center text-sm text-slate-400">
@@ -62,6 +64,10 @@
           </component>
         </li>
       </ul>
+
+      <p v-if="error && items.length" class="px-4 pt-3 text-center text-xs text-red-300" role="alert">
+        {{ t('notifications.error') }}
+      </p>
 
       <div v-if="hasMore" class="px-4 py-3 text-center">
         <button
@@ -136,34 +142,54 @@ const relativeTime = (iso) => {
   return t("notifications.timeDays", { n: diffDay });
 };
 
+// Heavy45-A: sequence guard — a Load-more append started before a
+// refresh landed in the refreshed list (duplicates, regressed cursor),
+// and a stale failure flagged the current list. Only the latest call
+// applies. _readEpoch: a refresh started before mark-all-read resolved
+// after it and resurrected the unread badge/rows from its stale payload.
+let _inboxSeq = 0;
+let _readEpoch = 0;
 const fetchPage = async (before = null) => {
+  const seq = ++_inboxSeq;
+  const epoch = _readEpoch;
   loading.value = true;
   error.value = false;
   try {
     const params = {};
     if (before) params.before = before;
     const { data } = await api.get("/customer/notifications/", { params });
-    const rows = Array.isArray(data?.notifications) ? data.notifications : [];
+    if (seq !== _inboxSeq) return;
+    let rows = Array.isArray(data?.notifications) ? data.notifications : [];
+    let unread = Number(data?.unread_count || 0);
+    if (epoch !== _readEpoch) {
+      // Mark-all-read completed while this fetch was in flight; its
+      // payload predates the mark, so don't resurrect unread state.
+      rows = rows.map((n) => ({ ...n, is_read: true }));
+      unread = 0;
+    }
     if (before) items.value = items.value.concat(rows);
     else items.value = rows;
-    unreadCount.value = Number(data?.unread_count || 0);
+    unreadCount.value = unread;
     hasMore.value = !!data?.has_more;
     nextBefore.value = data?.next_before ?? null;
     emit("update-unread", unreadCount.value);
   } catch {
+    if (seq !== _inboxSeq) return;
     error.value = true;
   } finally {
-    loading.value = false;
+    if (seq === _inboxSeq) loading.value = false;
   }
 };
 
 const loadMore = () => {
+  if (loading.value) return;
   if (nextBefore.value != null) fetchPage(nextBefore.value);
 };
 
 const markAllRead = async () => {
   try {
     const { data } = await api.post("/customer/notifications/mark-read/", { ids: [] });
+    _readEpoch += 1; // Heavy45-A: invalidate pre-mark fetch payloads
     items.value = items.value.map((n) => ({ ...n, is_read: true }));
     unreadCount.value = Number(data?.unread_count || 0);
     emit("update-unread", unreadCount.value);
