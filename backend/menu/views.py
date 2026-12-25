@@ -21424,12 +21424,23 @@ class PromoCodeCheckView(APIView):
 
     _MAX_INVALID = 10
     _LOCK_SECONDS = 900
+    # Heavy44-D: a valid code clears the invalid counter (honest
+    # mistypes), so guess/valid alternation guessed forever.
+    # Cap TOTAL code checks per tenant+IP in the same window;
+    # ?auto=1 stays exempt (no code oracle).
+    _MAX_TOTAL = 30
 
     def _fail_key(self, request) -> str:
         from sales.audit import get_request_ip
         tenant_id = getattr(getattr(request, "tenant", None), "id", None) or 0
         ip = get_request_ip(request) or "unknown"
         return f"promo_check_fail:{tenant_id}:{ip}"
+
+    def _total_key(self, request) -> str:
+        from sales.audit import get_request_ip
+        tenant_id = getattr(getattr(request, "tenant", None), "id", None) or 0
+        ip = get_request_ip(request) or "unknown"
+        return f"promo_check_total:{tenant_id}:{ip}"
 
     def _invalid_count(self, request) -> int:
         from accounts.cache_fail_closed import cache_counter
@@ -21471,8 +21482,23 @@ class PromoCodeCheckView(APIView):
         if not code:
             return Response({"valid": False, "detail": "No code provided."}, status=status.HTTP_400_BAD_REQUEST)
 
-        from accounts.cache_fail_closed import CacheUnavailable
+        from accounts.cache_fail_closed import (
+            CacheUnavailable,
+            cache_incr_fixed_window,
+        )
         try:
+            # Heavy44-D: count every code check (valid or not)
+            # before the lookup; interleave cannot reset this.
+            if cache_incr_fixed_window(
+                cache, self._total_key(request), self._LOCK_SECONDS,
+                where="promo_check_limit",
+            ) > self._MAX_TOTAL:
+                return Response(
+                    {"valid": False,
+                     "detail": "Too many promo code checks — try again shortly.",
+                     "code": "promo_rate_limited"},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
             if self._invalid_count(request) >= self._MAX_INVALID:
                 return Response(
                     {"valid": False,

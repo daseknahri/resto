@@ -56,11 +56,37 @@ def _tenant_product_code(tenant):
 
 @database_sync_to_async
 def _is_tenant_staff(user, tenant):
-    # Reuse the exact same rule as the HTTP edit permission — one source of truth,
-    # so socket auth can never drift from API auth. (DB access — user.role etc.)
-    from menu.permissions import user_can_edit_tenant
+    # Heavy44-D: re-read the row (admin-socket next6-C parity).
+    # scope["user"] is the connect-time instance, so the live
+    # re-check in broadcast_message read stale role/tenant/
+    # is_active and a demoted/deactivated/moved staffer kept
+    # receiving chat bodies + order pings until disconnect.
+    if not user or not getattr(user, "is_authenticated", False):
+        return False
+    if getattr(user, "pk", None) is None:
+        # No DB identity to re-read (unit-test scope doubles);
+        # production scope users come from the session and
+        # always carry a pk. Attribute rule, as at connect.
+        from menu.permissions import user_can_edit_tenant
 
-    return user_can_edit_tenant(user, tenant)
+        return user_can_edit_tenant(user, tenant)
+    try:
+        from accounts.models import User
+
+        row = (User.objects.filter(pk=user.pk)
+               .values("is_active", "is_superuser", "role", "tenant_id")
+               .first())
+    except Exception:
+        return False
+    if not row or not row["is_active"]:
+        return False
+    if row["is_superuser"] or row["role"] == User.Roles.PLATFORM_SUPERADMIN:
+        return True
+    if tenant is None:
+        return False
+    if row["tenant_id"] != tenant.id:
+        return False
+    return row["role"] in (User.Roles.TENANT_OWNER, User.Roles.TENANT_STAFF)
 
 
 class OwnerConsumer(AsyncJsonWebsocketConsumer):

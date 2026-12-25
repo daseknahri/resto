@@ -199,6 +199,18 @@ class WaiterCallThrottle(SimpleRateThrottle):
         }
 
 
+class WaiterCallIPThrottle(_IPThrottle):
+    """Heavy44-D: per-IP backstop beside WaiterCallThrottle.
+
+    The (schema, table_slug) bucket alone let one caller rotate
+    fake slugs for unlimited buckets / DB probes. This IP bucket
+    is slug-blind; the per-table bucket still protects a busy
+    restaurant's tables from each other behind one NAT.
+    """
+
+    scope = "waiter_call_ip"
+
+
 class OrderStatusThrottle(SimpleRateThrottle):
     """Heavy24-D: tenant order-status polling was unthrottled while the
     marketplace sibling had a cap (order_status scope existed unused).

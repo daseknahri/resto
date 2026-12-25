@@ -69,6 +69,8 @@ REST_FRAMEWORK = {
         "translate": "30/hour",
         "menu_photo_import": "20/hour",
         "waiter_call": "10/min",
+        # Heavy44-D: slug-blind per-IP backstop (fake-slug rotation).
+        "waiter_call_ip": "60/min",
         # Guest table-session ask-bill/pay-wallet actions,
         # keyed (schema, slug, trusted IP) -- see menu.throttles.
         "guest_table_session_action": "60/hour",

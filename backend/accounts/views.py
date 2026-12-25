@@ -685,7 +685,25 @@ class PasswordResetRequestView(APIView):
     def post(self, request):
         serializer = PasswordResetRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        reset = serializer.save()
+        # Heavy44-D: per-recipient cap (activation-resend parity).
+        # IP throttle alone let distributed callers flood a victim
+        # inbox and repeatedly revoke the legitimate reset link
+        # (issue() revokes siblings). Over cap: issue/send nothing,
+        # answer the same generic 200 (no enumeration oracle).
+        _user = None
+        if isinstance(getattr(serializer, "validated_data", None), dict):
+            _user = serializer.validated_data.get("user")
+        _email = getattr(_user, "email", None)
+        if isinstance(_email, str) and "@" in _email:
+            if _otp_recipient_guard(_email.strip().lower()) is not None:
+                return Response(
+                    {"detail": "If the account exists, a reset link has been sent."},
+                    status=status.HTTP_200_OK)
+            reset = serializer.save()
+            if reset is not None:
+                _otp_recipient_mark_sent(_email.strip().lower())
+        else:
+            reset = serializer.save()
 
         if reset is not None:
             base_url = build_frontend_base_url(request, reset.user)
@@ -1018,6 +1036,22 @@ _OTP_RECIPIENT_MAX_PER_HOUR = 5  # hard cap on sends to one recipient per hour
 _OTP_RECIPIENT_WINDOW = 3600   # seconds — the per-recipient cap window
 
 
+def _canonical_otp_recipient(recipient: str) -> str:
+    """Heavy44-D: one inbox, one guard bucket. Plus-tags and
+    gmail/googlemail dot respellings delivered to the same
+    mailbox under fresh cooldown/cap keys. Guard-key only:
+    delivery and account identity keep the typed address."""
+    value = (recipient or "").strip().lower()
+    if "@" not in value:
+        return value
+    local, _, domain = value.rpartition("@")
+    local = local.split("+", 1)[0]
+    if domain in ("gmail.com", "googlemail.com"):
+        local = local.replace(".", "")
+        domain = "gmail.com"
+    return f"{local}@{domain}"
+
+
 def _otp_recipient_guard(recipient: str):
     """Toll-fraud guard for a single OTP recipient (normalized phone / lowercased email).
 
@@ -1030,6 +1064,7 @@ def _otp_recipient_guard(recipient: str):
     one *target*. ``cache.add`` is atomic set-if-absent — it both tests the cooldown and
     arms it in one hop, so two concurrent requests can't both pass.
     """
+    recipient = _canonical_otp_recipient(recipient)
     cooldown_key = _otp_recipient_key("otp_cooldown", recipient)
     count_key = _otp_recipient_key("otp_count", recipient)
     # M-13: the per-recipient cap FAILS CLOSED. cache.get cannot tell "no
@@ -1077,7 +1112,8 @@ def _otp_recipient_guard(recipient: str):
 
 def _otp_recipient_mark_sent(recipient: str) -> None:
     """Record a successful send for the per-recipient hourly cap. Best-effort."""
-    count_key = _otp_recipient_key("otp_count", recipient)
+    count_key = _otp_recipient_key(
+        "otp_count", _canonical_otp_recipient(recipient))
     try:
         cache.set(count_key, (cache.get(count_key) or 0) + 1, _OTP_RECIPIENT_WINDOW)
     except Exception:  # noqa: BLE001 - cap accounting must never break a legit send
@@ -5956,10 +5992,10 @@ class CustomerWalletRedeemVoucherView(APIView):
                     # original redeem included). Re-read the row so the
                     # replay returns the CURRENT balance, not the snapshot.
                     customer.refresh_from_db()
-                    try:
-                        _cache.delete(fail_key)
-                    except Exception:
-                        pass
+                    # Heavy44-D: replay must NOT clear the
+                    # invalid-code counter -- it is free to repeat,
+                    # so guess/replay alternation reset the lockout
+                    # forever. Only a fresh redeem clears it.
                     return Response({
                         "credited": str(voucher.amount),
                         "new_balance": str(customer.wallet_balance),

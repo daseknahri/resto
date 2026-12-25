@@ -39,6 +39,16 @@ class StaffChatView(APIView):
     permission_classes = [IsAuthenticated, IsTenantEditorOrReadOnly]
 
     def get(self, request):
+        # Heavy44-D: explicit same-tenant gate (waiter-list
+        # parity). IsTenantEditorOrReadOnly passes SAFE methods
+        # for any authenticated user, so history relied on the
+        # cross-tenant middleware alone.
+        from .waiter_views import _same_tenant_staff
+
+        if not _same_tenant_staff(request):
+            return Response(
+                {"detail": "Staff access required.",
+                 "code": "staff_required"}, status=403)
         # Newest 50, returned oldest-first for natural chat order.
         msgs = list(StaffMessage.objects.all()[:_HISTORY_LIMIT])
         msgs.reverse()
