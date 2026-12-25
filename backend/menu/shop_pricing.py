@@ -290,6 +290,20 @@ def reorder_resolved_price(dish, options, base_price):
     # a medicine under a generic product name.
     if selected_options_block_reason(options):
         return None
+    # Heavy44 C: a sold-out product/variant priced as available
+    # seeded a cart line checkout refuses (variant_unavailable /
+    # out_of_stock). Mirror price_line_options' variant gate plus
+    # the dish's own tracked stock.
+    _dish_stock = getattr(dish, "stock_qty", None)
+    if isinstance(_dish_stock, (int, float)) \
+            and not isinstance(_dish_stock, bool) and _dish_stock <= 0:
+        return None
+    for _opt in options or []:
+        _stock = getattr(_opt, "stock_qty", None)
+        if getattr(_opt, "is_available", True) is False or (
+                isinstance(_stock, (int, float))
+                and not isinstance(_stock, bool) and _stock <= 0):
+            return None
     absolutes = []
     delta_total = Decimal("0")
     for opt in options or []:

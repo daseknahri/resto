@@ -3972,6 +3972,21 @@ class ReorderResolveView(OrderHandoffView):
                 "requested_option_ids": requested_oids,
                 "current_option_ids": valid_oids,
                 "current_option_ids_valid": options_valid,
+                # Heavy44 C: shop knobs so the cart re-seeds a weight
+                # line as kg (not a piece at the per-kg price) and a
+                # pack line on its min/step.
+                "selling_mode": getattr(dish, "selling_mode", None)
+                or "piece",
+                "unit_step": (
+                    str(dish.unit_step)
+                    if getattr(dish, "unit_step", None) is not None
+                    else None),
+                "min_qty": (
+                    str(dish.min_qty)
+                    if getattr(dish, "min_qty", None) is not None
+                    else None),
+                "pack_min_qty": getattr(dish, "pack_min_qty", None),
+                "pack_step_qty": getattr(dish, "pack_step_qty", None),
             })
 
         return Response(
@@ -18191,9 +18206,13 @@ class DishBulkAvailabilityResetView(APIView):
                 is_published=True, stock_qty__isnull=False
             ).update(stock_qty=None)
         else:
-            # Only clear auto-zeroed entries (stock reached 0 during service)
+            # Only clear auto-zeroed entries (stock reached 0 during
+            # service). Heavy44 C: filter on the marker like the 5am
+            # cron -- an owner-intentional stock_qty=0 (sold-out shop
+            # product, marker cleared on owner write) became
+            # unlimited-sellable after a manual morning reset.
             stock_cleared_count = Dish.objects.filter(
-                is_published=True, stock_qty=0
+                is_published=True, stock_qty=0, stock_auto_zeroed=True
             ).update(stock_qty=None)
 
         # R6-27: the public menu caches availability for 60 s — bust so the
@@ -18254,7 +18273,8 @@ class DishBulkResetAvailabilityView(APIView):
         # Only clear auto-zeroed stock for the named dishes (mirrors the bare
         # endpoint's default branch, scoped to the same ids).
         stock_cleared_count = Dish.objects.filter(
-            id__in=dish_ids, is_published=True, stock_qty=0
+            id__in=dish_ids, is_published=True, stock_qty=0,
+            stock_auto_zeroed=True,
         ).update(stock_qty=None)
 
         # R6-27: bust so the re-enabled dishes show immediately (see above).

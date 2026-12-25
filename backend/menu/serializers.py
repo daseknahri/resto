@@ -1072,6 +1072,11 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
                     opt for opt in grp.get("options") or []
                     if not selected_options_block_reason([opt])
                 ]
+        # Heavy44 C: cost_price is owner COGS/margin -- it reached
+        # every public catalogue payload for normally-priced rows
+        # (only hidden-price rows nulled it). Owner preview keeps it.
+        if not self.context.get("can_preview"):
+            data["cost_price"] = None
         from .shop_pricing import price_hidden_public
         if price_hidden_public(instance) and not self.context.get("can_preview"):
             data["price"] = None
