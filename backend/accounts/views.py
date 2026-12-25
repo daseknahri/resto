@@ -6974,6 +6974,11 @@ class MarketplacePlaceOrderView(APIView):
         items_raw = request.data.get("items") or []
         if not items_raw or not isinstance(items_raw, list):
             return Response({"detail": "items is required.", "code": "missing_items"}, status=status.HTTP_400_BAD_REQUEST)
+        # Next58 B fresh: direct checkout caps items at 50 lines;
+        # the marketplace lane accepted an unbounded cart (each
+        # line priced, snapshotted and stock-checked).
+        if len(items_raw) > 50:
+            return Response({"detail": "Too many items.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
 
         fulfillment_type, _err = _strict_text_value(
             request.data, "fulfillment_type", 20)
@@ -7203,9 +7208,16 @@ class MarketplacePlaceOrderView(APIView):
 
                 slugs = []
                 for it in items_raw:
-                    if not isinstance(it, dict) or not it.get("slug"):
+                    # Next58 B fresh: str() coerced a non-string slug
+                    # (123 -> "123") into the dish lookup, then the
+                    # raw key missed dishes_map (500) when such a
+                    # dish existed. Real slug text only, bounded
+                    # like direct checkout (max_length=210).
+                    if not isinstance(it, dict) or not isinstance(
+                            it.get("slug"), str) or not it["slug"] \
+                            or len(it["slug"]) > 210:
                         return Response({"detail": "Each item must have a slug.", "code": "invalid_items"}, status=status.HTTP_400_BAD_REQUEST)
-                    slugs.append(str(it["slug"]))
+                    slugs.append(it["slug"])
 
                 # RISK STRUCT-1: item resolution shared with PlaceOrderView via menu.order_service.
                 # M7: pass the tenant-local now so a dish outside its availability_schedule window
