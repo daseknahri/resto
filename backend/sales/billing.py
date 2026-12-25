@@ -131,6 +131,24 @@ def add_one_month(d: date, anchor_day: int | None = None) -> date:
     return date(year, month, day)
 
 
+def _respelled_stored_money(value) -> bool:
+    """True when stored money text is respelled (next71 A fresh).
+
+    Decimal(str(...)) coerced underscore (9_9), exponent (9.9e1)
+    and Arabic-Indic/fullwidth digit text, so drifted stored plan
+    prices / invoice amounts read as billable/collectable money
+    never typed in plain form -- while the tender/heal doors
+    already refuse respelled text (next67/68). Plain decimal text
+    only for string values; numbers/Decimal unchanged.
+    """
+    if not isinstance(value, str):
+        return False
+    _text = value.strip()
+    _body = _text[1:] if _text[:1] in "+-" else _text
+    return not _text.isascii() or _body.count(".") > 1 \
+        or not _body.replace(".", "", 1).isdigit()
+
+
 def plan_amount(plan) -> Decimal:
     """The price actually billed for a plan: its stored price_monthly,
     or 0 when null/zero/negative/invalid. Callers that would issue an
@@ -138,7 +156,8 @@ def plan_amount(plan) -> Decimal:
     is never billed -- and never silently billed at a founding price
     the operator just cleared (21 Dec 2026 P0-3)."""
     price = getattr(plan, "price_monthly", None)
-    if price is None or isinstance(price, bool):
+    if price is None or isinstance(price, bool) \
+            or _respelled_stored_money(price):
         return Decimal("0.00")
     try:
         amount = Decimal(str(price))
@@ -160,7 +179,8 @@ def invoice_amount_value(amount) -> Decimal:
     arrears and True counted as 1 MAD. Only a finite positive amount
     is collectable; anything else contributes 0 (the row itself
     stays on the ledger for the operator to heal/void)."""
-    if amount is None or isinstance(amount, bool):
+    if amount is None or isinstance(amount, bool) \
+            or _respelled_stored_money(amount):
         return Decimal("0.00")
     try:
         value = Decimal(str(amount))
