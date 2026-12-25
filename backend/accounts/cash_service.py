@@ -477,6 +477,27 @@ def _serialize_handin(handin) -> dict:
     }
 
 
+def _derived_handin_retry_key(key, existing_id):
+    """Derived idempotency key for retrying past a terminal row.
+
+    Next61 C fresh (next60 residual): f"{key}:retry:{id}"[:120]
+    truncated back to the original key at 120 chars (terminal
+    replay exhausted retries) and collapsed keys/ids differing
+    past the truncation point. Short keys keep the plain form;
+    long keys keep a hashed tail so the derived key stays
+    <=120, never equals the original, and stays distinct per
+    original key and per terminal row (deterministic replay).
+    """
+    suffix = f":retry:{existing_id}"
+    if len(key) + len(suffix) <= 120:
+        return key + suffix
+    import hashlib
+
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    tail = f"{suffix}:{digest}"
+    return key[:120 - len(tail)] + tail
+
+
 _TERMINAL_HANDIN_STATUSES = ("cancelled", "rejected", "expired")
 
 
@@ -517,7 +538,7 @@ def _resolve_handin_idempotency(key, *, driver_id, amount, tenant_id=None):
                 code="idempotency_mismatch",
             )
         if existing.status in _TERMINAL_HANDIN_STATUSES:
-            candidate = f"{key}:retry:{existing.id}"[:120]
+            candidate = _derived_handin_retry_key(key, existing.id)
             continue
         if existing.status == DriverCashHandIn.Status.PENDING:
             # Next26 C fresh: a stale/future pending hand-in reserves
@@ -537,7 +558,7 @@ def _resolve_handin_idempotency(key, *, driver_id, amount, tenant_id=None):
                 ).update(
                     status=DriverCashHandIn.Status.EXPIRED,
                     resolved_at=_now)
-                candidate = f"{key}:retry:{existing.id}"[:120]
+                candidate = _derived_handin_retry_key(key, existing.id)
                 continue
         return existing, candidate
     raise CashHandInError("Could not allocate a hand-in, try again.", code="retry")
