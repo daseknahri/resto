@@ -2188,6 +2188,17 @@ def heal_invoice_amount(invoice_id: int, actor, amount,
     if amount is None or isinstance(amount, bool) or isinstance(
             amount, (list, tuple, dict)):
         raise ValueError("amount must be a positive decimal.")
+    # Next67 A carried (next66 residual): Decimal(str(...)) coerced
+    # respelled text -- underscore (9_9), exponent (1e1),
+    # Arabic-Indic/fullwidth digits -- healing the invoice to an
+    # amount never typed in plain form. Plain decimal text only
+    # for string amounts; JSON numbers unchanged.
+    if isinstance(amount, str):
+        _text = amount.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            raise ValueError("amount must be a positive decimal.")
     try:
         new_amount = Decimal(str(amount).strip())
     except Exception:
