@@ -86,10 +86,32 @@ export function contactLabelKey(businessType, restaurantKey) {
  * restaurant" for shops. Shops reuse the existing neutral share
  * copy; restaurant, cafe and blank/legacy keep the restaurant key.
  */
-export function shareLabelKey(businessType) {
+export function shareLabelKey(
+  businessType, restaurantKey = 'mktMenu.shareRestaurant') {
   return isShopBusinessType((businessType || '').toLowerCase())
     ? 'mktMenu.share'
-    : 'mktMenu.shareRestaurant';
+    : restaurantKey;
+}
+
+/**
+ * Heavy49 C: shop vocab round 4. The sold-out toast read "This
+ * dish is currently sold out." for shops (DishPage +
+ * MarketplaceMenuPage), the lead-page share label read "Share
+ * this restaurant" (shareLabelKey restaurantKey above), and the
+ * cart menu_unpublished error read "Menu is not published yet."
+ * Shops reuse existing neutral copy (mktMenu.menuEmpty takes
+ * {catalog}); restaurant, cafe and blank/legacy keep theirs.
+ */
+export function soldOutToastKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'menu.soldOut'
+    : 'menu.soldOutToast';
+}
+
+export function unpublishedCatalogLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'mktMenu.menuEmpty'
+    : 'cartPage.menuNotPublishedYet';
 }
 
 /**

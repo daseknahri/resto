@@ -1041,7 +1041,8 @@ import { pickBestAutoPromo, promoDiscountAmount, promoMeetsMinimum } from '../li
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { storeTrackingToken, trackingQuery } from '../lib/trackingToken';
 import { isQuoteLine } from '../lib/shopCatalog';
-import { catalogUnavailableLabelKey, contactMissingLabelKey } from '../lib/deliveryVocab';
+import { catalogUnavailableLabelKey, contactMissingLabelKey, unpublishedCatalogLabelKey } from '../lib/deliveryVocab';
+import { useVocabulary } from '../composables/useVocabulary';
 
 const router = useRouter();
 const cart = useCartStore();
@@ -1050,6 +1051,7 @@ const menu = useMenuStore();
 const order = useOrderStore();
 const branchStore = useBranchStore();
 const tenant = useTenantStore();
+const { catalog: catalogNoun } = useVocabulary();
 const toast = useToastStore();
 const { confirm } = useConfirmModal();
 const { formatPrice, itemCountLabel, formatDateTime, currentLocale, t } = useI18n();
@@ -2526,7 +2528,8 @@ const mapOrderApiError = (err, fallback) => {
     return t('cartPage.actionNotAvailableOnPlan');
   }
   if (code === 'menu_unpublished') {
-    return t('cartPage.menuNotPublishedYet');
+    return t(unpublishedCatalogLabelKey(tenant.businessType),
+      { catalog: catalogNoun.value });
   }
   if (code === 'restaurant_closed') {
     return t('cartPage.restaurantCurrentlyClosed');

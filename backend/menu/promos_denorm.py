@@ -98,6 +98,13 @@ def recompute_tenant_promos(tenant) -> None:
             # (menu/views.py:9324, :2604): max_uses IS NULL => unlimited (never
             # capped); otherwise capped when use_count >= max_uses. The Q keeps
             # unlimited (NULL max_uses) rows and drops only those that reached the cap.
+            # Heavy49 C: a medicine promo never applies (heavy48
+            # checkout/preview skip), so it must not light the
+            # directory "% off" badge either. Fetch wider than the
+            # badge's 5 so filtering medicine promos out does not
+            # starve the selection, then cap at 5 as before.
+            from menu.pharmacy_guard import promo_block_reason
+
             promos = [
                 _serialize_promo(p)
                 for p in Promotion.objects
@@ -106,8 +113,9 @@ def recompute_tenant_promos(tenant) -> None:
                     # (mirrors the direct checkout's auto-apply set).
                     .filter(is_active=True, code="")
                     .filter(Q(max_uses__isnull=True) | Q(use_count__lt=F("max_uses")))
-                    .order_by("-discount_value")[:5]
-            ]
+                    .order_by("-discount_value")[:25]
+                if not promo_block_reason(p)
+            ][:5]
 
         with schema_context(get_public_schema_name()):
             from tenancy.models import Profile

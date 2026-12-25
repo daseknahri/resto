@@ -6822,10 +6822,18 @@ class MarketplaceView(APIView):
             flash_windows: list = []
             try:
                 from .models import PlatformFlashSale, PlatformFlashSaleOptIn
+                from menu.pharmacy_guard import (
+                    flash_sale_block_reason as _dir_flash_block,
+                )
                 for row in PlatformFlashSaleOptIn.objects.values("tenant_id", "flash_sale_id"):
                     opted_map.setdefault(row["tenant_id"], set()).add(row["flash_sale_id"])
                 # Only keep flash sales that are is_active=True AND pass the is_live() check.
                 for _fs in PlatformFlashSale.objects.filter(is_active=True):
+                    # Heavy49 C: a medicine-named sale never lights
+                    # flash_sale_active (and never enters the cached
+                    # windows the live recompute reads).
+                    if _dir_flash_block(_fs):
+                        continue
                     # Carry exactly the fields PlatformFlashSale.is_live() reads, so the
                     # request-time recompute re-derives "live now" without a DB hit.
                     flash_windows.append({
@@ -7076,10 +7084,14 @@ def _mkt_apply_live_dish_flags(body: dict, profile) -> None:
       from the shared ``schedule_window.day_time_window_open`` rule evaluated at the restaurant's
       LOCAL "now" (the same instant the order path uses to reject it). A malformed schedule / tz
       degrades to ``True`` (never hides a dish over bad data), exactly like the serializer.
-    * ``combo_unavailable`` — ``True`` when ANY component is ``is_available=False`` or has finite
-      ``stock_qty <= 0`` (the order-path predicate ``order_service._combo_component_unavailable``),
-      read LIVE with ONE query (only when the menu has at least one combo). A failed read degrades
-      to "available", never to a hidden dish.
+    * ``combo_unavailable`` — ``True`` when ANY component cannot fulfil one combo:
+      unavailable, unpublished, finite stock below the per-combo qty, blocked
+      (expired / expiry-unverified / age-restricted / medicine, incl. the
+      component's category), or missing. Heavy49 C: this stamp kept the
+      pre-heavy48 predicate (is_available / stock<=0, no qty) while the
+      direct serializer and checkout refused those combos. Read LIVE with
+      ONE query (only when the menu has at least one combo). A failed read
+      degrades to "available", never to a hidden dish.
 
     Must be called inside the tenant ``schema_context`` (it reads ``menu.Dish``). Mutates ``body``
     in place — callers pass the per-request deepcopy, never the shared cached object.
@@ -7098,25 +7110,42 @@ def _mkt_apply_live_dish_flags(body: dict, profile) -> None:
         from menu.views import _profile_now
         now_local = _profile_now(profile)
 
-    component_ids = {cid for d in dishes for cid in (d.get("_combo_component_ids") or ())}
-    component_state = {}
+    def _carriers(dish):
+        # Heavy49 C carrier: [{id, qty}]. Legacy cached bodies carry
+        # ids only (_combo_component_ids, qty unknown -> 1); both are
+        # consumed and stripped here, never served.
+        rows = dish.pop("_combo_components", None) or ()
+        out = []
+        for row in rows:
+            if isinstance(row, dict) and isinstance(row.get("id"), int):
+                qty = row.get("qty")
+                out.append((row["id"], qty if isinstance(qty, int)
+                            and not isinstance(qty, bool) and qty > 0
+                            else 1))
+        for cid in dish.pop("_combo_component_ids", None) or ():
+            if isinstance(cid, int):
+                out.append((cid, 1))
+        return out
+
+    carriers = {id(d): _carriers(d) for d in dishes}
+    component_ids = {cid for rows in carriers.values() for cid, _q in rows}
+    components = {}
     if component_ids:
         try:
             from menu.models import Dish as _Dish
 
-            component_state = {
-                cid: (is_available, stock_qty)
-                for cid, is_available, stock_qty in _Dish.objects.filter(id__in=component_ids).values_list(
-                    "id", "is_available", "stock_qty"
-                )
+            components = {
+                comp.id: comp
+                for comp in _Dish.objects.filter(
+                    id__in=component_ids,
+                ).select_related("category__super_category")
             }
         except Exception:
             logger.exception("MarketplaceMenuView: combo component state read failed; degrading to available")
-            component_state = {}
+            components = None
 
     for dish in dishes:
         schedule = dish.pop("_availability_schedule", None)
-        comp_ids = dish.pop("_combo_component_ids", None) or ()
 
         if not schedule or not isinstance(schedule, dict):
             dish["is_schedule_available"] = None
@@ -7131,11 +7160,22 @@ def _mkt_apply_live_dish_flags(body: dict, profile) -> None:
             except Exception:
                 dish["is_schedule_available"] = True
 
-        dish["combo_unavailable"] = any(
-            cid in component_state
-            and (not component_state[cid][0] or (component_state[cid][1] is not None and component_state[cid][1] <= 0))
-            for cid in comp_ids
-        )
+        if components is None:
+            dish["combo_unavailable"] = False
+            continue
+        from menu.pharmacy_guard import product_block_reason
+
+        unavailable = False
+        for cid, qty in carriers[id(dish)]:
+            comp = components.get(cid)
+            if comp is None or not comp.is_available \
+                    or getattr(comp, "is_published", True) is False \
+                    or (comp.stock_qty is not None
+                        and comp.stock_qty < qty) \
+                    or product_block_reason(comp):
+                unavailable = True
+                break
+        dish["combo_unavailable"] = unavailable
 
 
 def _bust_marketplace_menu_cache(slug: str) -> None:
@@ -7271,6 +7311,9 @@ class MarketplaceMenuView(APIView):
                     from menu.pharmacy_guard import (
                         selected_options_block_reason as _mkt_option_block,
                     )
+                    from menu.serializers import (
+                        public_dish_attributes as _mkt_public_attrs,
+                    )
                     from menu.views import _profile_now as _mkt_profile_now
                     _mkt_menu_now = _mkt_profile_now(profile)
                     _mkt_menu_active_hh = _mkt_get_hh(_mkt_menu_now)
@@ -7392,22 +7435,13 @@ class MarketplaceMenuView(APIView):
                                 getattr(dish, "stock_on_confirmation", False)),
                             "stock_qty": getattr(dish, "stock_qty", None),
                             # Heavy45 C: owner-internal attributes
-                            # (lot traceability, medicine guardrail
-                            # flags) never ship in the public
-                            # marketplace payload; sku/barcode/brand/
-                            # unit/expiry/min_age stay.
-                            "attributes": {
-                                k: v for k, v in (
-                                    getattr(dish, "attributes", None)
-                                    if isinstance(
-                                        getattr(dish, "attributes", None),
-                                        dict)
-                                    else {}
-                                ).items()
-                                if k not in ("lot_number",
-                                             "regulated_medicine",
-                                             "prescription_only")
-                            },
+                            # never ship in the public marketplace
+                            # payload. Heavy49 C: allowlist, not
+                            # denylist -- arbitrary internal keys
+                            # from import/legacy lanes (supplier,
+                            # cost, margin, notes) shipped too.
+                            "attributes": _mkt_public_attrs(
+                                getattr(dish, "attributes", None)),
                             "currency": dish.currency or "USD",
                             "image_url": dish.image_url or "",
                             "tags": dish.tags or [],
@@ -7419,7 +7453,10 @@ class MarketplaceMenuView(APIView):
                             "is_schedule_available": None,
                             "combo_unavailable": False,
                             "_availability_schedule": dish.availability_schedule or None,
-                            "_combo_component_ids": [cc.component_id for cc in dish.combo_components.all()],
+                            "_combo_components": [
+                                {"id": cc.component_id, "qty": cc.qty}
+                                for cc in dish.combo_components.all()
+                            ],
                             "option_groups": option_groups,
                         })
 
@@ -7592,13 +7629,18 @@ class MarketplaceMenuView(APIView):
         flash_sale_info = None
         try:
             from .models import PlatformFlashSale as _PFS, PlatformFlashSaleOptIn as _PFSOI
+            from menu.pharmacy_guard import (
+                flash_sale_block_reason as _mkt_flash_block,
+            )
             _opted_ids = set(
                 _PFSOI.objects.filter(tenant_id=tenant.id).values_list("flash_sale_id", flat=True)
             )
             if _opted_ids:
                 _best_disc = None
                 for _fs in _PFS.objects.filter(id__in=_opted_ids, is_active=True).order_by("-discount_value"):
-                    if _fs.is_live():
+                    # Heavy49 C: medicine-named sale never displays;
+                    # the next-best normal sale still wins.
+                    if _fs.is_live() and not _mkt_flash_block(_fs):
                         if _best_disc is None or _fs.discount_value > _best_disc:
                             _best_disc = _fs.discount_value
                             flash_sale_info = {
@@ -8199,12 +8241,17 @@ class MarketplacePlaceOrderView(APIView):
                 _flash_applied = False  # True only when the flash sale is the WINNING discount
                 try:
                     from .models import PlatformFlashSale as _PFS, PlatformFlashSaleOptIn as _PFSOI
+                    from menu.pharmacy_guard import (
+                        flash_sale_block_reason as _mkt_flash_block,
+                    )
                     _opted_sale_ids = set(
                         _PFSOI.objects.filter(tenant_id=tenant.id).values_list("flash_sale_id", flat=True)
                     )
                     if _opted_sale_ids:
                         for _fs in _PFS.objects.filter(id__in=_opted_sale_ids, is_active=True):
-                            if _fs.is_live():
+                            # Heavy49 C: medicine-named sale never
+                            # discounts; normal sales still compete.
+                            if _fs.is_live() and not _mkt_flash_block(_fs):
                                 from menu.promos import (
                                     promo_discount_amount as _pda_fs)
 

@@ -94,11 +94,11 @@
           <button
             type="button"
             class="ui-btn-outline ui-press flex shrink-0 items-center justify-center gap-1.5 px-3.5"
-            :aria-label="t('customerLeadPage.shareRestaurant')"
+            :aria-label="t(shareLabelKey(tenant.businessType, 'customerLeadPage.shareRestaurant'))"
             @click="shareRestaurant"
           >
             <AppIcon name="share" class="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span class="hidden sm:inline text-sm">{{ t('customerLeadPage.shareRestaurant') }}</span>
+            <span class="hidden sm:inline text-sm">{{ t(shareLabelKey(tenant.businessType, 'customerLeadPage.shareRestaurant')) }}</span>
           </button>
         </div>
 
@@ -369,7 +369,7 @@ import { isPublicDemoHost } from "../lib/runtimeHost";
 import { useTenantStore } from "../stores/tenant";
 import { DEMO_MENU_URL } from "../lib/brand";
 import { toWaPhone } from "../lib/phone";
-import { catalogNavLabelKey } from "../lib/deliveryVocab";
+import { catalogNavLabelKey, shareLabelKey } from "../lib/deliveryVocab";
 
 const tenant = useTenantStore();
 const lead = useLeadStore();

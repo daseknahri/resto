@@ -426,7 +426,7 @@ import { useTenantStore } from '../stores/tenant';
 import { useVisibility } from '../composables/useVisibility';
 import { useToastClearance } from '../composables/useToastClearance';
 import { canAddToCartNow } from '../lib/businessHours';
-import { catalogNavLabelKey, loadingItemLabelKey } from '../lib/deliveryVocab';
+import { catalogNavLabelKey, loadingItemLabelKey, soldOutToastKey } from '../lib/deliveryVocab';
 import {
   dishVariantsSoldOut, firstAvailableOption, formatWeightQty,
   isPriceOnRequest, isQuoteMode, isWeightMode, nextWeightQty,
@@ -638,7 +638,7 @@ const qtyDisplay = computed(() => (isWeightDish.value ? `${formatWeightQty(qty.v
 const addToCart = () => {
   if (!isRestaurantOpen.value)        { toast.show(t('dishPage.restaurantCurrentlyClosed'), 'error'); return; }
   if (dineInClosed.value)             { toast.show(t('cartPage.restaurantCurrentlyClosed'), 'error'); return; }
-  if (isDishSoldOut.value)            { toast.show(t('menu.soldOutToast'), 'error'); return; }
+  if (isDishSoldOut.value)            { toast.show(t(soldOutToastKey(tenant.businessType)), 'error'); return; }
   if (isDishScheduleUnavailable.value){ toast.show(t('menu.notAvailableNow'), 'error'); return; }
   if (isBrowseOnlyPlan.value)         { toast.show(t('dishPage.orderingDisabledForPlan'), 'info'); return; }
   if (!dish.value) return;

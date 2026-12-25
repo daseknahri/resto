@@ -409,6 +409,23 @@ def demo_cleared_on_edit(instance, validated_data) -> bool:
     return False
 
 
+# Heavy49 C: public dish attributes are an ALLOWLIST. The write
+# serializer stores only 9 keys, but import/legacy lanes can carry
+# arbitrary internal keys (supplier, cost, margin, internal notes)
+# and the old 3-key denylist shipped them in every public payload.
+# Customer-relevant keys stay; owner preview keeps the full dict.
+PUBLIC_ATTRIBUTE_KEYS = frozenset({
+    "sku", "barcode", "brand", "unit", "expiry_date", "min_age",
+})
+
+
+def public_dish_attributes(attrs) -> dict:
+    if not isinstance(attrs, dict):
+        return {}
+    return {k: v for k, v in attrs.items()
+            if k in PUBLIC_ATTRIBUTE_KEYS}
+
+
 class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
     options = serializers.SerializerMethodField()
     option_groups = OptionGroupSerializer(many=True, read_only=True)
@@ -594,8 +611,12 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
         (expired / expiry-unverified / age-restricted / medicine)
         read available while checkout refuses the combo. Cheap
         when combo_components__component is prefetched; the block
-        check judges the component's own lanes only (category
-        detached on a shallow copy, so no per-component query).
+        check never queries per component. Heavy49 C: the
+        component category/section lanes are judged when already
+        loaded (fields_cache -- the customer catalogue querysets
+        prefetch combo_components__component__category__
+        super_category); unloaded relations stay detached rather
+        than issuing a query per component.
         """
         try:
             comps = instance.combo_components.all()
@@ -616,7 +637,21 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
                 import copy as _copy
 
                 probe = _copy.copy(comp)
-                probe.category = None
+                _cache = getattr(
+                    getattr(comp, "_state", None),
+                    "fields_cache", None) or {}
+                if "category" in _cache:
+                    _cat = _cache["category"]
+                    if _cat is not None:
+                        _cat_cache = getattr(
+                            getattr(_cat, "_state", None),
+                            "fields_cache", None) or {}
+                        if "super_category" not in _cat_cache:
+                            _cat = _copy.copy(_cat)
+                            _cat.super_category = None
+                    probe.category = _cat
+                else:
+                    probe.category = None
                 probe.combo_components = []
                 if product_block_reason(probe):
                     return True
@@ -1125,16 +1160,10 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
         if not self.context.get("can_preview"):
             data["cost_price"] = None
             # Heavy45 C: owner-internal attributes + low-stock
-            # threshold shipped publicly. lot_number is traceability,
-            # the medicine flags are guardrail state; sku/barcode/
-            # brand/unit/expiry/min_age stay customer-relevant.
-            attrs = data.get("attributes")
-            if isinstance(attrs, dict):
-                data["attributes"] = {
-                    k: v for k, v in attrs.items()
-                    if k not in ("lot_number", "regulated_medicine",
-                                 "prescription_only")
-                }
+            # threshold shipped publicly. Heavy49 C: allowlist
+            # (public_dish_attributes), not the old denylist.
+            data["attributes"] = public_dish_attributes(
+                data.get("attributes"))
             data["low_stock_threshold"] = None
             # Heavy47 C: stock_on_confirmation is owner stock-timing
             # ops state (decrement at confirmation vs placement);
