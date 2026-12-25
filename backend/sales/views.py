@@ -2203,6 +2203,33 @@ class AdminTenantLifecycleView(APIView):
         return Response({"detail": detail, "tenant": payload}, status=status.HTTP_200_OK)
 
 
+def _strict_admin_delivery_decimal(raw, maximum):
+    """Decimal in [0, maximum] or None when garbage/sub-cent.
+
+    Next61 A fresh: the admin delivery PATCH quantize()d raw input,
+    so sub-cent fees/commissions (10.005 -> 10.00, marketplace
+    fraction 0.105 -> 0.10/0.11) were silently repriced -- the
+    sub-cent family next60 closed at the promo door. Decimal()
+    also accepted underscore / non-ASCII digit text. Refuse.
+    """
+    from decimal import Decimal as _Dec, InvalidOperation
+
+    if isinstance(raw, bool) or isinstance(raw, (list, dict)) \
+            or raw is None:
+        return None
+    if isinstance(raw, str) and ("_" in raw or not raw.isascii()):
+        return None
+    try:
+        parsed = _Dec(str(raw))
+        val = parsed.quantize(_Dec("0.01"))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not val.is_finite() or parsed != val \
+            or val < 0 or val > maximum:
+        return None
+    return val
+
+
 class AdminTenantDeliveryView(APIView):
     """GET/PATCH /api/admin-tenants/<tenant_id>/delivery/
 
@@ -2275,7 +2302,7 @@ class AdminTenantDeliveryView(APIView):
         })
 
     def patch(self, request, tenant_id):
-        from decimal import Decimal as _Dec, InvalidOperation
+        from decimal import Decimal as _Dec
         from tenancy.models import Profile
 
         # Next39 A carried: a non-object body crashed `f in body` /
@@ -2306,13 +2333,10 @@ class AdminTenantDeliveryView(APIView):
             update_fields = []
             for f in self._DECIMAL_FIELDS:
                 if f in body:
-                    try:
-                        if isinstance(body[f], bool):
-                            raise InvalidOperation
-                        val = _Dec(str(body[f])).quantize(_Dec("0.01"))
-                        if val < 0 or val > _DECIMAL_MAX[f]:
-                            raise InvalidOperation
-                    except (InvalidOperation, ValueError, TypeError):
+                    # Next61 A: sub-cent/garbage refuses, never rounds.
+                    val = _strict_admin_delivery_decimal(
+                        body[f], _DECIMAL_MAX[f])
+                    if val is None:
                         return Response({"detail": f"Invalid value for {f}.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
                     setattr(profile, f, val)
                     update_fields.append(f)
@@ -2340,11 +2364,9 @@ class AdminTenantDeliveryView(APIView):
 
             if "delivery_commission_pct" in body:
                 # Platform's cut of the delivery fee, 0–100%. Default 0 → driver keeps 100%.
-                try:
-                    pct = _Dec(str(body["delivery_commission_pct"])).quantize(_Dec("0.01"))
-                    if pct < 0 or pct > 100:
-                        raise InvalidOperation
-                except (InvalidOperation, ValueError, TypeError):
+                pct = _strict_admin_delivery_decimal(
+                    body["delivery_commission_pct"], _Dec("100"))
+                if pct is None:
                     return Response({"detail": "Invalid delivery_commission_pct (0–100).", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
                 profile.delivery_commission_pct = pct
                 update_fields.append("delivery_commission_pct")
@@ -2353,11 +2375,9 @@ class AdminTenantDeliveryView(APIView):
                 # A5: the platform's marketplace take rate, a FRACTION in [0, 1]
                 # (0.10 = 10%). Admin-only — owners cannot set their own platform
                 # commission.
-                try:
-                    mpct = _Dec(str(body["marketplace_commission_pct"])).quantize(_Dec("0.01"))
-                    if mpct < 0 or mpct > 1:
-                        raise InvalidOperation
-                except (InvalidOperation, ValueError, TypeError):
+                mpct = _strict_admin_delivery_decimal(
+                    body["marketplace_commission_pct"], _Dec("1"))
+                if mpct is None:
                     return Response({"detail": "Invalid marketplace_commission_pct (0–1).", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
                 profile.marketplace_commission_pct = mpct
                 update_fields.append("marketplace_commission_pct")
@@ -2375,7 +2395,11 @@ class AdminTenantDeliveryView(APIView):
                 _zone = body["delivery_zone_description"]
                 if _zone is not None and not isinstance(_zone, str):
                     return Response({"detail": "delivery_zone_description must be text.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
-                profile.delivery_zone_description = (_zone or "")[:200]
+                # Next61 A: refuse overlong, never truncate the
+                # customer-facing zone text at the column bound.
+                if _zone is not None and len(_zone) > 200:
+                    return Response({"detail": "delivery_zone_description must be 200 characters or fewer.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
+                profile.delivery_zone_description = _zone or ""
                 update_fields.append("delivery_zone_description")
 
             if update_fields:
