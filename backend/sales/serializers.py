@@ -1,7 +1,7 @@
 from django.utils import timezone
 from rest_framework import serializers
 
-from config.drf_fields import QuantizedMoneyField
+from config.drf_fields import QuantizedMoneyField, StrictModelSerializer
 from tenancy.models import Plan, Tenant
 from tenancy.tiering import (
     canonical_plan_code,
@@ -451,7 +451,7 @@ class AdminAuditLogSerializer(serializers.ModelSerializer):
         ]
 
 
-class AdminTenantSerializer(serializers.ModelSerializer):
+class AdminTenantSerializer(StrictModelSerializer):
     owner_username = serializers.CharField(source="owner.username", read_only=True)
     plan_code = serializers.SerializerMethodField()
     plan_name = serializers.SerializerMethodField()
@@ -611,7 +611,7 @@ class AdminPlanFeatureFlagPlanSerializer(serializers.Serializer):
         }
 
 
-class TierUpgradeRequestSerializer(serializers.ModelSerializer):
+class TierUpgradeRequestSerializer(StrictModelSerializer):
     tenant_slug = serializers.CharField(source="tenant.slug", read_only=True)
     requester_username = serializers.CharField(source="requester.username", read_only=True)
     approved_by_username = serializers.CharField(source="approved_by.username", read_only=True)

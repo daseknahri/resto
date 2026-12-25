@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 from django.utils.text import slugify
 from rest_framework import serializers
 
-from config.drf_fields import QuantizedMoneyField
+from config.drf_fields import QuantizedMoneyField, StrictModelSerializer
 from .models import Category, ComboComponent, Dish, DishOption, HappyHour, Ingredient, OptionGroup, RecipeLine, SuperCategory, TableLink
 
 
@@ -145,7 +145,7 @@ class LocalizedContentMixin:
         return base
 
 
-class SuperCategorySerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class SuperCategorySerializer(LocalizedContentMixin, StrictModelSerializer):
     category_count = serializers.IntegerField(read_only=True)
 
     class Meta:
@@ -188,7 +188,7 @@ class SuperCategorySerializer(LocalizedContentMixin, serializers.ModelSerializer
         return data
 
 
-class DishOptionSerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class DishOptionSerializer(LocalizedContentMixin, StrictModelSerializer):
     dish = serializers.PrimaryKeyRelatedField(queryset=Dish.objects.all(), write_only=True)
     group = serializers.PrimaryKeyRelatedField(
         queryset=OptionGroup.objects.all(), write_only=False, allow_null=True, required=False
@@ -259,7 +259,7 @@ class DishOptionSerializer(LocalizedContentMixin, serializers.ModelSerializer):
         return data
 
 
-class OptionInGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class OptionInGroupSerializer(LocalizedContentMixin, StrictModelSerializer):
     class Meta:
         model = DishOption
         fields = ["id", "name", "name_i18n", "price_delta", "position",
@@ -272,7 +272,7 @@ class OptionInGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer
         return data
 
 
-class OptionGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class OptionGroupSerializer(LocalizedContentMixin, StrictModelSerializer):
     options = OptionInGroupSerializer(many=True, read_only=True)
     dish = serializers.PrimaryKeyRelatedField(queryset=Dish.objects.all(), write_only=True)
 
@@ -321,7 +321,7 @@ def demo_cleared_on_edit(instance, validated_data) -> bool:
     return False
 
 
-class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
     options = serializers.SerializerMethodField()
     option_groups = OptionGroupSerializer(many=True, read_only=True)
     category_slug = serializers.CharField(source="category.slug", read_only=True)
@@ -984,7 +984,7 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
         return data
 
 
-class CategorySerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class CategorySerializer(LocalizedContentMixin, StrictModelSerializer):
     dishes = DishSerializer(many=True, read_only=True)
     super_category_slug = serializers.CharField(source="super_category.slug", read_only=True)
     super_category_name = serializers.SerializerMethodField()
@@ -1075,7 +1075,7 @@ class CategorySerializer(LocalizedContentMixin, serializers.ModelSerializer):
         return data
 
 
-class TableLinkSerializer(serializers.ModelSerializer):
+class TableLinkSerializer(StrictModelSerializer):
     # POS-UX-42/47: open-order count per table, annotated by
     # TableLinkViewSet.get_queryset. Read-only; default 0 so a fresh
     # (unannotated) instance — e.g. a create response — still serializes.
@@ -1150,7 +1150,7 @@ class TableLinkSerializer(serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
 
-class HappyHourSerializer(serializers.ModelSerializer):
+class HappyHourSerializer(StrictModelSerializer):
     """Owner-facing serializer for HappyHour CRUD.
 
     Validation rules (enforced here, not in the model):
@@ -1253,7 +1253,7 @@ class HappyHourSerializer(serializers.ModelSerializer):
         return instance
 
 
-class IngredientSerializer(serializers.ModelSerializer):
+class IngredientSerializer(StrictModelSerializer):
     is_low_stock = serializers.SerializerMethodField()
 
     class Meta:
@@ -1270,7 +1270,7 @@ class IngredientSerializer(serializers.ModelSerializer):
         return obj.stock_quantity <= obj.low_stock_threshold
 
 
-class RecipeLineSerializer(serializers.ModelSerializer):
+class RecipeLineSerializer(StrictModelSerializer):
     ingredient_name = serializers.CharField(source="ingredient.name", read_only=True)
     ingredient_unit = serializers.CharField(source="ingredient.unit", read_only=True)
 
