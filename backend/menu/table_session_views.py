@@ -26,6 +26,31 @@ from .views import (
 from .throttles import GuestTableSessionActionThrottle
 
 
+def _parse_pay_amount(raw_amount):
+    """Decimal pay amount or None; raises InvalidOperation.
+
+    Next70 B fresh (next69 residual): staff pay + guest pay-wallet
+    parsed Decimal(str(raw)), so respelled text -- underscore
+    (1_0), exponent (1e1), Arabic-Indic/fullwidth digits -- paid a
+    table session at an amount never typed in plain form. Plain
+    decimal text only for string amounts; JSON numbers unchanged.
+    """
+    if raw_amount is None:
+        return None
+    if isinstance(raw_amount, bool):
+        raise InvalidOperation
+    if isinstance(raw_amount, str):
+        _text = raw_amount.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            raise InvalidOperation
+    amount = Decimal(str(raw_amount))
+    if not amount.is_finite():
+        raise InvalidOperation
+    return amount
+
+
 def _err(exc: svc.SessionError):
     return Response({"detail": exc.detail, "code": exc.code}, status=exc.http_status)
 
@@ -353,9 +378,7 @@ class StaffTableSessionPayView(APIView):
         amount = None
         if raw_amount is not None:
             try:
-                amount = Decimal(str(raw_amount))
-                if not amount.is_finite() or isinstance(raw_amount, bool):
-                    raise InvalidOperation
+                amount = _parse_pay_amount(raw_amount)
             except InvalidOperation:
                 return Response({"detail": "amount must be a decimal.",
                                  "code": "bad_amount"},
@@ -544,10 +567,7 @@ class GuestTableSessionActionView(APIView):
                      "code": "sign_in_required"},
                     status=status.HTTP_403_FORBIDDEN)
             raw_amount = request.data.get("amount")
-            amount = Decimal(str(raw_amount)) if raw_amount is not None else None
-            if amount is not None and (not amount.is_finite()
-                                       or isinstance(raw_amount, bool)):
-                raise InvalidOperation
+            amount = _parse_pay_amount(raw_amount)
             payment, _ = svc.pay_session(
                 session, method="wallet", amount=amount,
                 split_mode=str(request.data.get("split_mode") or "full"),
