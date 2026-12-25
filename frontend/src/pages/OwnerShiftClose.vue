@@ -262,6 +262,10 @@ const countedInput = ref("");
 // the close button (it is only disabled while the field is empty), so an invalid
 // value must explain itself instead of the handler returning silently.
 const countedError = ref("");
+// Heavy54-A: sequence guard so a slow earlier loadData (double-tapped
+// retry) cannot overwrite a newer load, and a successful close can
+// supersede a load already in flight.
+let loadSeq = 0;
 
 // B-16: Profile has no currency field server-side (ProfileSerializer never sends
 // one), so the profile?.currency read was dead and always fell back to MAD —
@@ -307,6 +311,7 @@ const overShortClass = computed(() => {
 });
 
 const loadData = async () => {
+  const seq = ++loadSeq;
   loading.value = true;
   error.value = "";
   drawerError.value = false;
@@ -320,6 +325,7 @@ const loadData = async () => {
       api.get("/owner/drawer/current/").catch(() => { drawerFailed = true; return null; }),
       api.get("/owner/z-report/").catch(() => null),
     ]);
+    if (seq !== loadSeq) return;
 
     if (!drawerResp && !reportResp) {
       error.value = t("shiftClose.loadError");
@@ -336,6 +342,7 @@ const loadData = async () => {
     } else {
       // Genuine empty (no OPEN session) — show the most recent CLOSED session.
       const histResp = await api.get("/owner/drawer/history/").catch(() => null);
+      if (seq !== loadSeq) return;
       if (histResp?.data?.sessions?.length) {
         drawer.value = histResp.data.sessions[0];
         drawerTransactions.value = histResp.data.sessions[0].transactions ?? [];
@@ -350,13 +357,14 @@ const loadData = async () => {
       report.value = reportResp.data;
     }
   } catch {
-    error.value = t("shiftClose.loadError");
+    if (seq === loadSeq) error.value = t("shiftClose.loadError");
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 };
 
 const closeDrawerNow = async () => {
+  if (closing.value) return;
   const counted = parseFloat(countedInput.value);
   if (isNaN(counted) || counted < 0) {
     // B-44: show the error inline (same key family as cashDrawer.openFloatInvalid).
@@ -364,29 +372,38 @@ const closeDrawerNow = async () => {
     return;
   }
   countedError.value = "";
-  const ok = await confirm({
-    title: t("cashDrawer.closeConfirmTitle"),
-    body: t("cashDrawer.closeConfirmBody", { total: fmtMoney(counted) }),
-    confirmLabel: t("cashDrawer.submitClose"),
-    danger: true,
-  });
-  if (!ok) return;
-  drawerCloseKey = boundIdempotencyKey(drawerCloseKey, [
-    drawer.value?.id ?? null, counted.toFixed(2),
-  ]);
+  // Heavy54-A: arm the busy lock BEFORE the confirm (a double click
+  // opened two dialogs and both POSTed) and capture the session id the
+  // confirm names, not whatever a refresh lands during the dialog.
+  const sessionId = drawer.value?.id ?? null;
   closing.value = true;
   try {
+    const ok = await confirm({
+      title: t("cashDrawer.closeConfirmTitle"),
+      body: t("cashDrawer.closeConfirmBody", { total: fmtMoney(counted) }),
+      confirmLabel: t("cashDrawer.submitClose"),
+      danger: true,
+    });
+    if (!ok) return;
+    drawerCloseKey = boundIdempotencyKey(drawerCloseKey, [
+      sessionId, counted.toFixed(2),
+    ]);
     const { data } = await api.post("/owner/drawer/close/", {
       counted_total: counted.toFixed(2),
       idempotency_key: drawerCloseKey.key,
     });
     drawerCloseKey = null;
+    // Supersede any load already in flight so its stale snapshot cannot
+    // resurrect the open drawer after the close lands.
+    loadSeq += 1;
+    loading.value = false;
     drawer.value = data;
     drawerTransactions.value = drawer.value?.transactions ?? drawerTransactions.value;
     toast.show(t("cashDrawer.closeSuccess"), "success");
-    // Refresh Z-report after close
+    // Refresh Z-report after close (dropped if a newer load started).
+    const seq = loadSeq;
     const r = await api.get("/owner/z-report/").catch(() => null);
-    if (r?.data) report.value = r.data;
+    if (r?.data && seq === loadSeq) report.value = r.data;
   } catch (err) {
     toast.show(err?.response?.data?.detail || t("cashDrawer.closeError"), "error");
   } finally {

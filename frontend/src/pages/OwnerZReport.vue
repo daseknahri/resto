@@ -18,6 +18,7 @@
               :max="todayIso"
               class="ui-input py-1 text-xs"
               :aria-label="t('zReport.date')"
+              :disabled="closingDrawer"
               @change="fetchReport"
             />
           </label>
@@ -70,7 +71,7 @@
         <p class="text-xs text-slate-400">{{ t("zReport.closeDrawerExpected") }}: <span class="font-semibold tabular-nums text-slate-100">{{ fmtMoney(openDrawerSession.expected_total) }}</span></p>
         <!-- R7-05: cash held by drivers is excluded from the expected total. -->
         <p v-if="openDrawerSession.cash_with_drivers && Number(openDrawerSession.cash_with_drivers) > 0" class="text-xs text-slate-400">{{ t("cashDrawer.cashWithDrivers") }}: <span class="font-semibold tabular-nums text-slate-100">{{ fmtMoney(openDrawerSession.cash_with_drivers) }}</span></p>
-        <button type="button" class="ui-btn-outline ui-press px-2.5 py-1 text-xs" @click="closeDrawerCounted = openDrawerSession.expected_total; closeDrawerCountedError = ''">{{ t("zReport.closeDrawerUseExpected") }}</button>
+        <button type="button" class="ui-btn-outline ui-press px-2.5 py-1 text-xs" :disabled="closingDrawer" @click="closeDrawerCounted = openDrawerSession.expected_total; closeDrawerCountedError = ''">{{ t("zReport.closeDrawerUseExpected") }}</button>
       </div>
       <div class="flex items-end gap-3 flex-wrap">
         <div class="flex-1 min-w-36 space-y-1">
@@ -590,6 +591,11 @@ const closeDrawerCounted = ref("");
 // the close button (it is only disabled while the field is empty), so an invalid
 // value must explain itself instead of the handler returning silently.
 const closeDrawerCountedError = ref("");
+// Heavy54-A: sequence guards — a date change during a load used to be
+// dropped by fetchReport's loading early-return (old day's report under
+// the new date), and slow drawer-session retries overwrote newer lists.
+let reportSeq = 0;
+let drawerSeq = 0;
 
 // The open drawer session, if any, for this service day
 const openDrawerSession = computed(() =>
@@ -597,32 +603,37 @@ const openDrawerSession = computed(() =>
 );
 
 const closeShiftAndPrint = async () => {
-  const counted = parseFloat(closeDrawerCounted.value);
+  if (closingDrawer.value) return;
+  const countedRaw = closeDrawerCounted.value;
+  const counted = parseFloat(countedRaw);
   if (isNaN(counted) || counted < 0) {
     // B-44: show the error inline (same key family as cashDrawer.openFloatInvalid).
     closeDrawerCountedError.value = t("cashDrawer.countedInvalid");
     return;
   }
   closeDrawerCountedError.value = "";
-  const ok = await confirm({
-    title: t("cashDrawer.closeConfirmTitle"),
-    body: t("cashDrawer.closeConfirmBody", { total: fmtMoney(counted) }),
-    confirmLabel: t("zReport.closeDrawerBtn"),
-    danger: true,
-  });
-  if (!ok) return;
-  drawerCloseKey = boundIdempotencyKey(drawerCloseKey, [
-    openDrawerSession.value?.id ?? null, counted.toFixed(2),
-  ]);
+  // Heavy54-A: arm before the confirm (double click opened two dialogs
+  // and both POSTed/printed); capture the session the confirm names.
+  const sessionId = openDrawerSession.value?.id ?? null;
   closingDrawer.value = true;
   try {
+    const ok = await confirm({
+      title: t("cashDrawer.closeConfirmTitle"),
+      body: t("cashDrawer.closeConfirmBody", { total: fmtMoney(counted) }),
+      confirmLabel: t("zReport.closeDrawerBtn"),
+      danger: true,
+    });
+    if (!ok) return;
+    drawerCloseKey = boundIdempotencyKey(drawerCloseKey, [
+      sessionId, counted.toFixed(2),
+    ]);
     await api.post("/owner/drawer/close/", {
       counted_total: counted.toFixed(2),
       idempotency_key: drawerCloseKey.key,
     });
     drawerCloseKey = null;
     toast.show(t("zReport.closeDrawerSuccess"), "success");
-    closeDrawerCounted.value = "";
+    if (closeDrawerCounted.value === countedRaw) closeDrawerCounted.value = "";
     // Refresh the full report + drawer state after close
     await fetchReport();
     window.print();
@@ -683,46 +694,58 @@ const fmtWindowTime = (iso) => {
 // live shift could never be closed. On failure we surface a distinct inline error
 // + Retry instead (drawerError) rather than pretending there are no sessions.
 const fetchDrawerSessions = async () => {
+  const seq = ++drawerSeq;
+  const date = selectedDate.value;
   drawerError.value = false;
   try {
     const params = {};
-    if (selectedDate.value) params.date = selectedDate.value;
+    if (date) params.date = date;
     const { data } = await api.get("/owner/drawer/history/", { params, timeout: 5000 });
+    if (seq !== drawerSeq) return;
     drawerSessions.value = data?.sessions ?? [];
   } catch {
+    if (seq !== drawerSeq) return;
     drawerSessions.value = [];
     drawerError.value = true;
   }
 };
 
 const fetchReport = async () => {
-  if (loading.value) return;
+  // Heavy54-A: no loading early-return — it silently dropped a date
+  // change made during a load. Latest-started fetch wins instead.
+  const seq = ++reportSeq;
+  const date = selectedDate.value;
   loading.value = true;
   error.value = "";
   try {
     const params = {};
-    if (selectedDate.value) params.date = selectedDate.value;
+    if (date) params.date = date;
     const [reportResp] = await Promise.all([
       api.get("/owner/z-report/", { params }),
       fetchDrawerSessions(),
     ]);
+    if (seq !== reportSeq) return;
     report.value = reportResp.data;
     voidsExpanded.value = true;
     compsExpanded.value = true;
     laborExpanded.value = true;
   } catch (err) {
-    error.value = err?.response?.data?.detail || t("zReport.loadFailed");
+    if (seq === reportSeq) error.value = err?.response?.data?.detail || t("zReport.loadFailed");
   } finally {
-    loading.value = false;
+    if (seq === reportSeq) loading.value = false;
   }
 };
 
 const downloadCsv = async () => {
   if (exporting.value || !report.value) return;
   exporting.value = true;
+  // Heavy54-A: capture date + service day up front — the filename was
+  // re-read at completion, so a date change mid-export misnamed the CSV.
+  const date = selectedDate.value;
+  const serviceDay = report.value.window.service_day;
   try {
     const params = { format: "csv" };
-    if (selectedDate.value) params.date = selectedDate.value;
+    if (date) params.date = date;
     const resp = await api.get("/owner/z-report.csv", {
       params,
       responseType: "blob",
@@ -731,7 +754,7 @@ const downloadCsv = async () => {
     const url = URL.createObjectURL(resp.data);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `z-report-${report.value.window.service_day}.csv`;
+    a.download = `z-report-${serviceDay}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

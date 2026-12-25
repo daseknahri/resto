@@ -127,6 +127,9 @@ const busy = ref(false);
 const code = ref('');
 const error = ref('');
 const lastConfirmed = ref(null);
+// Heavy54-A: sequence guard so a slow earlier pending-list fetch cannot
+// resurrect a hand-in a newer fetch (or a confirm/reject) already cleared.
+let pendingSeq = 0;
 
 const fmtMoney = (v) => formatCurrencyString(currentLocale.value, v ?? 0, 'MAD', { maximumFractionDigits: 2 });
 const fmtTime = (iso) => {
@@ -142,27 +145,34 @@ const waitingMin = (h) => {
 };
 
 const fetchPending = async () => {
+  const seq = ++pendingSeq;
   loading.value = true;
   loadError.value = false;
   try {
     const { data } = await api.get('/owner/driver-cash-handin/');
+    if (seq !== pendingSeq) return;
     pending.value = Array.isArray(data?.results) ? data.results : [];
   } catch {
+    if (seq !== pendingSeq) return;
     loadError.value = true;
     pending.value = [];
   } finally {
-    loading.value = false;
+    if (seq === pendingSeq) loading.value = false;
   }
 };
 
 const confirmHandIn = async () => {
   if (!code.value || busy.value) return;
+  // Heavy54-A: capture the submitted code; completion only clears the
+  // field if it still holds that code (a next code typed during the
+  // POST was wiped).
+  const submittedCode = code.value;
   error.value = '';
   busy.value = true;
   try {
-    const { data } = await api.post('/owner/driver-cash-handin/confirm/', { code: code.value });
+    const { data } = await api.post('/owner/driver-cash-handin/confirm/', { code: submittedCode });
     lastConfirmed.value = data?.handin || null;
-    code.value = '';
+    if (code.value === submittedCode) code.value = '';
     toast.show(
       t('dailyReady.handinConfirmed', {
         amount: fmtMoney(lastConfirmed.value?.amount),
@@ -181,22 +191,24 @@ const confirmHandIn = async () => {
 
 const rejectHandIn = async (h) => {
   if (busy.value) return;
-  const ok = await confirm({
-    title: t('dailyReady.handinRejectConfirmTitle'),
-    body: t('dailyReady.handinRejectConfirmBody', {
-      amount: fmtMoney(h.amount),
-      name: h.driver_name || ('#' + h.driver_id),
-    }),
-    confirmLabel: t('dailyReady.handinReject'),
-    danger: true,
-  });
-  if (!ok) return;
-  error.value = '';
+  // Heavy54-A: arm busy BEFORE the confirm — a double click opened two
+  // dialogs and both POSTed, and a code confirm could race the reject.
+  const handInId = h.id;
+  const amount = h.amount;
+  const name = h.driver_name || ('#' + h.driver_id);
   busy.value = true;
   try {
+    const ok = await confirm({
+      title: t('dailyReady.handinRejectConfirmTitle'),
+      body: t('dailyReady.handinRejectConfirmBody', { amount: fmtMoney(amount), name }),
+      confirmLabel: t('dailyReady.handinReject'),
+      danger: true,
+    });
+    if (!ok) return;
+    error.value = '';
     // Owner reject contract (integration 13 Dec): tenant-scoped,
     // pending only; 404 = not this restaurant / already resolved.
-    await api.post('/owner/driver-cash-handin/reject/', { handin_id: h.id });
+    await api.post('/owner/driver-cash-handin/reject/', { handin_id: handInId });
     await fetchPending();
   } catch (err) {
     const status = err?.response?.status;
