@@ -2995,8 +2995,11 @@ const dishSnapshot = (dish) => {
   return JSON.stringify(rest);
 };
 
-const rememberSaved = (dish) => {
-  savedSnapshots.set(dish.local_id, dishSnapshot(dish));
+const rememberSaved = (dish, sentDish) => {
+  // Heavy43-A: baseline what was SENT, not the current dish — an edit
+  // made while persistDish awaited was snapshotted as clean without
+  // ever reaching the server, then the page save reported success.
+  savedSnapshots.set(dish.local_id, dishSnapshot(sentDish || dish));
   savedStockQty.set(dish.local_id, dish.stock_qty ?? null);
   savedIsAvailable.set(dish.local_id, dish.is_available ?? true);
 };
@@ -3028,6 +3031,9 @@ const persistDish = async (dish, allowedTranslationLocales) => {
   // Drop components whose dish vanished mid-save (deleted elsewhere) rather
   // than sending a null component_id to the server.
   dish.combo_components = (dish.combo_components || []).filter((c) => c.component_id);
+  // Heavy43-A: deep copy of the state this persist sends (server-assigned
+  // fields are folded back in below before baselining).
+  const sentDish = JSON.parse(JSON.stringify(dish));
   const rawAttrs = dish.attributes && typeof dish.attributes === "object" ? dish.attributes : {};
   const cleanedAttrs = Object.fromEntries(
     Object.entries(rawAttrs)
@@ -3081,8 +3087,16 @@ const persistDish = async (dish, allowedTranslationLocales) => {
     }))
   );
   dish.option_groups = savedGroups.map(normalizeOptionGroup);
-  // Snapshot the post-save state so an unchanged row is skipped next time.
-  rememberSaved(dish);
+  // Fold server-assigned state into the sent copy; anything else that
+  // changed on the live dish mid-flight stays dirty for the next pass.
+  sentDish.id = dish.id;
+  sentDish.slug = dish.slug;
+  sentDish.stock_qty = dish.stock_qty;
+  sentDish.is_available = dish.is_available;
+  sentDish.options = dish.options;
+  sentDish.option_groups = dish.option_groups;
+  sentDish.combo_components = dish.combo_components;
+  rememberSaved(dish, sentDish);
 };
 
 // OPS-5: surface plan-limit errors with a clear "upgrade your plan" message.
@@ -3218,7 +3232,10 @@ const savingDishNow = ref(false);
 // of waiting for the form-level Save. Unsaved rows just flip locally and
 // ride the normal save. On failure the switch reverts - never lie to owner.
 const toggleDishAvailability = async (dish) => {
-  if (!dish?.id) return;
+  // Heavy43-A: no concurrent persistDish for the same dish while the
+  // page/editor save runs — the flip stays dirty and that save's
+  // loop-until-clean pass persists it.
+  if (!dish?.id || saving.value || savingDishNow.value) return;
   const next = dish.is_available !== false;
   try {
     await persistDish(dish, allowedTranslationLocalesNow());
@@ -3231,7 +3248,7 @@ const toggleDishAvailability = async (dish) => {
 
 const saveDishNow = async () => {
   const dish = editingDish.value;
-  if (!dish || savingDishNow.value) return;
+  if (!dish || savingDishNow.value || saving.value) return;
   // A3-21: full per-dish validation (name, category, price, schedule,
   // flat options AND option groups) - not just name + category - so bad
   // groups / schedules surface here instead of as server errors on the row.
@@ -3656,47 +3673,55 @@ const saveAndNext = async () => {
   saving.value = true;
   status.value = "";
   globalError.value = "";
-  if (!validateClient()) {
-    status.value = t("stepDishes.fixValidation");
-    saving.value = false;
-    return;
-  }
   try {
-    const validDishes = dishes.filter((d) => d.name?.trim() && d.category);
-    // Only persist rows that changed since load / last save — re-saving the
-    // whole menu fired hundreds of requests on large menus.
-    const dirtyDishes = validDishes.filter(isDishDirty);
-    const allowedTranslationLocales = availableContentLocales.value
-      .map((locale) => locale.code)
-      .filter((locale) => locale !== defaultLocale.value);
-    for (const dish of dirtyDishes) {
-      try {
-        await persistDish(dish, allowedTranslationLocales);
-      } catch (e) {
-        if (isDishLimitError(e)) {
-          setRowError(dish.local_id, "options", t("stepDishes.dishLimitReached"));
-        } else {
-          mapServerErrorsToRow(dish.local_id, e?.fieldErrors || {});
-          if (e?.message) {
-            setRowError(dish.local_id, "options", e.message);
-          }
-        }
-        throw e;
+    // Heavy43-A: loop until clean — rows stay editable during the save,
+    // so edits/deletes/additions made mid-flight are persisted by a
+    // following pass instead of being reported saved and left behind
+    // (persistDish now baselines the sent state, so they stay dirty).
+    for (let pass = 0; pass < 5; pass++) {
+      if (!validateClient()) {
+        status.value = t("stepDishes.fixValidation");
+        return;
       }
-    }
-    for (const id of removedIds.value) {
-      try {
-        await dishApi.remove(id);
-      } catch (e) {
-        if (e?.status === 409 || e?.raw?.response?.status === 409) {
-          toast.show(t("combos.protectedDelete"), "error");
-          continue;
+      const validDishes = dishes.filter((d) => d.name?.trim() && d.category);
+      // Only persist rows that changed since load / last save — re-saving the
+      // whole menu fired hundreds of requests on large menus.
+      const dirtyDishes = validDishes.filter(isDishDirty);
+      if (!dirtyDishes.length && !removedIds.value.length) break;
+      if (pass === 4) throw new Error(t("stepDishes.saveFailed"));
+      const allowedTranslationLocales = availableContentLocales.value
+        .map((locale) => locale.code)
+        .filter((locale) => locale !== defaultLocale.value);
+      for (const dish of dirtyDishes) {
+        try {
+          await persistDish(dish, allowedTranslationLocales);
+        } catch (e) {
+          if (isDishLimitError(e)) {
+            setRowError(dish.local_id, "options", t("stepDishes.dishLimitReached"));
+          } else {
+            mapServerErrorsToRow(dish.local_id, e?.fieldErrors || {});
+            if (e?.message) {
+              setRowError(dish.local_id, "options", e.message);
+            }
+          }
+          throw e;
         }
-        throw e;
+      }
+      const removed = removedIds.value;
+      removedIds.value = [];
+      for (const id of removed) {
+        try {
+          await dishApi.remove(id);
+        } catch (e) {
+          if (e?.status === 409 || e?.raw?.response?.status === 409) {
+            toast.show(t("combos.protectedDelete"), "error");
+            continue;
+          }
+          throw e;
+        }
       }
     }
     await flushPendingCleanup();
-    removedIds.value = [];
     status.value = t("common.saved");
     toast.show(t("stepDishes.savedToast"), "success");
     if (!props.standalone) emit("next");

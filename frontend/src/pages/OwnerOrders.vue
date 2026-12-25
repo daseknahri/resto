@@ -1614,7 +1614,11 @@ const orders86Filtered = computed(() => {
 });
 
 const orders86Fetch = async () => {
-  if (orders86Fetching.value) return;
+  // Heavy43-A: reopening during a toggle/bulk PATCH refetched and
+  // replaced the array (GET may predate the PATCH); the toggle then
+  // mutated the old object and the board showed stale availability.
+  // Keep the current list — the in-flight action lands on it.
+  if (orders86Fetching.value || orders86TogglingId.value !== null || orders86Resetting.value || orders86MarkingUnavailable.value) return;
   orders86Fetching.value = true;
   try {
     const { data } = await api.get("/dishes/", { timeout: 6000 });
@@ -1636,6 +1640,8 @@ const orders86Toggle = async (dish) => {
   try {
     await api.patch(`/dishes/${dish.id}/`, { is_available: newVal });
     dish.is_available = newVal;
+    const row = orders86Dishes.value.find((d) => d.id === dish.id);
+    if (row && row !== dish) row.is_available = newVal;
     bustCache("menu.categories");
   } catch (err) {
     const status = err?.response?.status;
