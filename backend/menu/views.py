@@ -1962,6 +1962,10 @@ def _analytics_slug(value, max_len, drop_token=False):
     _letter = re.search(r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", raw)
     if _letter and sum(c.isdigit() for c in _letter.group(0)) >= 9:
         return ""
+    # Heavy49-D: word-form slug email (alice-at-example-dot-com)
+    # stored reconstructable owner-visible.
+    if re.search(r"[-_]at[-_].+[-_]dot[-_]", raw, re.IGNORECASE):
+        return ""
     # Heavy48-D: a token-shaped slug (long mixed alphanumerics,
     # metadata-scalar parity) stored owner-visible as a source /
     # category / dish slug. Session ids are hashed, not judged
@@ -1981,6 +1985,9 @@ def _analytics_value_has_pii(value) -> bool:
     # (note="call owner@example.com"). Drop email / long-digit values.
     text = str(value or "")
     if "@" in text and "." in text.split("@", 1)[-1]:
+        return True
+    # Heavy49-D: word-form slug email value.
+    if re.search(r"[-_]at[-_].+[-_]dot[-_]", text, re.IGNORECASE):
         return True
     digits = "".join(c for c in text if c.isdigit())
     run = longest = 0
@@ -2049,7 +2056,8 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
         # and stored reconstructable owner-visible.
         _raw_digits = "".join(c for c in raw if c.isdigit())
         if len(_raw_digits) >= 9 and all(
-                c.isdigit() or c in "+()-. _/\\,;:|~*"
+                c.isdigit()
+                or c in "+()-. _/\\,;:|~*#\u2013\u2014\u2022\u00b7'"
                 for c in raw):
             return "/_"
         segments = []
@@ -2092,7 +2100,9 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # regex \d, so a superscript phone segment was stored
             # verbatim owner-visible. Digit-like shape counts.
             is_phone = len(digits) >= 9 and all(
-                c.isdigit() or c in "+()-. _" for c in decoded)
+                c.isdigit()
+                or c in "+()-. _#\u2013\u2014\u2022\u00b7'"
+                for c in decoded)
             _chunks = _re.split(r"[-_]", decoded)
             is_token = (
                 len(decoded) >= 24
@@ -2140,18 +2150,23 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # Heavy47-D: hex-entity/fullwidth [at] email and
             # letter-interleaved phone segments stored verbatim.
             _at_email = bool(_re.search(
-                r"[^\s/@\uff20]+(?:\[at\]|\(at\)|&#x40;|\uff20)"
+                # Heavy49-D: brace {at}/{dot} and word-form
+                # slug email segments stored verbatim.
+                r"[^\s/@\uff20]+(?:\[at\]|\(at\)|\{at\}|&#x40;|\uff20)"
                 r"[^\s/@\uff20]+"
-                r"(?:\.|\[dot\]|\(dot\)|&#x2e;|\uff0e)"
+                r"(?:\.|\[dot\]|\(dot\)|\{dot\}|&#x2e;|\uff0e)"
                 r"[^\s/@\uff0e]+",
-                decoded, _re.IGNORECASE))
+                decoded, _re.IGNORECASE)) or bool(_re.search(
+                r"[-_]at[-_].+[-_]dot[-_]", decoded, _re.IGNORECASE))
             _letter_phone_m = _re.search(
                 r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", decoded)
             _letter_phone = bool(_letter_phone_m) and sum(
                 c.isdigit()
                 for c in _letter_phone_m.group(0)) >= 9
             _sep_phone = len(digits) >= 9 and all(
-                c.isdigit() or c in "+()-. _,;:|~*" for c in decoded)
+                c.isdigit()
+                or c in "+()-. _,;:|~*#\u2013\u2014\u2022\u00b7'"
+                for c in decoded)
             segments.append("_" if (is_uuid or is_phone or is_token
                                     or is_dotted_token
                                     or is_signed_token or _at_email
@@ -2222,11 +2237,16 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             safe_key = str(key).strip().lower()[:48]
             if not _key_re.match(safe_key):
                 return ""
-            if any(s in safe_key for s in _sensitive):
+            # Heavy49-D: leet keys (passw0rd, t0ken, ph0ne) dodged
+            # the sensitive-fragment judge and stored owner-visible.
+            _judged = safe_key.translate(str.maketrans(
+                {"0": "o", "1": "i", "3": "e", "4": "a",
+                 "5": "s", "7": "t"}))
+            if any(s in _judged for s in _sensitive):
                 return ""
             # Heavy43-D: part-matched keys (substring "cell" would
             # drop the benign cancelled_count).
-            if set(safe_key.split("_")) & {
+            if set(_judged.split("_")) & {
                     "cell", "bank", "zip", "tax",
                     # Heavy46-D: bare ip part (client_ip, remote_ip).
                     "ip"}:
@@ -2234,7 +2254,7 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # Heavy39-D: *_code / *_pin keys (auth_code, pickup_pin)
             # carry bearer codes; substring "code"/"pin" alone
             # would also drop innocent keys like "shipping".
-            if safe_key in ("code", "pin") or safe_key.endswith(
+            if _judged in ("code", "pin") or _judged.endswith(
                     ("_code", "_pin")):
                 return ""
             return safe_key

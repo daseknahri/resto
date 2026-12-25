@@ -30,7 +30,9 @@ _DIGIT_RUN_RE = re.compile(
     # Heavy41-D: slash/underscore-separated phones (06/12/34/56/78)
     # broke the run at every separator and stored verbatim.
     # Heavy43-D: */|/~-grouped phones broke the run.
-    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\s()./_,;:|~*-]{7,}"
+    # Heavy49-D: hash/en-dash/bullet/middot/apostrophe separators.
+    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079"
+    r"\s()./_,;:|~*#\u2013\u2014\u2022\u00b7'-]{7,}"
     r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]")
 
 
@@ -88,6 +90,8 @@ def mask_recipient(recipient) -> tuple[str, str]:
     raw = _ud.normalize("NFKC", "".join(
         c for c in str(recipient or "")
         if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad")).strip()
+    # Heavy49-D: ideographic full stop in an email domain.
+    raw = raw.replace("\u3002", ".").replace("\uff61", ".")
     if not raw:
         return "", ""
     # Heavy48-D: letter-interleaved / separator letter-phone
@@ -108,12 +112,23 @@ def mask_recipient(recipient) -> tuple[str, str]:
     _at = re.search(
         # Heavy48-D: hex-entity email recipient (alice&#x40;...)
         # stored verbatim.
-        r"([^\s<>\[\]()@]+)\s*(?:\[at\]|\(at\)|&#x40;?|&#64;?)\s*"
+        r"([^\s<>\[\]()@]+)\s*(?:\[at\]|\(at\)|\{at\}|&#x40;?"
+        r"|&#64;?)\s*"
         r"([^\s<>\[\]()@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*"
-        r"|&#x2e;?|&#46;?)"
+        r"|\s*\{dot\}\s*|&#x2e;?|&#46;?)"
         r"([^\s<>\[\]()@.,;]+)", raw, re.IGNORECASE)
     if _at:
         _email = f"{_at.group(1)}@{_at.group(2)}.{_at.group(3)}".lower()
+        return _mask_email_value(_email), recipient_hash_for(_email)
+    # Heavy49-D: word-form (alice at example dot com) and
+    # spaced-@ (alice @ example.com) recipients stored verbatim.
+    _word = re.search(
+        r"([A-Za-z0-9._%+\-]+)\s+at\s+([A-Za-z0-9\-]+)\s+dot\s+"
+        r"([A-Za-z]{2,})", raw, re.IGNORECASE) or re.search(
+        r"([^\s@]+)\s+@\s*([^\s@.]+)\.([^\s@.,;]+)", raw)
+    if _word:
+        _email = (f"{_word.group(1)}@{_word.group(2)}."
+                  f"{_word.group(3)}").lower()
         return _mask_email_value(_email), recipient_hash_for(_email)
     # Heavy43-D: two FULL numbers are a list, not one comma-grouped
     # phone -- merging them stored a concatenated hash neither
@@ -122,14 +137,19 @@ def mask_recipient(recipient) -> tuple[str, str]:
         _parts = [p.strip() for p in re.split(r"[,;]", raw) if p.strip()]
         if len(_parts) > 1 and all(
                 sum(ch.isdigit() for ch in p) >= 9 and all(
-                    ch.isdigit() or ch in "+-(). /_,;:|~*" for ch in p)
+                    ch.isdigit()
+                    or ch in "+-(). /_,;:|~*#\u2013\u2014\u2022\u00b7'"
+                    for ch in p)
                 for p in _parts):
             return ", ".join(mask_recipient(p)[0] for p in _parts), ""
     if sum(ch.isdigit() for ch in raw) >= 7 and all(
-            ch.isdigit() or ch in "+-(). /_,;:|~*" for ch in raw):
+            ch.isdigit()
+            or ch in "+-(). /_,;:|~*#\u2013\u2014\u2022\u00b7'"
+            for ch in raw):
         return _mask_phone_value(raw), recipient_hash_for(raw)
     _name_phone = re.search(
-        r"\+?[\d][\d\s()./_,;:|~*-]{6,}\d", raw)
+        r"\+?[\d][\d\s()./_,;:|~*#\u2013\u2014\u2022\u00b7'-]{6,}\d",
+        raw)
     if "@" not in raw and _name_phone and sum(
             ch.isdigit() for ch in _name_phone.group(0)) >= 9:
         return (_mask_phone_value(_name_phone.group(0)),
@@ -158,7 +178,9 @@ def mask_recipient(recipient) -> tuple[str, str]:
     # Arabic-Indic phone hashed apart from its ASCII spelling
     # (erase/export miss). Mask both, hash the canonical form.
     if sum(ch.isdigit() for ch in unlabelled) >= 7 and all(
-            ch.isdigit() or ch in "+-(). /_|~*" for ch in unlabelled):
+            ch.isdigit()
+            or ch in "+-(). /_|~*#\u2013\u2014\u2022\u00b7'"
+            for ch in unlabelled):
         return _mask_phone_value(unlabelled), recipient_hash_for(unlabelled)
     return raw, ""
 
@@ -171,6 +193,7 @@ def scrub_pii_text(text) -> str:
     raw = _ud.normalize("NFKC", "".join(
         c for c in str(text or "")
         if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad"))
+    raw = raw.replace("\u3002", ".").replace("\uff61", ".")
     raw = _EMAIL_RE.sub(lambda m: _mask_email_value(m.group(0)), raw)
     # Heavy48-D: separator letter-phone in detail/error text.
     raw = re.sub(
@@ -182,12 +205,24 @@ def scrub_pii_text(text) -> str:
     # [at]/[dot], %40 and &#64; spellings.
     raw = re.sub(
         # Heavy48-D: hex-entity / no-semicolon entity spellings.
-        r"[^\s/@]+\s*(?:\[at\]|\(at\)|%2540|%40|&#64;?|&#x40;?)\s*"
+        r"[^\s/@]+\s*(?:\[at\]|\(at\)|\{at\}|%2540|%40|&#64;?"
+        r"|&#x40;?)\s*"
         r"([^\s/@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*"
-        r"|&#46;?|&#x2e;?)"
+        r"|\s*\{dot\}\s*|&#46;?|&#x2e;?)"
         r"([^\s/@.,;]+)",
         lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(),
         raw, flags=re.IGNORECASE)
+    # Heavy49-D: word-form and spaced-@ email in detail/error.
+    raw = re.sub(
+        r"[A-Za-z0-9._%+\-]+\s+at\s+([A-Za-z0-9\-]+)\s+dot\s+"
+        r"([A-Za-z]{2,})",
+        lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(),
+        raw, flags=re.IGNORECASE)
+    raw = re.sub(
+        r"[A-Za-z0-9._%+\-]+\s+@\s*([A-Za-z0-9\-]+)\s*\.\s*"
+        r"([A-Za-z]{2,})",
+        lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(),
+        raw)
 
     def _phone_sub(match):
         digits = ascii_phone_digits(match.group(0))
@@ -257,7 +292,10 @@ def record_notification(
             recipient=stored_recipient[:120],
             recipient_hash=stored_hash,
             detail=scrub_pii_text(detail)[:200],
-            reference=str(reference)[:40],
+            # Heavy49-D: reference rode verbatim while detail/
+            # error were scrubbed -- a phone/email reference
+            # stored raw. Operational labels stay (short runs).
+            reference=scrub_pii_text(reference)[:40],
             error=scrub_pii_text(error)[:300],
             tenant_id=tenant_id,
         )

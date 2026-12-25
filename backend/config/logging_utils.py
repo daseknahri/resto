@@ -12,14 +12,49 @@ _HOMOGLYPHS = str.maketrans({
     "\u0441": "c", "\u0445": "x", "\u0443": "y", "\u0456": "i",
     "\u0455": "s", "\u03b1": "a", "\u03bf": "o", "\u03c1": "p",
     "\u03c7": "x", "\u03bd": "v",
+    # Heavy49-D: uppercase Cyrillic/Greek homoglyphs (P\u0410SSWORD,
+    # TOK\u0415N), Greek tau/epsilon/iota/kappa (\u03c4oken, s\u03b5cret,
+    # p\u03b9n, api_\u03baey), small-caps letters and the ideographic
+    # full stop dodged the lowercase-only fold.
+    "\u0410": "A", "\u0412": "B", "\u0415": "E", "\u041a": "K",
+    "\u041c": "M", "\u041d": "H", "\u041e": "O", "\u0420": "P",
+    "\u0421": "C", "\u0422": "T", "\u0425": "X", "\u0406": "I",
+    "\u0405": "S", "\u043a": "k",
+    "\u0391": "A", "\u0392": "B", "\u0395": "E", "\u0397": "H",
+    "\u0399": "I", "\u039a": "K", "\u039c": "M", "\u039d": "N",
+    "\u039f": "O", "\u03a1": "P", "\u03a4": "T", "\u03a7": "X",
+    "\u03b5": "e", "\u03b9": "i", "\u03ba": "k", "\u03c4": "t",
+    "\u03b7": "n", "\u03bc": "u",
+    "\u1d00": "a", "\u0299": "b", "\u1d04": "c", "\u1d05": "d",
+    "\u1d07": "e", "\u0493": "f", "\u0262": "g", "\u029c": "h",
+    "\u026a": "i", "\u1d0a": "j", "\u1d0b": "k", "\u029f": "l",
+    "\u1d0d": "m", "\u0274": "n", "\u1d0f": "o", "\u1d18": "p",
+    "\u0280": "r", "\ua731": "s", "\u1d1b": "t", "\u1d1c": "u",
+    "\u1d20": "v", "\u1d21": "w", "\u028f": "y", "\u1d22": "z",
+    "\u3002": ".", "\uff61": ".",
 })
 _FORMAT_CHARS = "\u200b\u200c\u200d\ufeff\u2060\u00ad"
+# Heavy49-D: leet spellings (passw0rd, t0ken, ph0ne) dodged every
+# key judge. Leet folding is opt-in for KEY judging only: folding
+# a VALUE would eat the digits the phone-shape checks count.
+_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a",
+                       "5": "s", "7": "t"})
 
 
-def fold_key_text(text) -> str:
+def fold_key_text(text, leet=False) -> str:
     folded = unicodedata.normalize("NFKC", str(text or ""))
     folded = folded.translate(_HOMOGLYPHS)
-    return "".join(c for c in folded if c not in _FORMAT_CHARS)
+    folded = "".join(c for c in folded if c not in _FORMAT_CHARS)
+    # Heavy49-D: accented / combining-mark spellings (p\u00e4ssword,
+    # passwo\u0301rd) dodged the ASCII fragment alphabet; strip
+    # diacritics before judging.
+    folded = unicodedata.normalize(
+        "NFC", "".join(
+            c for c in unicodedata.normalize("NFKD", folded)
+            if unicodedata.category(c) != "Mn"))
+    if leet:
+        folded = folded.translate(_LEET)
+    return folded
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 
@@ -192,7 +227,7 @@ def _is_sensitive_query_key(key) -> bool:
     # split. Split camel humps (incl. IPAddress) before judging.
     _spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_",
                      re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_",
-                            fold_key_text(key).strip()))
+                            fold_key_text(key, leet=True).strip()))
     lowered = _spaced.lower()
     if lowered in SENSITIVE_QUERY_PARAMS or lowered == "ip":
         return True
@@ -222,14 +257,21 @@ def _is_pii_query_value(value) -> bool:
     decoded = unquote(unquote(text))
     if "@" in decoded and "." in decoded.split("@", 1)[-1]:
         return True
-    if re.search(r"[^\s/@]+\s*(?:\[at\]|\(at\))\s*[^\s/@]+"
-                 r"(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*)[^\s/@.]+",
+    if re.search(r"[^\s/@]+\s*(?:\[at\]|\(at\)|\{at\})\s*[^\s/@]+"
+                 r"(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*"
+                 r"|\s*\{dot\}\s*)[^\s/@.]+",
                  decoded, re.IGNORECASE):
         return True
     if re.search(r"[A-Za-z0-9._%+\-]+\s+at\s+[A-Za-z0-9\-]+"
                  r"\s+dot\s+[A-Za-z]{2,}", decoded, re.IGNORECASE):
         return True
     if re.fullmatch(r"[0-9a-fA-F]{32,}", text):
+        return True
+    # Heavy49-D: a standalone long mixed-alphanumeric token
+    # (base64-shaped, beyond the hex alphabet) under a benign key.
+    if re.fullmatch(r"[A-Za-z0-9_+/=-]{32,}", text) and any(
+            c.isdigit() for c in text) and any(
+            c.isalpha() for c in text):
         return True
     # Heavy48-D: grouped-hex token (abcd1234-ef567890-...) and an
     # embedded phone run (call0612345678now) under a benign key.
@@ -242,7 +284,11 @@ def _is_pii_query_value(value) -> bool:
     digits = "".join(c for c in text if c.isdigit())
     if len(digits) < 9:
         return False
-    if all(c.isdigit() or c in "+()-. _,;:|~*\\" for c in text):
+    # Heavy49-D: hash/en-dash/bullet/middot/apostrophe grouped
+    # phones (06#12#..., 06\u201312\u2013...) dodged the separator set.
+    if all(c.isdigit()
+           or c in "+()-. _,;:|~*\\#\u2013\u2014\u2022\u00b7'"
+           for c in text):
         return True
     # Heavy48-D: separator letter-phone (06a-12b-34c-56d-78).
     match = re.search(r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", text)
@@ -338,8 +384,12 @@ def redact_path(path: str) -> str:
         _letter_seg = re.search(
             r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", _seg)
         if ("@" in _seg or re.search(
-                r"[^\s/@]+(?:\[at\]|\(at\))[^\s/@]+", _seg,
+                r"[^\s/@]+(?:\[at\]|\(at\)|\{at\})[^\s/@]+", _seg,
                 re.IGNORECASE)
+                # Heavy49-D: long mixed token segment.
+                or (re.fullmatch(r"[A-Za-z0-9_+/=-]{32,}", _seg)
+                    and any(c.isdigit() for c in _seg)
+                    and any(c.isalpha() for c in _seg))
                 # Heavy48-D: separator letter-phone / grouped-hex
                 # token segment outside the token prefixes.
                 or (_letter_seg and sum(
@@ -349,7 +399,9 @@ def redact_path(path: str) -> str:
                     _seg) and len(_seg.replace("-", "").replace(
                         "_", "")) >= 32)
                 or (len(_digits) >= 9 and all(
-                    c.isdigit() or c in "+()-. _,;:|~*" for c in _seg))):
+                    c.isdigit()
+                    or c in "+()-. _,;:|~*#\u2013\u2014\u2022\u00b7'"
+                    for c in _seg))):
             _segs[_i] = REDACTED
             _changed = True
     if _changed:
