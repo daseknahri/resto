@@ -290,9 +290,13 @@ class RequestLoggingMiddleware:
         if not text or "%" in text or len(text) > 45:
             return ""
         try:
-            return str(_ipaddress.ip_address(text))
+            parsed = _ipaddress.ip_address(text)
         except ValueError:
             return ""
+        # Heavy54-D: IPv4-mapped IPv6 canonicalises to the v4
+        # form (sales.audit parity; one client, one string).
+        mapped = getattr(parsed, "ipv4_mapped", None)
+        return str(mapped) if mapped is not None else str(parsed)
 
     @classmethod
     def _client_ip(cls, request) -> str:

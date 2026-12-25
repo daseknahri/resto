@@ -22,9 +22,15 @@ def _valid_ip(value) -> str | None:
     if not text or "%" in text or len(text) > 45:
         return None
     try:
-        return str(ipaddress.ip_address(text))
+        parsed = ipaddress.ip_address(text)
     except ValueError:
         return None
+    # Heavy54-D: an IPv4-mapped IPv6 client (::ffff:1.2.3.4)
+    # canonicalised to "::ffff:102:304", a different string
+    # than the same client as 1.2.3.4 -- throttle buckets and
+    # audit rows split across spellings. Judge the v4 form.
+    mapped = getattr(parsed, "ipv4_mapped", None)
+    return str(mapped) if mapped is not None else str(parsed)
 
 
 def get_request_ip(request) -> str | None:

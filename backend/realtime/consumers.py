@@ -178,6 +178,10 @@ async def _session_still_live(consumer, identity_key, identity_value):
         if strict_session_customer_id(
                 live.get("customer_id")) != identity_value:
             return False
+        # Heavy54-D: a live session that gained a staff
+        # identity is layered -- the customer socket stops.
+        if live.get("_auth_user_id") not in (None, ""):
+            return False
     elif str(live.get(identity_key)) != str(identity_value):
         return False
     return _session_stamp_ok(live.get("_session_started_at"))
@@ -450,7 +454,15 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
         from accounts.authentication import strict_session_customer_id
 
         _strict_cid = strict_session_customer_id(session_customer_id)
-        if _strict_cid is not None and not _session_stamp_ok(
+        # Heavy54-D: a layered staff+customer session does not
+        # open a customer socket (EITHER/OR identity invariant).
+        try:
+            _layered = session.get("_auth_user_id") not in (None, "")
+        except Exception:
+            _layered = True
+        if _strict_cid is not None and _layered:
+            allowed = False
+        elif _strict_cid is not None and not _session_stamp_ok(
                 _capture_session(self)):
             allowed = False
         else:
@@ -596,6 +608,15 @@ class DriverConsumer(AsyncJsonWebsocketConsumer):
             session_customer_id = session.get("customer_id")
         except Exception:
             session_customer_id = None
+        # Heavy54-D: a layered staff+customer session does not
+        # open a driver socket (EITHER/OR identity invariant).
+        try:
+            _layered = session.get("_auth_user_id") not in (None, "")
+        except Exception:
+            _layered = True
+        if _layered:
+            await self.close(code=4403)
+            return
         driver_id = await _resolve_driver_id(session_customer_id)
         if driver_id is None:
             await self.close(code=4403)  # not an approved driver session

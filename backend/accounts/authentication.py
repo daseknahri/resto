@@ -59,6 +59,16 @@ class CustomerSessionAuthentication(SessionAuthentication):
             session.get("customer_id") if session is not None else None)
         if cid is None:
             return None
+        # Heavy54-D: a layered session carrying BOTH a staff
+        # _auth_user_id and a customer_id (legacy/pre-conflict
+        # rows) still authenticated as the customer, breaking
+        # the EITHER/OR invariant the login doors enforce.
+        # Fail closed at the reader too.
+        try:
+            if session.get("_auth_user_id") not in (None, ""):
+                return None
+        except Exception:
+            return None
         from .models import Customer
 
         customer = Customer.objects.filter(pk=cid).first()
