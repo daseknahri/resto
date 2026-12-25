@@ -1806,6 +1806,14 @@ class CustomerOrdersView(APIView):
         has_more = len(orders) > PAGE_SIZE
         orders = orders[:PAGE_SIZE]
 
+        # Magic R1: shop customers read "Packing", not "Preparing"
+        # (existing copy; heavy40-C residual on the account lists).
+        from .verticals import business_types_for_tenant_ids
+        _tenant_id = getattr(getattr(request, "tenant", None),
+                             "id", None)
+        _business_type = business_types_for_tenant_ids(
+            [_tenant_id]).get(_tenant_id, "restaurant")
+
         result = []
         for order in orders:
             items = [
@@ -1826,6 +1834,7 @@ class CustomerOrdersView(APIView):
             result.append({
                 "order_number": order.order_number,
                 "status": order.status,
+                "business_type": _business_type,
                 "fulfillment_type": order.fulfillment_type,
                 "table_label": order.table_label,
                 "total": str(order.total),
@@ -1919,6 +1928,9 @@ class CustomerMarketplaceOrdersView(APIView):
         )
         has_more = len(refs) > PAGE_SIZE
         refs = refs[:PAGE_SIZE]
+        from .verticals import business_types_for_tenant_ids
+        _bt_by_tenant = business_types_for_tenant_ids(
+            [r.tenant_id for r in refs])
         return Response({
             "orders": [
                 {
@@ -1930,6 +1942,8 @@ class CustomerMarketplaceOrdersView(APIView):
                     "total": str(r.total),
                     "currency": r.currency,
                     "vertical": r.vertical or "",
+                    "business_type": _bt_by_tenant.get(
+                        r.tenant_id, "restaurant"),
                     "created_at": r.order_created_at.isoformat() if r.order_created_at else None,
                     "scheduled_for": r.scheduled_for.isoformat() if r.scheduled_for else None,
                     "items_snapshot": r.items_snapshot or [],

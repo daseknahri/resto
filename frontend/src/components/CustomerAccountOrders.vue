@@ -67,7 +67,7 @@
                   'text-red-400': o.status === 'cancelled',
                   'text-slate-400': !activeStatuses.has(o.status) && o.status !== 'completed' && o.status !== 'cancelled',
                 }"
-              >{{ mktOrderStatus(o.status) }}</span>
+              >{{ mktOrderStatus(o.status, o.business_type) }}</span>
               <span
                 v-if="scheduledDueLabel(o)"
                 class="rounded-full border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-300"
@@ -217,7 +217,7 @@
                   :to="{ name: 'order-status', params: { orderNumber: order.order_number } }"
                   class="font-semibold text-[var(--color-secondary)] hover:opacity-80"
                 >{{ t('customerAccount.orderNumber', { number: order.order_number }) }}</RouterLink>
-                <span class="rounded-full border border-slate-700/60 bg-slate-900/50 px-1.5 py-0.5 text-[10px] text-slate-400">{{ statusLabel(order.status) }}</span>
+                <span class="rounded-full border border-slate-700/60 bg-slate-900/50 px-1.5 py-0.5 text-[10px] text-slate-400">{{ statusLabel(order.status, order.business_type) }}</span>
               </div>
               <!-- Scheduled (advance) order: when it's due — it isn't on the progress rail yet -->
               <p
@@ -470,8 +470,8 @@ const searchDraft = computed({
 
 // Presentational status -> i18n label helpers. The map is shared with the parent
 // (lib/orderStatusMeta) — the two private copies it replaced both lacked `scheduled`.
-const statusLabel = (s) => (s ? t(customerStatusKey(s)) : '');
-const mktOrderStatus = (s) => t(customerStatusKey(s));
+const statusLabel = (s, bt) => (s ? t(customerStatusKey(s, bt)) : '');
+const mktOrderStatus = (s, bt) => t(customerStatusKey(s, bt));
 
 // "Scheduled for Tue 7 Oct, 19:30" — when a prepaid advance order is due (its
 // created_at is only when it was placed). '' for ASAP orders / a missing time.
@@ -498,7 +498,7 @@ const miniStepLabel = (order, step) => {
     if (order.fulfillment_type === 'delivery') return t('orderStatus.stepReadyDispatch');
     if (order.fulfillment_type === 'table') return t('orderStatus.stepServed');
   }
-  return mktOrderStatus(step);
+  return mktOrderStatus(step, order.business_type);
 };
 
 const formatDate = (iso) => {

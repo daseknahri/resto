@@ -82,6 +82,33 @@ def vertical_for_tenant_id(tenant_id):
     return vertical_for_business_type(bt) if bt else None
 
 
+def business_types_for_tenant_ids(tenant_ids) -> dict:
+    """Batch ``{tenant_id: business_type}`` for account order lists.
+
+    Magic R1 (25 Dec): the customer account lists are multi-tenant,
+    so each row needs its own business_type for shop vocabulary
+    (Packing vs Preparing). Blank legacy type reads "restaurant",
+    like every other order payload. Best-effort: any failure
+    returns {} and callers fall back to the legacy label.
+    """
+    ids = []
+    for tid in tenant_ids or []:
+        if isinstance(tid, int) and not isinstance(tid, bool) \
+                and tid > 0 and tid not in ids:
+            ids.append(tid)
+    if not ids:
+        return {}
+    try:
+        from tenancy.models import Profile
+
+        rows = Profile.objects.filter(tenant_id__in=ids).values_list(
+            "tenant_id", "business_type")
+        return {tid: (str(bt).strip().lower() if bt and str(bt).strip()
+                      else "restaurant") for tid, bt in rows}
+    except Exception:
+        return {}
+
+
 def enabled_verticals() -> frozenset:
     """The platform's currently enabled verticals (from ``settings.VERTICALS_ENABLED``)."""
     from django.conf import settings
