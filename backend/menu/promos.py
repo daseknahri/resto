@@ -19,6 +19,7 @@ import it at top level with no import cycle. It reads a promo field off EITHER a
 model instance OR a denormalized dict (Profile.marketplace_promos entries) so there is one
 rule, no forked logic.
 """
+import re as _re
 from datetime import date as _date
 from datetime import datetime as _datetime
 from decimal import Decimal as _Decimal
@@ -114,24 +115,47 @@ def promo_discount_amount(promo_type, discount_value, food_subtotal,
     (free food). A non-finite/bool/unparseable discount is no
     discount; valid percentage/fixed/free_delivery math unchanged,
     including the legacy-negative floor at 0."""
-    if promo_type == "free_delivery":
+    # Heavy53 B fresh: _Decimal(str(...)) coerced respelled stored
+    # discount/subtotal/fee text -- Arabic-Indic/fullwidth,
+    # underscore, exponent, ".5"/"10." shorthand, sub-cent money
+    # -- into the discount. Plain decimal text only for strings
+    # (percent sub-cent keeps, money cent-exact); stored
+    # Decimal/int/float unchanged, unreadable is no discount.
+    def _promo_money(value, *, cent):
+        if value is None or value == "":
+            return None
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float, str, _Decimal)):
+            return None
+        if isinstance(value, str):
+            if not _re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?",
+                                 value.strip()):
+                return None
+            try:
+                amount = _Decimal(value.strip())
+                if cent and amount != amount.quantize(
+                        _Decimal("0.01")):
+                    return None
+            except Exception:
+                return None
+            return amount
         try:
-            fee = _Decimal(str(delivery_fee))
+            amount = _Decimal(str(value))
         except Exception:
-            return _Decimal("0")
-        if not fee.is_finite() or isinstance(delivery_fee, bool):
+            return None
+        return amount if amount.is_finite() else None
+
+    if promo_type == "free_delivery":
+        fee = _promo_money(delivery_fee, cent=True)
+        if fee is None:
             return _Decimal("0")
         return max(_Decimal("0"), fee)
     if promo_type not in ("percentage", "fixed"):
         return _Decimal("0")
-    if isinstance(discount_value, bool) or discount_value is None:
-        return _Decimal("0.00")
-    try:
-        value = _Decimal(str(discount_value))
-        subtotal = _Decimal(str(food_subtotal))
-    except Exception:
-        return _Decimal("0.00")
-    if not value.is_finite() or not subtotal.is_finite():
+    value = _promo_money(
+        discount_value, cent=(promo_type == "fixed"))
+    subtotal = _promo_money(food_subtotal, cent=True)
+    if value is None or subtotal is None:
         return _Decimal("0.00")
     if promo_type == "percentage":
         pct = min(_Decimal("100"), max(_Decimal("0"), value))

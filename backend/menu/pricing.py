@@ -43,6 +43,7 @@ Advance / scheduled orders
 """
 from __future__ import annotations
 
+import re
 from decimal import Decimal, ROUND_HALF_UP
 from typing import TYPE_CHECKING
 
@@ -117,15 +118,33 @@ def effective_unit_price(dish, active_rules: list) -> tuple:
     # crashed max(). Only a real int 1..90 (the serializer rule)
     # discounts; an unpriceable dish reads 0.00, never a crash/free
     # -by-drift price.
-    if isinstance(getattr(dish, "price", None), bool):
+    # Heavy53 B fresh: Decimal(str(...)) coerced respelled stored
+    # price text -- Arabic-Indic/fullwidth, underscore, exponent,
+    # ".5"/"10." shorthand, sub-cent -- into the charged price.
+    # Plain cent-exact decimal text only for strings; stored
+    # Decimal/int/float unchanged.
+    _price = getattr(dish, "price", None)
+    if isinstance(_price, bool) or not isinstance(
+            _price, (int, float, str, Decimal)):
         base = Decimal("0.00")
+    elif isinstance(_price, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?",
+                            _price.strip()):
+            base = Decimal("0.00")
+        else:
+            try:
+                base = Decimal(_price.strip())
+                if base != base.quantize(Decimal("0.01")):
+                    base = Decimal("0.00")
+            except Exception:
+                base = Decimal("0.00")
     else:
         try:
-            base = Decimal(str(dish.price))
+            base = Decimal(str(_price))
         except Exception:
             base = Decimal("0.00")
-        if not base.is_finite() or base <= 0:
-            base = Decimal("0.00")
+    if not base.is_finite() or base <= 0:
+        base = Decimal("0.00")
     best_rule = None
     best_pct = 0
 
