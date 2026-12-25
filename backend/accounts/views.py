@@ -10968,6 +10968,9 @@ def _validate_radius(value):
         return None, "approx_radius_km must be a number."
     # Heavy47 B: respelled/exponent radius text float()-parsed
     # onto a delivery-zone radius never typed in plain form.
+    # Heavy49 integrate union: this house regex is the strict
+    # superset of the next69-C ascii/digit/dot-count guard (also
+    # refuses ".5"/"10." shorthand); next69 pins unchanged.
     if isinstance(value, str):
         import re as _re_radius
 
