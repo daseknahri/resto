@@ -27,7 +27,9 @@ _EMAIL_RE = re.compile(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+")
 _PHONEISH_RE = re.compile(r"^\+?[\d\s().-]{7,}$")
 _DIGIT_RUN_RE = re.compile(
     r"\+?[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]"
-    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\s().-]{7,}"
+    # Heavy41-D: slash/underscore-separated phones (06/12/34/56/78)
+    # broke the run at every separator and stored verbatim.
+    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\s()./_-]{7,}"
     r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]")
 
 
@@ -53,13 +55,24 @@ def recipient_hash_for(value) -> str:
 
 
 def _mask_email_value(raw: str) -> str:
-    domain = raw.rsplit("@", 1)[1].strip().lower()
+    # Heavy41-D: display-name "<john@example.com>" left the closing
+    # bracket on the stored domain.
+    domain = raw.rsplit("@", 1)[1].strip().lower().rstrip(">).,;]")
     return f"***@{domain}" if domain else "***"
 
 
 def _mask_phone_value(raw: str) -> str:
     digits = ascii_phone_digits(raw)
     return f"***{digits[-2:]}" if len(digits) >= 2 else "***"
+
+
+# Operational labels ("driver:12", "tenant:5") are not PII and stay
+# verbatim even when the id grows phone-length.
+_OPERATIONAL_LABEL_RE = re.compile(
+    r"^(?:driver|tenant|rider|customer|order|job|incident)[:#]\d+$",
+    re.IGNORECASE)
+_RECIPIENT_LABEL_RE = re.compile(
+    r"^(?:tel|phone|whatsapp|mobile|gsm|sms)\s*:\s*", re.IGNORECASE)
 
 
 def mask_recipient(recipient) -> tuple[str, str]:
@@ -73,18 +86,30 @@ def mask_recipient(recipient) -> tuple[str, str]:
         return "", ""
     if "," in raw or ";" in raw:
         parts = [p.strip() for p in re.split(r"[,;]", raw) if p.strip()]
-        if parts and all("@" in p for p in parts):
-            return ", ".join(_mask_email_value(p) for p in parts), ""
+        # Heavy41-D: a mixed list (email + phone) failed the
+        # all-email check and stored BOTH verbatim. Mask each part.
+        if len(parts) > 1:
+            return ", ".join(mask_recipient(p)[0] for p in parts), ""
+    # Heavy41-D: display-name form ("John Smith <john@example.com>")
+    # failed the fullmatch and stored name + email verbatim. The
+    # name is PII too: store only the masked email, hash the email
+    # so erase/export still match.
+    email_match = _EMAIL_RE.search(raw)
+    if email_match:
+        email = email_match.group(0).strip("<([>).,;]")
+        return _mask_email_value(email), recipient_hash_for(email)
+    if _OPERATIONAL_LABEL_RE.match(raw):
         return raw, ""
-    if _EMAIL_RE.fullmatch(raw):
-        return _mask_email_value(raw), recipient_hash_for(raw)
+    # Heavy41-D: labelled recipients (tel:/whatsapp:/phone:) and
+    # slash/underscore-separated phones stored verbatim.
+    unlabelled = _RECIPIENT_LABEL_RE.sub("", raw)
     # Heavy35-D: isdigit() alphabet, not \\d -- a superscript
     # phone (isdigit, not \\d) was stored verbatim; an
     # Arabic-Indic phone hashed apart from its ASCII spelling
     # (erase/export miss). Mask both, hash the canonical form.
-    if sum(ch.isdigit() for ch in raw) >= 7 and all(
-            ch.isdigit() or ch in "+-(). " for ch in raw):
-        return _mask_phone_value(raw), recipient_hash_for(raw)
+    if sum(ch.isdigit() for ch in unlabelled) >= 7 and all(
+            ch.isdigit() or ch in "+-(). /_" for ch in unlabelled):
+        return _mask_phone_value(unlabelled), recipient_hash_for(unlabelled)
     return raw, ""
 
 

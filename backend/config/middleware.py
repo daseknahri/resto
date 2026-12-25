@@ -246,6 +246,12 @@ class RequestLoggingMiddleware:
         "rib", "cvv", "cvc", "card_number", "jwt", "apikey",
         "private_key", "query", "keyword", "cin", "passport",
         "dob", "birth_date", "salary",
+        # Heavy41-D: keep in sync (location/recipient/voucher/
+        # device spellings; redact_query_string marker-matches).
+        "location", "coords", "recipient", "contact", "customer",
+        "guest", "driver", "rider", "voucher", "coupon", "promo",
+        "referral", "device", "fingerprint", "endpoint",
+        "subscription", "webhook", "nonce",
     })
     _REDACTED = "***"
 

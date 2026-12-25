@@ -39,7 +39,14 @@ def _csv_safe(value) -> str:
     # Heavy30-D: spreadsheets trim leading whitespace before deciding a
     # cell is a formula, so " =2+5" / " @SUM(...)" must be prefixed too
     # (checking only s[0] let whitespace-padded formulas through).
-    stripped = s.lstrip(" \t\r\n")
+    # Heavy41-D: unicode whitespace / BOM / zero-width padding
+    # (NBSP, U+2003, U+FEFF, U+200B, VT/FF) before a formula
+    # trigger dodged the ASCII-only lstrip; spreadsheets trim or
+    # ignore several of these before deciding a cell is a formula.
+    stripped = s.lstrip(
+        " \t\r\n\x0b\x0c\u00a0\u1680\u2000\u2001\u2002\u2003"
+        "\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f"
+        "\u205f\u3000\ufeff\u200b\u200c\u200d")
     if stripped and stripped[0] in _CSV_FORMULA_TRIGGERS:
         return "\t" + s
     return s
@@ -1963,7 +1970,26 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # Heavy38-D: double-encoded PII (owner%2540example.com)
             # decoded once to owner%40example.com and stored; judge
             # the twice-decoded segment, keep the original if clean.
-            decoded = _unquote(_unquote(seg))
+            # Heavy41-D: triple-encoded PII and separator-joined
+            # tokens (token;foo, token,foo, backslash-joined) dodged
+            # every alphabet below. Decode to a fixed point (bounded)
+            # and judge separator-joined chunks as their own segments.
+            decoded = seg
+            for _ in range(4):
+                _next = _unquote(decoded)
+                if _next == decoded:
+                    break
+                decoded = _next
+            _joined = [c for c in _re.split(r"[\\;,|]", decoded) if c]
+            if len(_joined) > 1 and any(
+                    len(c) >= 24 and any(ch.isdigit() for ch in c)
+                    and any(ch.isalpha() for ch in c)
+                    or "@" in c
+                    or (sum(ch.isdigit() for ch in c) >= 9 and all(
+                        ch.isdigit() or ch in "+()-. _" for ch in c))
+                    for c in _joined):
+                segments.append("_")
+                continue
             digits = "".join(c for c in decoded if c.isdigit())
             is_uuid = bool(_re.fullmatch(
                 r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -2052,6 +2078,13 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             "session", "order_number", "tracking", "auth",
             "credential", "bearer", "driver", "plate", "licence",
             "license",
+            # Heavy41-D: identity/payment/person keys (dob, salary,
+            # cvv, account, wallet, voucher, rider/staff/device
+            # ids) stored owner-visible under innocent ingest.
+            "dob", "salary", "cvv", "cvc", "jwt", "account",
+            "wallet", "voucher", "coupon", "rider", "staff",
+            "device", "fingerprint", "imei", "vin", "serial",
+            "referral", "ssn", "national",
         )
         _key_re = _re.compile(r"^[a-z][a-z0-9_]{0,47}$")
         _slug_re = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")

@@ -871,7 +871,13 @@ def _send_otp_sms(phone: str, code: str) -> bool:
         except Exception:  # noqa: BLE001
             pass
         if phone:
-            message = message.replace(phone, _mask_phone(phone))
+            # Heavy41-D: exact-spelling replace missed Twilio's
+            # normalized/grouped echo of the number; reuse the SMS
+            # respelling scrub (menu.sms imports accounts.phone
+            # only, no cycle).
+            from menu.sms import _scrub_phone as _scrub_echo
+
+            message = _scrub_echo(message, phone)
         logger.warning(
             "OTP SMS rejected by Twilio for %s: HTTP %s, Twilio error %s: %s "
             "(see https://www.twilio.com/docs/api/errors/%s)",

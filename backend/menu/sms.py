@@ -53,6 +53,37 @@ def _scrub_phone(text, phone) -> str:
     """Heavy28-D: provider error text echoes the recipient number."""
     out = str(text or "")
     _digits = ascii_phone_digits(phone)
+    if len(_digits) < 7:
+        for variant in {str(phone or ""), _digits, "+" + _digits}:
+            if variant:
+                out = out.replace(variant, _mask_phone(phone))
+        return out
+    # Heavy41-D: the provider echoes its own respelling -- national
+    # trunk form (0612... for +212612...), 00-prefix, or grouped
+    # with spaces/dashes/dots/parens -- none of which the exact
+    # variants above match, so the full number landed in logs /
+    # NotificationLog.error. Match each digit spelling with an
+    # optional separator between digits (Arabic-Indic spellings
+    # included, per the heavy35-D alphabet).
+    import re as _re
+
+    spellings = {_digits, "00" + _digits}
+    if _digits.startswith("212") and len(_digits) == 12:
+        spellings.add("0" + _digits[3:])
+    if _digits.startswith("0") and len(_digits) == 10:
+        spellings.add("212" + _digits[1:])
+        spellings.add("00212" + _digits[1:])
+    _arabic = {"0": "\u0660\u06f0", "1": "\u0661\u06f1",
+               "2": "\u0662\u06f2", "3": "\u0663\u06f3",
+               "4": "\u0664\u06f4", "5": "\u0665\u06f5",
+               "6": "\u0666\u06f6", "7": "\u0667\u06f7",
+               "8": "\u0668\u06f8", "9": "\u0669\u06f9"}
+    for spelling in sorted(spellings, key=len, reverse=True):
+        pattern = r"\+?" + r"[\s\-()./]*".join(
+            f"[{d}{_arabic[d]}]" for d in spelling)
+        out = _re.sub(pattern, _mask_phone(phone), out)
+    # Exact spellings last: replacing the bare digits first would
+    # leave the "00" of an international echo behind.
     for variant in {str(phone or ""), _digits, "+" + _digits}:
         if variant:
             out = out.replace(variant, _mask_phone(phone))
