@@ -70,7 +70,7 @@ describe("heavy30a untrapped dialogs trapped", () => {
 
 describe("heavy30a trap-without-onEscape dialogs: Escape moves into the trap", () => {
   it.each([
-    ["pages/AdminDrivers.vue", /useFocusTrap\(slideOverRef, computed\(\(\) => !!selected\.value\), \{ onEscape: \(\) => \{ selected\.value = null; \} \}\)/],
+    ["pages/AdminDrivers.vue", /useFocusTrap\(slideOverRef, computed\(\(\) => !!selected\.value\), \{ onEscape: \(\) => closeDriver\(\) \}\)/], // heavy51-a: busy-guarded close
     // Heavy31-A: bonus Escape routes through closeBonus (busy guard).
     ["pages/AdminWallet.vue", /useFocusTrap\(bonusDialogRef, bonusTarget, \{ onEscape: \(\) => closeBonus\(\) \}\)/],
     ["pages/DishPage.vue", /useFocusTrap\(lightboxDialogRef, lightboxOpen, \{ onEscape: \(\) => \{ lightboxOpen\.value = false; \} \}\)/],

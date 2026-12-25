@@ -193,9 +193,9 @@
                 <option value="other">{{ t("ownerRatings.reasonOther") }}</option>
               </select>
               <button type="button" class="ui-btn-outline ui-touch-target px-3 py-1.5 text-xs font-semibold disabled:opacity-40" :disabled="moderatingId === r.id" data-testid="rating-report-submit" @click="submitReport(r)">{{ t("ownerRatings.reportSubmit") }}</button>
-              <button type="button" class="px-2 py-1.5 text-xs text-slate-400" @click="reportOpenId = null">{{ t("common.cancel") }}</button>
+              <button type="button" class="px-2 py-1.5 text-xs text-slate-400" @click="closeReport">{{ t("common.cancel") }}</button>
             </template>
-            <button v-else type="button" class="rounded-lg px-2 py-1 text-xs text-slate-500 transition hover:text-red-300" data-testid="rating-report-open" @click="reportOpenId = r.id; reportReason = 'abusive'">{{ t("ownerRatings.report") }}</button>
+            <button v-else type="button" class="rounded-lg px-2 py-1 text-xs text-slate-500 transition hover:text-red-300" data-testid="rating-report-open" @click="openReport(r)">{{ t("ownerRatings.report") }}</button>
           </template>
           <button
             v-else-if="r.moderation_status === 'reported'"
@@ -372,51 +372,86 @@ const patchRating = (id, fields) => {
   const idx = ratings.value.findIndex((x) => x.id === id);
   if (idx !== -1) ratings.value[idx] = { ...ratings.value[idx], ...fields };
 };
+// heavy51-a: shared fetch/loadMore sequence + mutation invalidation — a
+// stale fetch landing after a local patch must not undo it.
+let ratingsSeq = 0;
+const invalidateRatingsFetch = (seqAtStart) => {
+  if (ratingsSeq !== seqAtStart) return;
+  ratingsSeq += 1;
+  loading.value = false;
+  updating.value = false;
+  loadingMore.value = false;
+};
+// heavy51-a: single moderatingId — serialize across rows, and the report
+// form cannot switch/close while a moderation action is in flight.
+const openReport = (r) => {
+  if (moderatingId.value !== null) return;
+  reportOpenId.value = r.id;
+  reportReason.value = "abusive";
+};
+const closeReport = () => {
+  if (moderatingId.value !== null) return;
+  reportOpenId.value = null;
+};
 const submitReport = async (r) => {
-  moderatingId.value = r.id;
+  if (moderatingId.value !== null) return;
+  const ratingId = r.id;
+  const reason = reportReason.value;
+  const seqAtStart = ratingsSeq;
+  moderatingId.value = ratingId;
   try {
-    const res = await api.post(`/owner/ratings/${r.id}/moderation/`, { reason: reportReason.value });
-    patchRating(r.id, { moderation_status: res.data.moderation_status, moderation_reason: reportReason.value });
-    reportOpenId.value = null;
+    const res = await api.post(`/owner/ratings/${ratingId}/moderation/`, { reason });
+    invalidateRatingsFetch(seqAtStart);
+    patchRating(ratingId, { moderation_status: res.data.moderation_status, moderation_reason: reason });
+    if (reportOpenId.value === ratingId) reportOpenId.value = null;
     bustCache(RATINGS_CACHE_KEY);
     toast.show(t("ownerRatings.reportDone"), "success");
   } catch {
     toast.show(t("ownerRatings.moderationError"), "error");
     fetchRatings(true);
-  } finally { moderatingId.value = null; }
+  } finally { if (moderatingId.value === ratingId) moderatingId.value = null; }
 };
 const withdrawReport = async (r) => {
-  moderatingId.value = r.id;
+  if (moderatingId.value !== null) return;
+  const ratingId = r.id;
+  const seqAtStart = ratingsSeq;
+  moderatingId.value = ratingId;
   try {
-    const res = await api.delete(`/owner/ratings/${r.id}/moderation/`);
-    patchRating(r.id, { moderation_status: res.data.moderation_status, moderation_reason: "" });
+    const res = await api.delete(`/owner/ratings/${ratingId}/moderation/`);
+    invalidateRatingsFetch(seqAtStart);
+    patchRating(ratingId, { moderation_status: res.data.moderation_status, moderation_reason: "" });
     bustCache(RATINGS_CACHE_KEY);
     toast.show(t("ownerRatings.withdrawDone"), "success");
   } catch {
     toast.show(t("ownerRatings.moderationError"), "error");
     fetchRatings(true);
-  } finally { moderatingId.value = null; }
+  } finally { if (moderatingId.value === ratingId) moderatingId.value = null; }
 }; // ratingId → textarea DOM ref
 
 const startEdit = async (r) => {
+  if (replySaving.value.has(r.id) || replyDeleting.value.has(r.id)) return; // heavy51-a
   replyDrafts[r.id] = r.owner_reply || "";
   replyEditing.value = new Set([...replyEditing.value, r.id]);
   await nextTick();
   if (replyTextareaRefs[r.id]) replyTextareaRefs[r.id].focus();
 };
 
-const cancelEdit = (r) => {
+const cancelEdit = (r, force = false) => {
+  if (!force && replySaving.value.has(r.id)) return; // heavy51-a: busy-close guard
   const next = new Set(replyEditing.value);
   next.delete(r.id);
   replyEditing.value = next;
 };
 
 const saveReply = async (r) => {
+  if (replySaving.value.has(r.id) || replyDeleting.value.has(r.id)) return; // heavy51-a
   const text = (replyDrafts[r.id] || "").trim();
   if (!text) return;
+  const seqAtStart = ratingsSeq;
   replySaving.value = new Set([...replySaving.value, r.id]);
   try {
     const res = await api.post(`/owner/ratings/${r.id}/reply/`, { reply: text });
+    invalidateRatingsFetch(seqAtStart);
     // Patch the local rating object so the UI updates without a refetch
     const idx = ratings.value.findIndex((x) => x.id === r.id);
     if (idx !== -1) {
@@ -425,7 +460,7 @@ const saveReply = async (r) => {
     // Server confirmed the write — bust the stale list cache so a later
     // revisit doesn't show the pre-reply snapshot.
     bustCache(RATINGS_CACHE_KEY);
-    cancelEdit(r);
+    cancelEdit(r, true);
     toast.show(t("ownerRatings.replySaved"), "success");
   } catch {
     // Network/server failure: the optimistic patch never happened, but we can't be
@@ -441,16 +476,26 @@ const saveReply = async (r) => {
 };
 
 const deleteReply = async (r) => {
+  // heavy51-a: arm the deleting lock BEFORE the confirm (double click
+  // opened two confirms / two DELETEs) and serialize against save.
+  if (replyDeleting.value.has(r.id) || replySaving.value.has(r.id)) return;
+  const seqAtStart = ratingsSeq;
+  replyDeleting.value = new Set([...replyDeleting.value, r.id]);
   const ok = await confirm({
     title: t("ownerRatings.deleteReplyConfirmTitle"),
     body: t("ownerRatings.deleteReplyConfirmBody"),
     confirmLabel: t("common.delete"),
     danger: true,
   });
-  if (!ok) return;
-  replyDeleting.value = new Set([...replyDeleting.value, r.id]);
+  if (!ok) {
+    const next = new Set(replyDeleting.value);
+    next.delete(r.id);
+    replyDeleting.value = next;
+    return;
+  }
   try {
     await api.delete(`/owner/ratings/${r.id}/reply/`);
+    invalidateRatingsFetch(seqAtStart);
     const idx = ratings.value.findIndex((x) => x.id === r.id);
     if (idx !== -1) {
       ratings.value[idx] = { ...ratings.value[idx], owner_reply: "", owner_reply_at: null };
@@ -550,11 +595,17 @@ const applyPayload = (payload) => {
 };
 
 const fetchRatings = async (force = false) => {
+  const seq = ++ratingsSeq; // heavy51-a: invalidate in-flight fetch/loadMore
+  loadingMore.value = false;
   if (force) bustCache(RATINGS_CACHE_KEY);
   const cached = readCache(RATINGS_CACHE_KEY);
   if (cached) {
     applyPayload(cached);
-    if (isFresh(RATINGS_CACHE_KEY, RATINGS_TTL_MS)) return;
+    if (isFresh(RATINGS_CACHE_KEY, RATINGS_TTL_MS)) {
+      loading.value = false;
+      updating.value = false;
+      return;
+    }
     updating.value = true; // stale — revalidate silently
   } else {
     loading.value = true;
@@ -576,9 +627,11 @@ const fetchRatings = async (force = false) => {
       page: res.data?.page ?? 1,
       has_more: res.data?.has_more ?? false,
     };
+    if (seq !== ratingsSeq) return;
     applyPayload(payload);
     writeCache(RATINGS_CACHE_KEY, payload);
   } catch {
+    if (seq !== ratingsSeq) return;
     // First-load failure (nothing on screen) shows a dedicated error state with
     // Retry — otherwise it's indistinguishable from a genuine zero-ratings
     // restaurant. When ratings are already displayed (a failed manual/stale
@@ -590,8 +643,10 @@ const fetchRatings = async (force = false) => {
       toast.show(t("ownerRatings.fetchError"), "error");
     }
   } finally {
-    loading.value = false;
-    updating.value = false;
+    if (seq === ratingsSeq) {
+      loading.value = false;
+      updating.value = false;
+    }
   }
 };
 
@@ -599,7 +654,8 @@ const fetchRatings = async (force = false) => {
 // Load more button (plus an inline Retry) — a transient failure must never
 // silently drop the button or lose the already-loaded rows.
 const loadMoreRatings = async () => {
-  if (loadingMore.value || !hasMore.value) return;
+  if (loadingMore.value || loading.value || updating.value || !hasMore.value) return;
+  const seq = ++ratingsSeq; // heavy51-a: a refresh starting after this invalidates it
   loadingMore.value = true;
   loadMoreError.value = false;
   try {
@@ -607,6 +663,7 @@ const loadMoreRatings = async () => {
     const res = await api.get("/owner/ratings/", {
       params: { page: nextPage, page_size: RATINGS_PAGE_SIZE },
     });
+    if (seq !== ratingsSeq) return;
     const page = res.data?.ratings ?? [];
     const seen = new Set(ratings.value.map((r) => r.id));
     ratings.value = [...ratings.value, ...page.filter((r) => !seen.has(r.id))];
@@ -624,14 +681,16 @@ const loadMoreRatings = async () => {
       has_more: hasMore.value,
     });
   } catch {
+    if (seq !== ratingsSeq) return;
     loadMoreError.value = true;
     toast.show(t("ownerRatings.loadMoreError"), "error");
   } finally {
-    loadingMore.value = false;
+    if (seq === ratingsSeq) loadingMore.value = false;
   }
 };
 
 const exportCsv = async () => {
+  if (exporting.value) return; // heavy51-a: double-tap guard
   exporting.value = true;
   try {
     const res = await api.get("/owner/ratings/?format=csv", { responseType: "blob" });

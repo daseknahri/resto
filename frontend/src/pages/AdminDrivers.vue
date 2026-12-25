@@ -300,7 +300,7 @@
     <!-- Driver earnings detail slide-over -->
     <Teleport to="body">
       <Transition enter-active-class="transition-opacity duration-200" enter-from-class="opacity-0" leave-active-class="transition-opacity duration-150" leave-to-class="opacity-0">
-        <div v-if="selected" class="fixed inset-0 z-50 bg-black/60" @click.self="selected = null">
+        <div v-if="selected" class="fixed inset-0 z-50 bg-black/60" @click.self="closeDriver">
           <Transition
             enter-active-class="transition-transform duration-200"
             enter-from-class="ltr:translate-x-full rtl:-translate-x-full"
@@ -320,7 +320,7 @@
                   class="ui-press shrink-0 rounded-full p-1.5 text-slate-500 hover:text-slate-300 ui-touch-target"
                   :aria-label="t('common.close')"
                   autofocus
-                  @click="selected = null"
+                  @click="closeDriver"
                 >
                   <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4" aria-hidden="true">
                     <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
@@ -580,22 +580,28 @@ const setRejected = (value) => {
 // A2-02: re-approve a rejected driver from the rejected list (no slide-over —
 // the earnings detail 404s for a non-driver). Confirm, POST approve, drop the row.
 const reapproveDriver = async (d) => {
+  // heavy51-a: single reapprovingId — serialize across rows/actions and
+  // arm it before the confirm.
+  if (reapprovingId.value !== null || paying.value || vetting.value || vettingCar.value) return;
+  const driverId = d.id;
+  const seqAtStart = driversSeq;
+  reapprovingId.value = driverId;
   const ok = await confirm({
     title: t('adminDrivers.reapproveConfirmTitle', { name: d.name || t('adminDrivers.unnamed') }),
     body: t('adminDrivers.reapproveConfirmBody', { name: d.name || t('adminDrivers.unnamed') }),
     confirmLabel: t('adminDrivers.reapprove'),
     danger: false,
   });
-  if (!ok) return;
-  reapprovingId.value = d.id;
+  if (!ok) { reapprovingId.value = null; return; }
   try {
-    await api.post(`/admin/drivers/${d.id}/approve/`, {});
-    drivers.value = drivers.value.filter((x) => x.id !== d.id);
+    await api.post(`/admin/drivers/${driverId}/approve/`, {});
+    if (driversSeq === seqAtStart) { driversSeq += 1; loading.value = false; }
+    drivers.value = drivers.value.filter((x) => x.id !== driverId);
     toast.show(t('adminDrivers.reapproveDone'), 'success');
   } catch (err) {
     toast.show(err?.response?.data?.detail || t('adminDrivers.actionFailed'), 'error');
   } finally {
-    reapprovingId.value = null;
+    if (reapprovingId.value === driverId) reapprovingId.value = null;
   }
 };
 
@@ -607,7 +613,20 @@ const selected = ref(null);
 // Focus trap for the money/vetting slide-over (mirrors AdminCustomers / AdminWallet):
 // Tab stays inside the drawer, focus enters on open + returns to the trigger on close.
 const slideOverRef = ref(null);
-useFocusTrap(slideOverRef, computed(() => !!selected.value), { onEscape: () => { selected.value = null; } });
+useFocusTrap(slideOverRef, computed(() => !!selected.value), { onEscape: () => closeDriver() });
+// heavy51-a: sequence guards + busy-close. A slow detail/list fetch must
+// not overwrite a newer panel/list, and the slide-over cannot close or
+// switch driver while a payout/vetting action is in flight (completions
+// used to re-read selected and crash or patch the wrong driver).
+let detailSeq = 0;
+let driversSeq = 0;
+const detailBusy = () => paying.value || vetting.value || vettingCar.value;
+const closeDriver = () => {
+  if (detailBusy()) return;
+  detailSeq += 1;
+  loadingDetail.value = false;
+  selected.value = null;
+};
 const detail = ref(null);
 const loadingDetail = ref(false);
 const payAmount = ref('');
@@ -658,7 +677,9 @@ const expiryState = (iso) => {
   return d <= soon ? 'soon' : '';
 };
 
-const openDriver = async (d) => {
+const openDriver = async (d, force = false) => {
+  if (!force && detailBusy()) return;
+  const seq = ++detailSeq;
   selected.value = d;
   // A2-10: prefill the expiry inputs from the stored values (date inputs take YYYY-MM-DD).
   licenceExpiryInput.value = String(d.driver_licence_expiry || '').slice(0, 10);
@@ -671,6 +692,7 @@ const openDriver = async (d) => {
   loadingDetail.value = true;
   try {
     const res = await api.get(`/admin/drivers/${d.id}/earnings/`);
+    if (seq !== detailSeq) return;
     detail.value = res.data;
     // A2-09: prefill on the ledger cap (min with the wallet balance).
     const ledger = Number(res.data.ledger_owed ?? res.data.owed);
@@ -680,46 +702,55 @@ const openDriver = async (d) => {
     payNote.value = '';
     payReference.value = '';
   } catch {
+    if (seq !== detailSeq) return;
     detailError.value = t('adminDrivers.fetchError');
   } finally {
-    loadingDetail.value = false;
+    if (seq === detailSeq) loadingDetail.value = false;
   }
 };
 
 const submitPayout = async () => {
-  if (paying.value) return; // double-tap guard
+  if (paying.value || vetting.value || vettingCar.value || !selected.value) return; // double-tap + cross-action guard
   payError.value = '';
   payErrorField.value = '';
   const amount = parseFloat(payAmount.value);
   if (!amount || amount <= 0) { payErrorField.value = 'amount'; payError.value = t('adminDrivers.payoutInvalid'); return; }
   if (amount > payoutCap.value) { payErrorField.value = 'amount'; payError.value = t('adminDrivers.payoutInvalid'); return; }
+  // heavy51-a: arm before the confirm + capture driver/method/note/
+  // reference so the POST pays exactly who the confirm named.
+  const driver = selected.value;
+  const method = payMethod.value;
+  const note = payNote.value.trim();
+  const reference = payReference.value.trim();
+  const seqAtStart = driversSeq;
+  paying.value = true;
   const okPay = await confirm({
     title: t('adminDrivers.payoutConfirmTitle'),
-    body: t('adminDrivers.payoutConfirmBody', { amount: fmtMoney(amount), name: selected.value?.name || t('adminDrivers.thisDriver') }),
+    body: t('adminDrivers.payoutConfirmBody', { amount: fmtMoney(amount), name: driver?.name || t('adminDrivers.thisDriver') }),
     confirmLabel: t('adminDrivers.payoutConfirmCta'),
     danger: true,
   });
-  if (!okPay) return;
-  paying.value = true;
+  if (!okPay) { paying.value = false; return; }
   // Payload-bound: editing amount/method/reference after a failure
   // mints a fresh key instead of replaying the old payout.
   payoutKey = boundIdempotencyKey(payoutKey, [
-    selected.value.id, amount.toFixed(2), payMethod.value,
-    payReference.value.trim(), payNote.value.trim(),
+    driver.id, amount.toFixed(2), method,
+    reference, note,
   ]);
   try {
-    const res = await api.post(`/admin/drivers/${selected.value.id}/payout/`, {
+    const res = await api.post(`/admin/drivers/${driver.id}/payout/`, {
       amount: amount.toFixed(2),
-      method: payMethod.value,
-      note: payNote.value.trim(),
-      reference: payReference.value.trim(),
+      method,
+      note,
+      reference,
       idempotency_key: payoutKey.key,
     });
     payoutKey = null; // settled — the next payout gets a fresh key
+    if (driversSeq === seqAtStart) { driversSeq += 1; loading.value = false; }
     toast.show(t('adminDrivers.payoutDone'), 'success');
     // Refresh the detail panel + the row's owed.
-    await openDriver(selected.value);
-    const row = drivers.value.find((d) => d.id === selected.value.id);
+    await openDriver(driver, true);
+    const row = drivers.value.find((d) => d.id === driver.id);
     if (row) { row.owed = res.data.owed; row.paid = res.data.paid; }
   } catch (err) {
     payError.value = err?.response?.data?.detail || t('adminDrivers.payoutFailed');
@@ -733,55 +764,67 @@ const missingPapers = (d) => PAPER_KINDS.filter((k) => !d?.papers?.[k]);
 
 // P0-4: doc URLs are never in list payloads — viewing mints a 300s
 // signed URL server-side (audit-logged per mint), then opens it.
+let viewingDoc = false;
 const viewDoc = async (kind) => {
-  if (!selected.value) return;
+  if (!selected.value || viewingDoc) return;
+  const driverId = selected.value.id;
+  viewingDoc = true;
   try {
-    const { data } = await api.get(`/admin/drivers/${selected.value.id}/docs/${kind}/view/`);
+    const { data } = await api.get(`/admin/drivers/${driverId}/docs/${kind}/view/`);
     if (data?.url) window.open(data.url, '_blank', 'noopener,noreferrer');
   } catch {
     toast.show(t('adminDrivers.actionFailed'), 'error');
+  } finally {
+    viewingDoc = false;
   }
 };
 
 const setApproval = async (approve) => {
-  if (!selected.value || vetting.value) return;
+  if (!selected.value || vetting.value || vettingCar.value || paying.value) return;
+  // heavy51-a: arm before the confirm + capture driver/reason/expiries.
+  const driver = selected.value;
+  const reason = rejectReason.value.trim();
+  const licenceExpiry = licenceExpiryInput.value;
+  const insuranceExpiry = insuranceExpiryInput.value;
+  const seqAtStart = driversSeq;
+  vetting.value = true;
   // A2-23: approve confirms like reject does — approving grants job access and
   // customer addresses, so it is no longer a one-click vetting decision.
   if (approve) {
     const okApprove = await confirm({
       title: t('adminDrivers.approveConfirmTitle'),
-      body: t('adminDrivers.approveConfirmBody', { name: selected.value?.name || t('adminDrivers.thisDriver') }),
+      body: t('adminDrivers.approveConfirmBody', { name: driver?.name || t('adminDrivers.thisDriver') }),
       confirmLabel: t('adminDrivers.approveConfirmCta'),
       danger: false,
     });
-    if (!okApprove) return;
+    if (!okApprove) { vetting.value = false; return; }
   } else {
     const okReject = await confirm({
       title: t('adminDrivers.rejectConfirmTitle'),
-      body: t('adminDrivers.rejectConfirmBody', { name: selected.value?.name || t('adminDrivers.thisDriver') }),
+      body: t('adminDrivers.rejectConfirmBody', { name: driver?.name || t('adminDrivers.thisDriver') }),
       confirmLabel: t('adminDrivers.rejectConfirmCta'),
       danger: true,
     });
-    if (!okReject) return;
+    if (!okReject) { vetting.value = false; return; }
   }
-  vetting.value = true;
   try {
     const body = approve
       ? {
-          licence_expiry: licenceExpiryInput.value || undefined,
-          insurance_expiry: insuranceExpiryInput.value || undefined,
+          licence_expiry: licenceExpiry || undefined,
+          insurance_expiry: insuranceExpiry || undefined,
         }
-      : { reason: rejectReason.value.trim() };
-    await api.post(`/admin/drivers/${selected.value.id}/${approve ? 'approve' : 'reject'}/`, body);
+      : { reason };
+    await api.post(`/admin/drivers/${driver.id}/${approve ? 'approve' : 'reject'}/`, body);
+    if (driversSeq === seqAtStart) { driversSeq += 1; loading.value = false; }
     toast.show(approve ? t('adminDrivers.approveDone') : t('adminDrivers.rejectDone'), 'success');
     if (approve) {
-      selected.value.approved = true;
-      const row = drivers.value.find((d) => d.id === selected.value.id);
+      driver.approved = true;
+      const row = drivers.value.find((d) => d.id === driver.id);
       if (row) row.approved = true;
     } else {
       // Rejected drivers are no longer drivers — drop from the list and close.
-      drivers.value = drivers.value.filter((d) => d.id !== selected.value.id);
-      selected.value = null;
+      drivers.value = drivers.value.filter((d) => d.id !== driver.id);
+      if (selected.value?.id === driver.id) selected.value = null;
     }
   } catch (err) {
     toast.show(err?.response?.data?.detail || t('adminDrivers.actionFailed'), 'error');
@@ -791,42 +834,47 @@ const setApproval = async (approve) => {
 };
 
 const setCarApproval = async (approve) => {
-  if (!selected.value || vettingCar.value) return;
+  if (!selected.value || vettingCar.value || vetting.value || paying.value) return;
+  const driver = selected.value;
+  const licenceExpiry = licenceExpiryInput.value;
+  const insuranceExpiry = insuranceExpiryInput.value;
+  const seqAtStart = driversSeq;
   // A2-10: block approval when an effective expiry (entered or stored) is past —
   // the server enforces the same check, this stops the click before the round trip.
   if (approve) {
     const todayStr = new Date().toISOString().slice(0, 10);
-    const effLicence = (licenceExpiryInput.value || selected.value.driver_licence_expiry || '').slice(0, 10);
-    const effInsurance = (insuranceExpiryInput.value || selected.value.driver_insurance_expiry || '').slice(0, 10);
+    const effLicence = (licenceExpiry || driver.driver_licence_expiry || '').slice(0, 10);
+    const effInsurance = (insuranceExpiry || driver.driver_insurance_expiry || '').slice(0, 10);
     if ((effLicence && effLicence < todayStr) || (effInsurance && effInsurance < todayStr)) {
       toast.show(t('adminConsole.carExpiryPast'), 'error');
       return;
     }
   }
+  vettingCar.value = true; // heavy51-a: arm before the confirm
   if (!approve) {
     const okCarReject = await confirm({
       title: t('adminConsole.carRejectConfirmTitle'),
-      body: t('adminConsole.carRejectConfirmBody', { name: selected.value?.name || t('adminDrivers.thisDriver') }),
+      body: t('adminConsole.carRejectConfirmBody', { name: driver?.name || t('adminDrivers.thisDriver') }),
       confirmLabel: t('adminConsole.carReject'),
       danger: true,
     });
-    if (!okCarReject) return;
+    if (!okCarReject) { vettingCar.value = false; return; }
   }
-  vettingCar.value = true;
   try {
     const body = approve
       ? {
-          licence_expiry: licenceExpiryInput.value || undefined,
-          insurance_expiry: insuranceExpiryInput.value || undefined,
+          licence_expiry: licenceExpiry || undefined,
+          insurance_expiry: insuranceExpiry || undefined,
         }
       : {};
-    const res = await api.post(`/admin/drivers/${selected.value.id}/${approve ? 'car-approve' : 'car-reject'}/`, body);
+    const res = await api.post(`/admin/drivers/${driver.id}/${approve ? 'car-approve' : 'car-reject'}/`, body);
+    if (driversSeq === seqAtStart) { driversSeq += 1; loading.value = false; }
     toast.show(approve ? t('adminConsole.carApproved') : t('adminConsole.carReject'), 'success');
-    selected.value.driver_car_approved = approve;
+    driver.driver_car_approved = approve;
     // The server echoes the (possibly updated) expiries — sync them.
-    if (res.data?.driver_licence_expiry !== undefined) selected.value.driver_licence_expiry = res.data.driver_licence_expiry;
-    if (res.data?.driver_insurance_expiry !== undefined) selected.value.driver_insurance_expiry = res.data.driver_insurance_expiry;
-    const row = drivers.value.find((d) => d.id === selected.value.id);
+    if (res.data?.driver_licence_expiry !== undefined) driver.driver_licence_expiry = res.data.driver_licence_expiry;
+    if (res.data?.driver_insurance_expiry !== undefined) driver.driver_insurance_expiry = res.data.driver_insurance_expiry;
+    const row = drivers.value.find((d) => d.id === driver.id);
     if (row) {
       row.driver_car_approved = approve;
       if (res.data?.driver_licence_expiry !== undefined) row.driver_licence_expiry = res.data.driver_licence_expiry;
@@ -872,18 +920,21 @@ const filteredDrivers = computed(() => {
 const isFiltering = computed(() => searchQuery.value.trim() !== '' || statusFilter.value !== 'all');
 
 const fetchDrivers = async () => {
+  const seq = ++driversSeq;
   loading.value = true;
   fetchError.value = false;
   try {
     const params = showRejected.value ? { rejected: 1 } : {};
     const res = await api.get('/admin/drivers/', { params });
+    if (seq !== driversSeq) return;
     drivers.value = Array.isArray(res.data) ? res.data : (res.data?.results || []);
     driversTotal.value = typeof res.data?.total === 'number' ? res.data.total : drivers.value.length;
     serverStats.value = res.data?.stats || null;
   } catch {
+    if (seq !== driversSeq) return;
     fetchError.value = true;
   } finally {
-    loading.value = false;
+    if (seq === driversSeq) loading.value = false;
   }
 };
 
