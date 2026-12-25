@@ -625,11 +625,12 @@ def checkout_zone_out_of_range(profile, delivery_lat, delivery_lng, cfg=None) ->
         zone = DeliveryZone.objects.filter(pk=zone_id, is_active=True).first()
         if zone is None:
             return False
-        # A polygon zone with no usable polygon cannot judge — fail open.
-        if zone.shape_type == zone.ShapeType.POLYGON and len(zone.polygon or []) < 3:
-            return False
-        if zone.shape_type == zone.ShapeType.RADIUS and (
-                zone.center_lat is None or zone.center_lng is None):
+        # Next76 C fresh (next75 residual): a shape that
+        # cannot judge (>=3 stored but <3 usable polygon
+        # points, non-list polygon, unknown shape_type,
+        # unusable radius centre/radius) fails OPEN -- it
+        # must never reject every checkout.
+        if not zone.has_usable_shape():
             return False
         return not zone.contains_point(delivery_lat, delivery_lng)
     except Exception:
