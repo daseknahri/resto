@@ -489,6 +489,32 @@ def public_owner_reply(text):
     return "" if broadcast_block_reason(text) else text
 
 
+def public_profile_copy(text):
+    """Customer-visible owner profile copy, scrubbed of medicines.
+
+    Heavy51 C: profile description / menu-disabled note / receipt
+    message / delivery-zone description are owner marketing copy
+    shipped publicly (meta, directory, order status, receipt) and
+    were never judged -- "Doliprane en stock, commandez en ligne"
+    advertised a medicine online. New copy is refused at write
+    (ProfileSerializer); this scrubs legacy stored copy at the
+    customer emitters. Tenant name/tagline stay unjudged
+    (parapharmacy naming is legitimate); parapharmacy copy passes.
+    """
+    if not isinstance(text, str) or not text:
+        return ""
+    return "" if broadcast_block_reason(text) else text
+
+
+def public_profile_tags(tags):
+    """Public profile tags with medicine tags dropped (heavy51 C)."""
+    if not isinstance(tags, (list, tuple)):
+        return []
+    return [tag for tag in tags
+            if isinstance(tag, str) and tag
+            and not broadcast_block_reason(tag)]
+
+
 def option_group_block_reason(name, name_i18n=None):
     """MEDICINE_CODE when an option GROUP name is a medicine.
 

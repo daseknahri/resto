@@ -23,6 +23,8 @@ from django.db import transaction
 from django.utils import timezone
 
 from .models import Dish, FiscalCounter, FiscalReceipt
+from .pharmacy_guard import (
+    public_profile_copy as _public_profile_copy)
 from .tax import tva_breakdown_by_rate
 
 _CENT = Decimal("0.01")
@@ -124,7 +126,10 @@ def build_snapshot(order, profile, tenant_name=""):
         "if_number": (getattr(profile, "if_number", "") or "") if profile else "",
         "patente_number": (getattr(profile, "patente_number", "") or "") if profile else "",
         "vat_label": ((getattr(profile, "vat_label", "") or "").strip() or "TVA") if profile else "TVA",
-        "receipt_message": (getattr(profile, "receipt_message", "") or "") if profile else "",
+        # Heavy51 C: legacy medicine receipt copy scrubbed.
+        "receipt_message": _public_profile_copy(
+            (getattr(profile, "receipt_message", "") or "")
+            if profile else ""),
         "order_number": order.order_number,
         "fulfillment_type": order.fulfillment_type,
         "table_label": order.table_label,
