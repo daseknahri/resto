@@ -133,8 +133,11 @@ def _clear_mfa_lockout(user_pk: int) -> None:
 _TOTP_REPLAY_TTL = 90  # seconds — covers valid_window=1 (3 × 30 s)
 
 
-def _mfa_last_code_cache_key(user_pk: int) -> str:
-    return f"mfa_last_code:u{user_pk}"
+def _mfa_used_code_cache_key(user_pk: int, code: str) -> str:
+    # Heavy44-D: per-CODE key, not last-code-only. Remembering
+    # only the last accepted code let A/B ping-pong inside the
+    # valid_window (accept A, accept B, A accepted again).
+    return f"mfa_used_code:u{user_pk}:{_mfa_code_fingerprint(user_pk, code)[:32]}"
 
 
 def _mfa_code_fingerprint(user_pk: int, code: str) -> str:
@@ -160,26 +163,31 @@ def _is_totp_replay(user_pk: int, code: str) -> bool:
     turns the refused verification into a 503 via the increment below.
     """
     try:
-        found, value = cache_read(
-            cache, _mfa_last_code_cache_key(user_pk), where="mfa_replay_check"
+        found, _value = cache_read(
+            cache, _mfa_used_code_cache_key(user_pk, code),
+            where="mfa_replay_check",
         )
     except CacheUnavailable:
         return True
-    return bool(found) and value == _mfa_code_fingerprint(user_pk, code)
+    return bool(found)
 
 
-def _record_totp_used(user_pk: int, code: str) -> None:
-    """Record *code* as the last accepted TOTP for this user (TTL = 90 s)."""
+def _record_totp_used(user_pk: int, code: str) -> bool:
+    """Atomically claim *code* as accepted (TTL = 90 s).
+
+    Heavy44-D: cache.add is set-if-absent, so two concurrent
+    submissions of the same code cannot both claim it, and an
+    earlier code stays claimed after a later one is accepted.
+    Returns False when already claimed or the cache cannot
+    confirm the claim (fail closed: caller treats as replay).
+    """
     try:
-        cache.set(
-            _mfa_last_code_cache_key(user_pk),
-            _mfa_code_fingerprint(user_pk, code),
+        return cache.add(
+            _mfa_used_code_cache_key(user_pk, code), "1",
             _TOTP_REPLAY_TTL,
-        )
+        ) is True
     except Exception:
-        pass  # best-effort; the lockout/replay checks above already fail
-        # closed before this runs, so a record failure here cannot admit a
-        # bad login — it only weakens replay detection for 90 s.
+        return False
 
 
 def _generate_backup_codes() -> tuple[list[str], list[str]]:
@@ -408,7 +416,9 @@ class MFAConfirmView(APIView):
         # Heavy33-D: a code already accepted (e.g. at verify) must
         # not confirm enrollment inside its window -- same replay
         # guard as MFAVerifyView, judged like a wrong code.
-        if _is_totp_replay(user.pk, code) or not totp.verify(code, valid_window=1):
+        if (_is_totp_replay(user.pk, code)
+                or not totp.verify(code, valid_window=1)
+                or not _record_totp_used(user.pk, code)):
             # M-11: count the failure toward the per-account lockout.
             try:
                 _increment_mfa_failure(user.pk)
@@ -432,10 +442,9 @@ class MFAConfirmView(APIView):
         device.save(update_fields=["confirmed", "confirmed_at", "backup_codes"])
         device.reencrypt_legacy_secret()
 
-        # Heavy33-D: record the confirm code as used (it was
-        # replayable at verify within the window) and clear the
+        # Heavy33-D/44-D: the confirm code was claimed above (it
+        # was replayable at verify within the window); clear the
         # failure lockout on success, like MFAVerifyView.
-        _record_totp_used(user.pk, code)
         _clear_mfa_lockout(user.pk)
         logger.info("MFA confirmed for user %s", user.pk)
 
@@ -592,8 +601,11 @@ class MFAVerifyView(APIView):
                             totp = pyotp.TOTP(device.secret)
                             verified = totp.verify(code, valid_window=1)
                         if verified:
-                            _record_totp_used(user.pk, code)
-                            device.reencrypt_legacy_secret()
+                            # Heavy44-D: atomic claim; a concurrent
+                            # twin submission loses and is a replay.
+                            verified = _record_totp_used(user.pk, code)
+                            if verified:
+                                device.reencrypt_legacy_secret()
             except UserTOTPDevice.DoesNotExist:
                 pass
 
@@ -721,7 +733,7 @@ class MFADisableView(APIView):
             authed = (not _is_totp_replay(user.pk, code)
                       and totp.verify(code, valid_window=1))
             if authed:
-                _record_totp_used(user.pk, code)
+                authed = _record_totp_used(user.pk, code)
 
         if not authed:
             # M-11: count the failed re-auth toward the per-account lockout.

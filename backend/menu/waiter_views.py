@@ -17,7 +17,7 @@ from realtime.broadcast import broadcast
 
 from .models import SectionServer, TableLink, TableSection, WaiterCall
 from .permissions import IsTenantEditorOrReadOnly
-from .throttles import WaiterCallThrottle
+from .throttles import WaiterCallIPThrottle, WaiterCallThrottle
 
 # Collapse repeat presses from the same table within this window into the existing
 # pending call, so staff aren't flooded.
@@ -68,7 +68,7 @@ class WaiterCallCreateView(APIView):
     """POST /api/waiter-call/ — raise a call from a table QR. Public + throttled."""
 
     permission_classes = [AllowAny]
-    throttle_classes = [WaiterCallThrottle]
+    throttle_classes = [WaiterCallThrottle, WaiterCallIPThrottle]
 
     def post(self, request):
         # Heavy37-D: direct-call non-object body crashed .get

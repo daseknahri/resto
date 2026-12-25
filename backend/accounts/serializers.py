@@ -205,6 +205,11 @@ class LoginSerializer(serializers.Serializer):
                 )
 
         # Step 3: validate credentials; on failure increment the counters.
+        if user is None:
+            # Heavy44-D: hash anyway (Django ModelBackend parity)
+            # so response time does not enumerate which
+            # identifiers exist.
+            User().set_password(password)
         if user is None or not user.check_password(password):
             if user is not None:
                 try:
