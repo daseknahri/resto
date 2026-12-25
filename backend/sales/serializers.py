@@ -111,7 +111,7 @@ class ReservationReminderStatsSerializerMixin:
         return self._safe_count(obj, "reminder_failed_count")
 
 
-class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSerializerMixin, serializers.ModelSerializer):
+class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSerializerMixin, StrictModelSerializer):  # Heavy39 B: party_size strict
     plan_code = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=50)
     # R10-06: read-only -- the table is resolved in LeadViewSet.create (the
     # tenant-schema TableLink lookup cannot run inside serializer validation,

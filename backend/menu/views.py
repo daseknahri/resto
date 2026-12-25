@@ -1,4 +1,11 @@
 from datetime import datetime, timedelta, timezone as dt_timezone
+
+from config.drf_fields import (
+    StrictDecimalField,
+    StrictFloatField,
+    StrictIntegerField,
+    StrictModelSerializer,
+)
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 import csv
 import hashlib
@@ -1792,9 +1799,11 @@ class TableLinkViewSet(viewsets.ModelViewSet):
 
 class TableBulkGenerateInputSerializer(serializers.Serializer):
     prefix = serializers.CharField(max_length=20, required=False, allow_blank=False, default="Table")
-    start = serializers.IntegerField(min_value=1, required=False, default=1)
-    count = serializers.IntegerField(min_value=1, max_value=120, required=False, default=10)
-    position_start = serializers.IntegerField(min_value=0, required=False, default=0)
+    # Heavy39 B: stock int fields truncate 1.9 -> 1 and parse
+    # respellings; strict lanes refuse both.
+    start = StrictIntegerField(min_value=1, required=False, default=1)
+    count = StrictIntegerField(min_value=1, max_value=120, required=False, default=10)
+    position_start = StrictIntegerField(min_value=0, required=False, default=0)
     is_active = serializers.BooleanField(required=False, default=True)
 
     def validate_prefix(self, value):
@@ -2558,11 +2567,11 @@ def _collapse_message_text(value):
 
 class OrderItemInputSerializer(serializers.Serializer):
     slug = serializers.SlugField(max_length=210)
-    qty = serializers.IntegerField(min_value=1, max_value=99)
+    qty = StrictIntegerField(min_value=1, max_value=99)
     # Heavy24 A weight lines: fractional kg amount (qty stays 1 line).
     # Validated against the dish step/min in the order paths; sending it
     # for a piece product is a 400 there, never silently ignored.
-    qty_decimal = serializers.DecimalField(
+    qty_decimal = StrictDecimalField(
         max_digits=10, decimal_places=3, required=False, allow_null=True)
     note = serializers.CharField(max_length=120, required=False, allow_blank=True)
 
@@ -2587,7 +2596,7 @@ class OrderItemInputSerializer(serializers.Serializer):
                         {"qty": "Quantity must use plain digits."})
         return super().to_internal_value(data)
     option_ids = serializers.ListField(
-        child=serializers.IntegerField(min_value=1, max_value=2 ** 63 - 1),
+        child=StrictIntegerField(min_value=1, max_value=2 ** 63 - 1),
         required=False,
         allow_empty=True,
         max_length=25,
@@ -2597,7 +2606,7 @@ class OrderItemInputSerializer(serializers.Serializer):
     # existing customers/clients that never send `course` keep today's behavior
     # exactly (category snapshot → fire-on-placement for course 0/1). When supplied
     # it must be 0 (no course / fire immediately) … 4 (dessert).
-    course = serializers.IntegerField(
+    course = StrictIntegerField(
         min_value=0, max_value=4, required=False, allow_null=True,
     )
 
@@ -2621,8 +2630,10 @@ class OrderHandoffSerializer(serializers.Serializer):
     delivery_floor = serializers.CharField(max_length=60, required=False, allow_blank=True)
     delivery_instructions = serializers.CharField(max_length=300, required=False, allow_blank=True)
     delivery_location_url = serializers.URLField(max_length=500, required=False, allow_blank=True)
-    delivery_lat = serializers.FloatField(required=False, allow_null=True)
-    delivery_lng = serializers.FloatField(required=False, allow_null=True)
+    # Heavy39 B: stock FloatField maps True -> 1.0 (a coordinate
+    # feeding the delivery-fee distance) and parses respellings.
+    delivery_lat = StrictFloatField(required=False, allow_null=True)
+    delivery_lng = StrictFloatField(required=False, allow_null=True)
     # Advance/scheduled order — when set, the customer wants fulfilment at this future
     # time (validated server-side against business hours + lead window in the view).
     scheduled_for = serializers.DateTimeField(required=False, allow_null=True)
@@ -3689,7 +3700,7 @@ class ReorderResolveView(OrderHandoffView):
     class _LineSerializer(serializers.Serializer):
         slug = serializers.CharField(max_length=255)
         option_ids = serializers.ListField(
-            child=serializers.IntegerField(min_value=1, max_value=2 ** 63 - 1),
+            child=StrictIntegerField(min_value=1, max_value=2 ** 63 - 1),
             required=False,
             default=list,
             max_length=50,
@@ -25108,7 +25119,7 @@ class DrawerHistoryView(APIView):
 # defined here next to the views to keep this slice self-contained.
 
 
-class BranchSerializer(serializers.ModelSerializer):
+class BranchSerializer(StrictModelSerializer):  # Heavy39 B: sort_order strict
     class Meta:
         model = Branch
         # R7-19: timezone + business_hours_schedule are NOT exposed here —

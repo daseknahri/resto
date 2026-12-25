@@ -26,12 +26,49 @@ class StrictDecimalField(serializers.DecimalField):
 
 
 class StrictIntegerField(serializers.IntegerField):
-    """Stock IntegerField semantics, respelled strings refuse."""
+    """Stock IntegerField semantics, respellings/truncation refuse.
+
+    Heavy39 B: stock IntegerField truncates floats and decimal
+    strings (int(re_decimal.sub("", str(data))): 1.9 and "1.9"
+    both read as 1), so a checkout option_ids [1.9] charged
+    option 1 and the int caps beside the money truncated too.
+    Real ints and clean signed ASCII digit strings only; bool,
+    float, Decimal and decimal/exponent spellings refuse (a JS
+    integral number serialises as an int, never 2.0)."""
 
     def to_internal_value(self, data):
-        if _bad_numeric_spelling(data):
+        if isinstance(data, bool):
             self.fail("invalid")
-        return super().to_internal_value(data)
+        if isinstance(data, int):
+            return super().to_internal_value(data)
+        if isinstance(data, str):
+            text = data.strip()
+            digits = text[1:] if text[:1] in ("+", "-") else text
+            if digits and digits.isascii() and digits.isdigit():
+                return super().to_internal_value(text)
+        self.fail("invalid")
+
+
+class StrictPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
+    """PK lane with the StrictIntegerField input shape.
+
+    Heavy39 B: stock PK lookup prep int()-maps 1.9/True and
+    Arabic-Indic/underscore spellings onto row 1, so an option
+    price could link to a dish/group never named. Real ints and
+    clean signed ASCII digit strings only, normalised to int
+    before the lookup."""
+
+    def to_internal_value(self, data):
+        if isinstance(data, bool):
+            self.fail("incorrect_type", data_type=type(data).__name__)
+        if isinstance(data, int):
+            return super().to_internal_value(data)
+        if isinstance(data, str):
+            text = data.strip()
+            digits = text[1:] if text[:1] in ("+", "-") else text
+            if digits and digits.isascii() and digits.isdigit():
+                return super().to_internal_value(int(text))
+        self.fail("incorrect_type", data_type=type(data).__name__)
 
 
 class StrictFloatField(serializers.FloatField):
@@ -55,6 +92,9 @@ class StrictModelSerializer(serializers.ModelSerializer):
     Heavy38 B: dish/option prices, delivery pricing, COD caps, VAT,
     plan price and admin float/invoice lanes were the unswept
     ModelSerializer money surface."""
+
+    # Heavy39 B: generated FK fields get the strict PK lane too.
+    serializer_related_field = StrictPrimaryKeyRelatedField
 
     serializer_field_mapping = {
         **serializers.ModelSerializer.serializer_field_mapping,
@@ -83,10 +123,10 @@ class QuantizedMoneyField(serializers.DecimalField):
     `Decimal.quantize`, i.e. the ambient decimal context) *before* `DecimalField`'s own
     range/precision checks run. Net effect versus the legacy code:
 
-    * non-numeric / NaN / Infinity  → 400  (legacy raised in its bare ``except`` → 400)  — same
-    * over-precision (>2 dp)         → rounded, then validated                          — same
-    * below ``min_value``            → 400                                              — same as a `<= 0` guard
-    * magnitude beyond ``max_digits``→ 400  (legacy: silent DB NUMERIC overflow → **500**) — fixed
+    * non-numeric / NaN / Infinity  â†’ 400  (legacy raised in its bare ``except`` â†’ 400)  â€” same
+    * over-precision (>2 dp)         â†’ rounded, then validated                          â€” same
+    * below ``min_value``            â†’ 400                                              â€” same as a `<= 0` guard
+    * magnitude beyond ``max_digits``â†’ 400  (legacy: silent DB NUMERIC overflow â†’ **500**) â€” fixed
 
     So the only new rejection is a genuinely out-of-range magnitude, which was already broken
     (an uncaught 500) rather than a supported input. Set ``max_digits`` to the destination
@@ -100,8 +140,8 @@ class QuantizedMoneyField(serializers.DecimalField):
 
     def to_internal_value(self, data):
         # Match the legacy `Decimal(str(x)).quantize(Decimal("0.01"))` exactly: coerce, then
-        # round over-precision (never reject it). Anything Decimal can't parse — including the
-        # non-finite NaN/Infinity that quantize refuses — becomes DRF's standard "invalid" 400.
+        # round over-precision (never reject it). Anything Decimal can't parse â€” including the
+        # non-finite NaN/Infinity that quantize refuses â€” becomes DRF's standard "invalid" 400.
         # Next33 B fresh: pre-quantizing rounded a sub-cent drawer /
         # invoice amount (10.015 -> 10.02) instead of refusing, the
         # last serializer lane of the sub-cent family (next8/31/32/33
@@ -120,6 +160,6 @@ class QuantizedMoneyField(serializers.DecimalField):
             quantized = parsed.quantize(Decimal("0.01"))
         except (InvalidOperation, ValueError, TypeError):
             self.fail("invalid")
-        # DecimalField now enforces max_digits (→ clean 400 instead of a DB-overflow 500) and
+        # DecimalField now enforces max_digits (â†’ clean 400 instead of a DB-overflow 500) and
         # min_value/max_value on the already-quantized value.
         return super().to_internal_value(quantized)
