@@ -259,7 +259,21 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
     _cid = strict_session_customer_id(session_customer_id)
     if _cid is not None and order.customer_id is not None:
         if _cid == order.customer_id:
-            return True
+            # Heavy52-D: a suspended (or erased) customer holds
+            # no session on HTTP (CustomerSessionAuthentication);
+            # the socket only matched the id, so a suspended
+            # account kept streaming its order status. Fail
+            # closed on any read failure, driver-socket parity.
+            try:
+                from accounts.models import Customer
+
+                with schema_context("public"):
+                    suspended = Customer.objects.filter(
+                        pk=_cid).values_list(
+                        "is_suspended", flat=True).first()
+            except Exception:
+                return False
+            return suspended is False
 
 
     return False

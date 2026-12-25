@@ -94,7 +94,11 @@ class PublicSignupThrottle(SimpleRateThrottle):
     def get_cache_key(self, request, view):
         from sales.audit import get_request_ip
 
-        ident = get_request_ip(request) or self.get_ident(request)
+        ident = get_request_ip(request)
+        if not ident:
+            # Heavy52-D: never the spoofable leftmost XFF entry.
+            ident = ("unknown" if request.META.get(
+                "HTTP_X_FORWARDED_FOR") else self.get_ident(request))
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 

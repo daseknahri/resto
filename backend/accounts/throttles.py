@@ -1,6 +1,27 @@
 from rest_framework.throttling import SimpleRateThrottle
 
 
+def _trusted_ip_ident(throttle, request):
+    """Trusted-proxy IP ident; never the spoofable get_ident XFF.
+
+    Heavy52-D: when get_request_ip yielded nothing (trusted count
+    exceeds the XFF list, REMOTE_ADDR empty) the fallback consulted
+    DRF get_ident -- the leftmost, client-supplied XFF entry -- so
+    rotating XFF minted a fresh bucket on every auth throttle, and
+    the per-user throttles fell back to get_ident directly. With an
+    XFF header present the fallback is one shared "unknown" bucket;
+    without XFF, get_ident is just REMOTE_ADDR and stays (pins).
+    """
+    from sales.audit import get_request_ip
+
+    ident = get_request_ip(request)
+    if ident:
+        return ident
+    if request.META.get("HTTP_X_FORWARDED_FOR"):
+        return "unknown"
+    return throttle.get_ident(request)
+
+
 class _IPThrottle(SimpleRateThrottle):
     """Throttle unauthenticated auth endpoints by client IP.
 
@@ -12,8 +33,7 @@ class _IPThrottle(SimpleRateThrottle):
     """
 
     def get_cache_key(self, request, view):
-        from sales.audit import get_request_ip
-        ident = get_request_ip(request) or self.get_ident(request)
+        ident = _trusted_ip_ident(self, request)
         return self.cache_format % {
             "scope": self.scope,
             "ident": ident,
@@ -121,8 +141,7 @@ class _CustomerThrottle(SimpleRateThrottle):
     """
 
     def get_cache_key(self, request, view):
-        from sales.audit import get_request_ip
-        ident = _customer_throttle_ident(request) or get_request_ip(request) or self.get_ident(request)
+        ident = _customer_throttle_ident(request) or _trusted_ip_ident(self, request)
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
@@ -204,7 +223,7 @@ class AdminSettlementThrottle(SimpleRateThrottle):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"admin:{pk}"}
-        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+        return self.cache_format % {"scope": self.scope, "ident": _trusted_ip_ident(self, request)}
 
 
 class AdminMoneyThrottle(SimpleRateThrottle):
@@ -225,7 +244,7 @@ class AdminMoneyThrottle(SimpleRateThrottle):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"admin:{pk}"}
-        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+        return self.cache_format % {"scope": self.scope, "ident": _trusted_ip_ident(self, request)}
 
 
 class WalletTransferThrottle(SimpleRateThrottle):
@@ -240,8 +259,7 @@ class WalletTransferThrottle(SimpleRateThrottle):
     def get_cache_key(self, request, view):
         # Prefer the Customer principal, fall back to session then IP (RISK IDENTITY-1).
         # Wave K F-11: trusted-proxy-aware IP (OPS-5d), like _IPThrottle.
-        from sales.audit import get_request_ip
-        ident = _customer_throttle_ident(request) or get_request_ip(request) or self.get_ident(request)
+        ident = _customer_throttle_ident(request) or _trusted_ip_ident(self, request)
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
@@ -314,7 +332,7 @@ class AdminPIIThrottle(SimpleRateThrottle):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"admin:{pk}"}
-        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+        return self.cache_format % {"scope": self.scope, "ident": _trusted_ip_ident(self, request)}
 
 
 class StaffChangePasswordThrottle(SimpleRateThrottle):
@@ -334,7 +352,7 @@ class StaffChangePasswordThrottle(SimpleRateThrottle):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"staff:{pk}"}
-        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+        return self.cache_format % {"scope": self.scope, "ident": _trusted_ip_ident(self, request)}
 
 
 class DriverCashoutConfirmThrottle(SimpleRateThrottle):
@@ -355,7 +373,7 @@ class DriverCashoutConfirmThrottle(SimpleRateThrottle):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"cashout:{pk}"}
-        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+        return self.cache_format % {"scope": self.scope, "ident": _trusted_ip_ident(self, request)}
 
 
 class CustomerOrderRateThrottle(_CustomerThrottle):
@@ -387,7 +405,7 @@ class TranslateThrottle(SimpleRateThrottle):
         if user and user.is_authenticated:
             ident = str(user.pk)
         else:
-            ident = self.get_ident(request)
+            ident = _trusted_ip_ident(self, request)
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
@@ -416,7 +434,7 @@ class OwnerWalletChargeThrottle(SimpleRateThrottle):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"owner:{pk}"}
-        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+        return self.cache_format % {"scope": self.scope, "ident": _trusted_ip_ident(self, request)}
 
 
 class OwnerMoneyThrottle(SimpleRateThrottle):
@@ -435,7 +453,7 @@ class OwnerMoneyThrottle(SimpleRateThrottle):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"owner:{pk}"}
-        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+        return self.cache_format % {"scope": self.scope, "ident": _trusted_ip_ident(self, request)}
 
 
 class OrderPaymentThrottle(SimpleRateThrottle):
@@ -457,7 +475,7 @@ class OrderPaymentThrottle(SimpleRateThrottle):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"staff:{pk}"}
-        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+        return self.cache_format % {"scope": self.scope, "ident": _trusted_ip_ident(self, request)}
 
 
 class LoyaltyRedeemThrottle(SimpleRateThrottle):
@@ -476,7 +494,7 @@ class LoyaltyRedeemThrottle(SimpleRateThrottle):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"loyalty:{pk}"}
-        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+        return self.cache_format % {"scope": self.scope, "ident": _trusted_ip_ident(self, request)}
 
 
 class VoucherRedeemThrottle(_CustomerThrottle):
@@ -546,7 +564,6 @@ class MFASetupThrottle(SimpleRateThrottle):
     scope = "mfa_setup"
 
     def get_cache_key(self, request, view):
-        from sales.audit import get_request_ip
         user = getattr(request, "user", None)
         if user is not None and getattr(user, "is_authenticated", False):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
@@ -565,7 +582,7 @@ class MFASetupThrottle(SimpleRateThrottle):
             pending_pk = None
         if pending_pk:
             return self.cache_format % {"scope": self.scope, "ident": f"mfasetup:pending:{pending_pk}"}
-        ident = get_request_ip(request) or self.get_ident(request)
+        ident = _trusted_ip_ident(self, request)
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
@@ -594,7 +611,7 @@ class MFADisableThrottle(SimpleRateThrottle):
             pk = getattr(user, "pk", None) or getattr(user, "id", None)
             if pk is not None:
                 return self.cache_format % {"scope": self.scope, "ident": f"mfadis:{pk}"}
-        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+        return self.cache_format % {"scope": self.scope, "ident": _trusted_ip_ident(self, request)}
 
 
 class MenuPhotoImportThrottle(SimpleRateThrottle):
@@ -607,7 +624,7 @@ class MenuPhotoImportThrottle(SimpleRateThrottle):
         if user and user.is_authenticated:
             ident = str(user.pk)
         else:
-            ident = self.get_ident(request)
+            ident = _trusted_ip_ident(self, request)
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
@@ -620,7 +637,6 @@ class OwnerDataExportThrottle(SimpleRateThrottle):
     scope = "owner_data_export"
 
     def get_cache_key(self, request, view):
-        from sales.audit import get_request_ip
 
         user = getattr(request, "user", None)
         if user is not None and getattr(user, "is_authenticated", False):
@@ -628,7 +644,7 @@ class OwnerDataExportThrottle(SimpleRateThrottle):
             if pk is not None:
                 return self.cache_format % {
                     "scope": self.scope, "ident": f"owner:{pk}"}
-        ident = get_request_ip(request) or self.get_ident(request)
+        ident = _trusted_ip_ident(self, request)
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 

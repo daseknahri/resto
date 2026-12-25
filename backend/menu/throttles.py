@@ -14,7 +14,14 @@ def _trusted_ident(throttle, request):
     """
     from sales.audit import get_request_ip
 
-    return get_request_ip(request) or throttle.get_ident(request)
+    ident = get_request_ip(request)
+    if ident:
+        return ident
+    # Heavy52-D: get_ident is the leftmost XFF entry -- rotating
+    # it minted fresh buckets when the trusted IP was empty.
+    if request.META.get("HTTP_X_FORWARDED_FOR"):
+        return "unknown"
+    return throttle.get_ident(request)
 
 
 class _IPThrottle(SimpleRateThrottle):
@@ -27,9 +34,8 @@ class _IPThrottle(SimpleRateThrottle):
         # if get_request_ip yields nothing (e.g. no REMOTE_ADDR in a test stub).
         # Lazy import (matching PlaceOrderThrottle's lazy model import) to avoid
         # pulling sales.models in at app-init / throttle-module import time.
-        from sales.audit import get_request_ip
 
-        ident = get_request_ip(request) or self.get_ident(request)
+        ident = _trusted_ident(self, request)
         return self.cache_format % {
             "scope": self.scope,
             "ident": ident,

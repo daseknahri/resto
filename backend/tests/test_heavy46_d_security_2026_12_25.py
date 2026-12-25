@@ -191,6 +191,9 @@ class OgScrubFreshTests(SimpleTestCase):
 
 
 class StrictSessionCustomerIdTests(SimpleTestCase):
+    # Heavy52-D: database_sync_to_async closes old connections
+    # in its thread; allow DB so the blocker never trips it.
+    databases = {"default"}
     def test_auth_rejects_bool_float_string_huge(self):
         from accounts.authentication import CustomerSessionAuthentication
 
@@ -222,8 +225,13 @@ class StrictSessionCustomerIdTests(SimpleTestCase):
         from asgiref.sync import async_to_sync
         tenant = SimpleNamespace(schema_name="public", id=1)
         order = SimpleNamespace(id=5, customer_id=1)
-        with patch("menu.models.Order.objects") as objs:
+        with patch("menu.models.Order.objects") as objs, \
+                patch("accounts.models.Customer.objects") as custs:
             objs.filter.return_value.only.return_value.first.return_value = order
+            # Heavy52-D: session ownership also requires a live,
+            # non-suspended customer (HTTP auth parity).
+            custs.filter.return_value.values_list.return_value \
+                .first.return_value = False
             self.assertFalse(async_to_sync(_check_order_ownership)(
                 tenant, "ORD1", True, None, None))
             self.assertFalse(async_to_sync(_check_order_ownership)(
