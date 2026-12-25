@@ -29,7 +29,8 @@ _DIGIT_RUN_RE = re.compile(
     r"\+?[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]"
     # Heavy41-D: slash/underscore-separated phones (06/12/34/56/78)
     # broke the run at every separator and stored verbatim.
-    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\s()./_,;:-]{7,}"
+    # Heavy43-D: */|/~-grouped phones broke the run.
+    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\s()./_,;:|~*-]{7,}"
     r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]")
 
 
@@ -89,11 +90,30 @@ def mask_recipient(recipient) -> tuple[str, str]:
     _wa = re.search(r"(?:wa\.me/|whatsapp\.com/send\?phone=)\+?(\d{7,15})", raw)
     if _wa:
         return _mask_phone_value(_wa.group(1)), recipient_hash_for(_wa.group(1))
+    # Heavy43-D: [at]/[dot] email recipient stored verbatim; hash
+    # the canonical address so erase/export still match.
+    _at = re.search(
+        r"([^\s<>\[\]()@]+)\s*(?:\[at\]|\(at\))\s*"
+        r"([^\s<>\[\]()@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*)"
+        r"([^\s<>\[\]()@.,;]+)", raw, re.IGNORECASE)
+    if _at:
+        _email = f"{_at.group(1)}@{_at.group(2)}.{_at.group(3)}".lower()
+        return _mask_email_value(_email), recipient_hash_for(_email)
+    # Heavy43-D: two FULL numbers are a list, not one comma-grouped
+    # phone -- merging them stored a concatenated hash neither
+    # number's erase/export could match.
+    if "," in raw or ";" in raw:
+        _parts = [p.strip() for p in re.split(r"[,;]", raw) if p.strip()]
+        if len(_parts) > 1 and all(
+                sum(ch.isdigit() for ch in p) >= 9 and all(
+                    ch.isdigit() or ch in "+-(). /_,;:|~*" for ch in p)
+                for p in _parts):
+            return ", ".join(mask_recipient(p)[0] for p in _parts), ""
     if sum(ch.isdigit() for ch in raw) >= 7 and all(
-            ch.isdigit() or ch in "+-(). /_,;:" for ch in raw):
+            ch.isdigit() or ch in "+-(). /_,;:|~*" for ch in raw):
         return _mask_phone_value(raw), recipient_hash_for(raw)
     _name_phone = re.search(
-        r"\+?[\d][\d\s()./_,;:-]{6,}\d", raw)
+        r"\+?[\d][\d\s()./_,;:|~*-]{6,}\d", raw)
     if "@" not in raw and _name_phone and sum(
             ch.isdigit() for ch in _name_phone.group(0)) >= 9:
         return (_mask_phone_value(_name_phone.group(0)),
@@ -122,7 +142,7 @@ def mask_recipient(recipient) -> tuple[str, str]:
     # Arabic-Indic phone hashed apart from its ASCII spelling
     # (erase/export miss). Mask both, hash the canonical form.
     if sum(ch.isdigit() for ch in unlabelled) >= 7 and all(
-            ch.isdigit() or ch in "+-(). /_" for ch in unlabelled):
+            ch.isdigit() or ch in "+-(). /_|~*" for ch in unlabelled):
         return _mask_phone_value(unlabelled), recipient_hash_for(unlabelled)
     return raw, ""
 
@@ -131,10 +151,14 @@ def scrub_pii_text(text) -> str:
     """Mask email addresses and phone-like digit runs in free text."""
     raw = str(text or "")
     raw = _EMAIL_RE.sub(lambda m: _mask_email_value(m.group(0)), raw)
-    # Heavy42-D: [at]/(at) email respelling.
+    # Heavy42-D: [at]/(at) email respelling. Heavy43-D: spaced
+    # [at]/[dot], %40 and &#64; spellings.
     raw = re.sub(
-        r"[^\s/@]+(?:\[at\]|\(at\))([^\s/@]+\.[^\s/@]+)",
-        lambda m: "***@" + m.group(1).lower(), raw, flags=re.IGNORECASE)
+        r"[^\s/@]+\s*(?:\[at\]|\(at\)|%40|&#64;)\s*"
+        r"([^\s/@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*)"
+        r"([^\s/@.,;]+)",
+        lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(),
+        raw, flags=re.IGNORECASE)
 
     def _phone_sub(match):
         digits = ascii_phone_digits(match.group(0))

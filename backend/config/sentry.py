@@ -37,16 +37,38 @@ _SENSITIVE_KEY_FRAGMENTS = (
     "password", "passwd", "secret", "token", "otp", "pin", "phone",
     "email", "credential", "signature", "authorization", "cookie",
     "api_key", "apikey", "session", "backup_code", "totp",
+    # Heavy43-D: whats_app compacted is whatsapp (see compact check).
+    "whatsapp",
 )
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 # Heavy41-D: dotted / parenthesised / underscore / slash phone
 # respellings (06.12.34.56.78) dodged the space/hyphen alphabet.
-_PHONE_RE = re.compile(r"\+?\d[\d\s\-()./_,;:]{7,}\d")
+# Heavy43-D: */|/~-grouped and superscript-digit phones dodged the
+# separator/digit alphabet.
+_PHONE_RE = re.compile(
+    r"\+?[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]"
+    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\s\-()./_,;:|~*]{7,}"
+    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]")
 # Heavy42-D: bearer/JWT/[at]-email free-text shapes rode verbatim.
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}")
+# Heavy43-D: spaced [at]/[dot], %40 and &#64; email respellings.
 _AT_EMAIL_RE = re.compile(
-    r"[^\s/@]+(?:\[at\]|\(at\))([^\s/@]+\.[^\s/@]+)", re.IGNORECASE)
+    r"[^\s/@]+\s*(?:\[at\]|\(at\)|%40|&#64;)\s*"
+    r"([^\s/@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*)"
+    r"([^\s/@.,;]+)", re.IGNORECASE)
+# Heavy43-D: secret assignments / Basic auth / token URLs in free
+# text (exception + breadcrumb messages) rode verbatim -- only
+# Bearer/JWT/email/phone shapes were scrubbed.
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?i)\b(password|passwd|pass_word|secret|api[_-]?key|"
+    r"access[_-]?token|refresh[_-]?token|token|otp|pin|code|"
+    r"credential|authorization)\b"
+    r"([\"']?\s*(?:=|:)\s*[\"']?)([^\s\"',;]{4,})")
+_BASIC_RE = re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}")
+_URL_TEXT_RE = re.compile(
+    r"https?://[^\s\"'<>()]+"
+    r"|/(?:activate|reset-password|api/track|track|r)/[^\s\"'<>()]+")
 # Heavy41-D: identity/bearer key PARTS (customer_name, delivery_code,
 # latitude, iban...) rode to Sentry verbatim -- only the fragment
 # list above was matched. Parts, not substrings, so innocent keys
@@ -63,6 +85,9 @@ _SENSITIVE_KEY_PARTS = frozenset({
     "username", "account", "wallet", "voucher", "coupon", "device",
     "fingerprint", "owner", "client", "member", "employee", "staff",
     "visitor", "ip", "geo", "city",
+    # Heavy43-D: mail/street/town/device/bank identity parts.
+    "mail", "street", "town", "district", "quarter", "gsm", "msisdn",
+    "imei", "cell", "bank", "postal", "zip", "national", "social",
 })
 
 
@@ -84,21 +109,38 @@ def _is_sensitive_key(key) -> bool:
         return True
     if set(lowered.split("_")) & _SENSITIVE_KEY_PARTS:
         return True
-    return any(fragment in lowered for fragment in _SENSITIVE_KEY_FRAGMENTS)
+    # Heavy43-D: split spellings (e_mail, whats_app, pass_word) and
+    # the all-caps IPAddress dodge part/fragment matching; judge the
+    # compacted key too.
+    compact = lowered.replace("_", "")
+    if compact.endswith("ipaddress"):
+        return True
+    return any(fragment.replace("_", "") in compact
+               for fragment in _SENSITIVE_KEY_FRAGMENTS)
 
 
 def _scrub_text(value: str) -> str:
     """Scrub email / phone shapes from free-text (exception messages,
     breadcrumb messages) -- key-based scrubbing never sees these."""
-    from config.logging_utils import mask_email
+    from config.logging_utils import mask_email, redact_url
 
+    value = _URL_TEXT_RE.sub(lambda m: redact_url(m.group(0)), value)
     value = _EMAIL_RE.sub(lambda m: mask_email(m.group(0)), value)
-    value = _AT_EMAIL_RE.sub(lambda m: "***@" + m.group(1).lower(), value)
+    value = _AT_EMAIL_RE.sub(
+        lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(), value)
+    # Basic/Bearer first: the assignment regex would otherwise eat
+    # the scheme word and leave the credential behind.
+    value = _BASIC_RE.sub("Basic ***", value)
     value = _BEARER_RE.sub("Bearer ***", value)
+    value = _SECRET_ASSIGN_RE.sub(
+        lambda m: m.group(1) + m.group(2) + "***", value)
+    value = re.sub(r"(?i)\b(otp|pin)(\s+)\d{4,8}\b",
+                   r"\1\2***", value)
     value = _JWT_RE.sub("***", value)
 
     def _phone_repl(match):
-        digits = re.sub(r"\D", "", match.group(0))
+        # isdigit, not \D: superscript digits are not regex digits.
+        digits = "".join(c for c in match.group(0) if c.isdigit())
         # 9+ digits = phone-shaped; shorter runs are ids/amounts/dates.
         return "***" if len(digits) >= 9 else match.group(0)
 
@@ -113,9 +155,13 @@ def _scrub_value(key, value):
     if isinstance(value, dict):
         # Heavy42-D: PII can ride in the KEY itself
         # ({"john@example.com": ...}); scrub string keys too.
-        return {(_scrub_text(k) if isinstance(k, str) else k):
+        # Heavy43-D: bytes keys rode verbatim too.
+        return {(_scrub_text(k) if isinstance(k, str)
+                 else _scrub_text(bytes(k).decode("utf-8", "replace"))
+                 if isinstance(k, (bytes, bytearray)) else k):
                 _scrub_value(k, v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
+    # Heavy43-D: set/frozenset values were returned verbatim.
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [_scrub_value(None, v) for v in value]
     if isinstance(key, str) and isinstance(value, str):
         # Heavy42-D: camelCase URL keys (requestUrl, queryString).
@@ -128,8 +174,13 @@ def _scrub_value(key, value):
         # bearer-token URL under referrer/request_url/path/href (or
         # any *_url/*_path) rode verbatim, _scrub_text seeing no
         # email/phone shape in it.
+        # Heavy43-D: redirect_uri/return_to/next/link/uri/callback
+        # and *_uri/*_link URL keys rode verbatim.
         if lowered in ("url", "path", "referrer", "referer", "href",
-                       "endpoint") or lowered.endswith(("_url", "_path")):
+                       "endpoint", "redirect_uri", "return_to", "next",
+                       "link", "uri", "callback", "redirect",
+                       "continue", "return") or lowered.endswith(
+                           ("_url", "_path", "_uri", "_link")):
             return redact_url(value)
     if isinstance(value, str):
         return _scrub_text(value)
@@ -158,7 +209,12 @@ def scrub_sentry_event(event, hint=None):
     not drop the event silently... it returns a minimal event instead."""
     try:
         if isinstance(event, dict):
-            return {k: _scrub_value(k, v) for k, v in event.items()}
+            # Heavy43-D: top-level PII/bytes keys rode verbatim.
+            return {(_scrub_text(k) if isinstance(k, str)
+                     else _scrub_text(
+                         bytes(k).decode("utf-8", "replace"))
+                     if isinstance(k, (bytes, bytearray)) else k):
+                    _scrub_value(k, v) for k, v in event.items()}
         return event
     except Exception:
         return {"message": "event scrubbed (scrubber error)"}

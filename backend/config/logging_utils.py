@@ -82,13 +82,31 @@ _SENSITIVE_KEY_MARKERS = (
     # Heavy42-D: username/owner/client/member/geo/ip spellings.
     "username", "user", "owner", "client", "member", "employee",
     "visitor", "geo", "city",
+    # Heavy43-D: split spellings + ip_addr/forwarded/redirect lanes.
+    "e_mail", "whats_app", "pass_word", "ip_addr", "remote_addr",
+    "forwarded", "redirect", "return_url",
 )
+
+# Heavy43-D: part-matched query keys (substring would over-hit:
+# "cell" in "cancelled", "bank" in "banking" is fine to redact but
+# part matching keeps the benign lanes readable).
+_SENSITIVE_QUERY_PARTS = frozenset({
+    "mail", "gsm", "msisdn", "imei", "account", "wallet", "bank",
+    "staff", "street", "town", "district", "quarter", "national",
+    "social", "postal", "zip", "cell", "next", "link", "uri",
+    "callback",
+})
 
 
 def _is_sensitive_query_key(key) -> bool:
     lowered = str(key or "").strip().lower()
-    return lowered in SENSITIVE_QUERY_PARAMS or lowered == "ip" or any(
-        marker in lowered for marker in _SENSITIVE_KEY_MARKERS)
+    if lowered in SENSITIVE_QUERY_PARAMS or lowered == "ip":
+        return True
+    if lowered.replace("_", "").endswith("ipaddress"):
+        return True
+    if set(re.split(r"[^a-z0-9]+", lowered)) & _SENSITIVE_QUERY_PARTS:
+        return True
+    return any(marker in lowered for marker in _SENSITIVE_KEY_MARKERS)
 _TOKEN_PATH_PREFIXES = (
     "/api/private-media/",
     "/api/unsubscribe/",
@@ -166,6 +184,26 @@ def redact_path(path: str) -> str:
                 normalized = "/" + normalized.lstrip("/")
                 lowered = rooted
                 break
+    # Heavy43-D: a phone/email path SEGMENT outside the token
+    # prefixes (/api/customers/0612345678/, by-phone/<phone>) logged
+    # verbatim. Scrub such segments wherever they sit; clean paths
+    # return the original spelling below.
+    _segs = normalized.split("/")
+    _changed = False
+    for _i, _seg in enumerate(_segs):
+        if not _seg:
+            continue
+        _digits = "".join(c for c in _seg if c.isdigit())
+        if ("@" in _seg or re.search(
+                r"[^\s/@]+(?:\[at\]|\(at\))[^\s/@]+", _seg,
+                re.IGNORECASE)
+                or (len(_digits) >= 9 and all(
+                    c.isdigit() or c in "+()-. _,;:|~*" for c in _seg))):
+            _segs[_i] = REDACTED
+            _changed = True
+    if _changed:
+        normalized = "/".join(_segs)
+        lowered = normalized.lower()
     for prefix in _TOKEN_PATH_PREFIXES:
         if lowered.startswith(prefix):
             rest = normalized[len(prefix):]
@@ -175,7 +213,7 @@ def redact_path(path: str) -> str:
             if not seg:
                 return path
             return prefix + REDACTED + (sep + tail if sep else "")
-    return path
+    return normalized if _changed else path
 
 
 def redact_query_string(raw_qs: str) -> str:
@@ -184,8 +222,13 @@ def redact_query_string(raw_qs: str) -> str:
     try:
         # Heavy42-D: semicolon-joined params (;phone=...) hid the
         # sensitive pair inside the previous value.
+        # Heavy43-D: pipe-joined params (|phone=...) hid the same
+        # way; split only where a key= follows so benign pipe
+        # values (filter=a|b) stay readable.
         pairs = parse_qsl(
-            str(raw_qs).replace(";", "&"), keep_blank_values=True)
+            re.sub(r"\|(?=[A-Za-z_][\w.-]*=)", "&",
+                   str(raw_qs).replace(";", "&")),
+            keep_blank_values=True)
     except Exception:
         return ""
     return urlencode([
