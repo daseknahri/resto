@@ -20924,11 +20924,19 @@ class OwnerLoyaltyView(APIView):
                     and (not raw.isascii() or "_" in raw)):
                 return None
             try:
-                value = _Dec(str(raw).strip()).quantize(_Dec(quantum))
+                parsed = _Dec(str(raw).strip())
+                # Heavy45 B: quantize-first silently rounded a
+                # sub-quantum points_value/multiplier (0.01005,
+                # 1.505) and judged the bounds on the rounded
+                # value (0.9999 lifted into the >= 1.00 floor).
+                # Refuse over-precision like the tender lanes.
+                if not parsed.is_finite() or parsed != parsed.quantize(
+                        _Dec(quantum)):
+                    return None
+                value = parsed.quantize(_Dec(quantum))
             except (InvalidOperation, ValueError):
                 return None
-            if not value.is_finite() or not (_Dec(low) <= value
-                                             <= _Dec(high)):
+            if not (_Dec(low) <= value <= _Dec(high)):
                 return None
             return value
 
@@ -21595,7 +21603,19 @@ def _import_menu_rows(reader, default_super_cat, published=True):
             continue
 
         try:
-            price = _Dec(price_raw).quantize(_Dec("0.01"))
+            # Heavy45 B: quantize-first silently repriced a
+            # sub-cent CSV price (10.015 -> 10.02), and Decimal()
+            # parsed Arabic-Indic/fullwidth/underscore spellings
+            # onto a price never typed in ASCII (photo-import
+            # sibling refuses both, heavy37/next34 B). The row
+            # skips with the existing invalid-price error.
+            if not price_raw.isascii() or "_" in price_raw:
+                raise ValueError("respelled price")
+            parsed_price = _Dec(price_raw)
+            if not parsed_price.is_finite() or \
+                    parsed_price != parsed_price.quantize(_Dec("0.01")):
+                raise ValueError("sub-cent price")
+            price = parsed_price.quantize(_Dec("0.01"))
             # Dish.price is max_digits=8: a huge price previously
             # overflowed at insert and rolled back the WHOLE import
             # with a 500 instead of skipping the one bad row.
@@ -24583,6 +24603,12 @@ class OwnerIngredientAdjustView(APIView):
             return Response({"detail": "Delta must be a finite non-zero number."}, status=status.HTTP_400_BAD_REQUEST)
         if abs(delta) > Decimal("999999999.999"):
             return Response({"detail": "Delta is too large."}, status=status.HTTP_400_BAD_REQUEST)
+        # Heavy45 B: stock_quantity is 3dp -- a sub-0.001 delta
+        # (0.0001) was silently DB-rounded, the typed adjustment
+        # vanishing to 0.000. Refuse over-precision (after the
+        # bound above, so quantize never sees a huge exponent).
+        if delta != delta.quantize(Decimal("0.001")):
+            return Response({"detail": "Delta must be a finite non-zero number."}, status=status.HTTP_400_BAD_REQUEST)
         # Conditional F() update: only lands when the RESULTING stock
         # stays inside the field range (atomic, no lock needed).
         _max_stock = Decimal("999999999.999")
@@ -24634,7 +24660,9 @@ class OwnerDishRecipeView(APIView):
         except Exception:
             return Response({"detail": "Invalid quantity."}, status=status.HTTP_400_BAD_REQUEST)
         # NaN comparison raises InvalidOperation (500); bound to the field.
-        if not quantity.is_finite() or quantity <= Decimal("0") or quantity > Decimal("999999999.999"):
+        # Heavy45 B: quantity is 3dp -- a sub-0.001 value was
+        # silently DB-rounded (0.0001 stored as 0.000).
+        if not quantity.is_finite() or quantity <= Decimal("0") or quantity > Decimal("999999999.999") or quantity != quantity.quantize(Decimal("0.001")):
             return Response({"detail": "Quantity must be a positive finite number."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             ing = Ingredient.objects.get(pk=ingredient_id, is_active=True)
