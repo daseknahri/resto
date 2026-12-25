@@ -169,6 +169,18 @@ def _strict_money_value(raw):
 
     if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
         return None
+    # Next67 B fresh: Decimal(str(...)) coerced respelled text --
+    # underscore (1_0), exponent (1e1), Arabic-Indic/fullwidth
+    # digits -- so admin credits/charges and platform settings
+    # (incl. ride fare cfg) landed at an amount never typed in
+    # plain form. Plain decimal text only for string money; JSON
+    # numbers unchanged.
+    if isinstance(raw, str):
+        _text = raw.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return None
     try:
         value = _Dec(str(raw).strip())
         if not value.is_finite():
