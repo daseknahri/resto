@@ -2345,19 +2345,13 @@ class AdminTenantDeliveryView(APIView):
                 raw = body["delivery_radius_km"]
                 if raw in (None, "", "null"):
                     profile.delivery_radius_km = None
-                elif isinstance(raw, bool):
-                    # Next13 A fresh: float(True) silently set a 1 km
-                    # radius. A boolean is not a distance.
-                    return Response({"detail": "Invalid delivery_radius_km.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
                 else:
-                    try:
-                        rv = float(raw)
-                        # NaN passed `rv < 0` and disabled the
-                        # out-of-range guard; cap at plausible max.
-                        import math as _math
-                        if not _math.isfinite(rv) or rv < 0 or rv > 100:
-                            raise ValueError
-                    except (ValueError, TypeError):
+                    # Next62 A: plain numbers only (float() coerced
+                    # underscore/non-ASCII/exponent text).
+                    from tenancy.delivery_pricing import (
+                        _strict_delivery_radius_km)
+                    rv = _strict_delivery_radius_km(raw)
+                    if rv is None:
                         return Response({"detail": "Invalid delivery_radius_km.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
                     profile.delivery_radius_km = rv
                 update_fields.append("delivery_radius_km")

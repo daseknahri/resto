@@ -9340,12 +9340,35 @@ _FLASH_SALE_MAX_REDEMPTIONS_ERROR = (
 _FLASH_SALE_MAX_REDEMPTIONS_INVALID = object()
 
 
+def _strict_flash_sale_text(raw, max_length):
+    """Stripped flash-sale text within max_length, or None.
+
+    Next62 B fresh (next61 residual): name/description had no
+    length bound at create/PATCH, so overlong text hit the
+    varchar(100)/(300) column as a 500. Refuse overlong, never
+    truncate; None reads as blank (description default).
+    """
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if len(text) > max_length:
+        return None
+    return text
+
+
 def _parse_flash_sale_max_redemptions(raw):
-    """Parse max_redemptions: omitted/empty → None (unlimited); a positive integer
-    → int; anything else (0, negative, fractional, non-numeric, bool) → the
+    """Parse max_redemptions: omitted/empty -> None (unlimited); a positive integer
+    -> int; anything else (0, negative, fractional, non-numeric, bool) -> the
     _INVALID sentinel. Shared by POST and PATCH so both reject the values that
     used to hit the PositiveIntegerField DB constraint (500) or silently become
-    unlimited (0 is falsy → None)."""
+    unlimited (0 is falsy -> None).
+
+    Next62 B: int() also coerced underscore/non-ASCII/signed text
+    and accepted values past the int4 column. Plain ASCII digit
+    text / ints in [1, 2**31 - 1] only.
+    """
     if raw is None or raw == "":
         return None
     if isinstance(raw, bool):
@@ -9354,22 +9377,17 @@ def _parse_flash_sale_max_redemptions(raw):
         if not raw.is_integer():
             return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
         raw = int(raw)
-    # Heavy37 B: int() parses Arabic-Indic/fullwidth digits and
-    # "1_0" underscore spellings; a respelled cap nobody typed in
-    # ASCII bounded redemptions, and an unbounded cap overflowed
-    # the PositiveIntegerField column (500).
-    if isinstance(raw, str) and (not raw.isascii() or "_" in raw):
-        return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
-    try:
-        value = int(raw) if isinstance(raw, str) else raw
-    except (TypeError, ValueError):
-        return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
-    # Heavy37-B/D: max_redemptions is PositiveIntegerField (int4) --
-    # a merely huge value passed here and overflowed at save (500)
-    # instead of the named refusal.
-    if isinstance(value, int) and not isinstance(value, bool) \
-            and 1 <= value <= 2147483647:
-        return value
+    # Heavy37 B + next62 B union: plain ASCII digits only (int()
+    # parses Arabic-Indic/fullwidth/underscore/+sign spellings),
+    # int4 bound (PositiveIntegerField overflow was a 500).
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text.isascii() or not text.isdigit() or len(text) > 10:
+            return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
+        raw = int(text)
+    if isinstance(raw, int) and not isinstance(raw, bool) \
+            and 1 <= raw <= 2 ** 31 - 1:
+        return raw
     return _FLASH_SALE_MAX_REDEMPTIONS_INVALID
 
 
@@ -9397,6 +9415,35 @@ def _parse_flash_sale_discount(raw):
     return None
 
 
+def _strict_flash_sale_datetime(raw):
+    """Aware ISO datetime for a flash-sale window, or None.
+
+    Next63 B fresh (next62 residual): parse_datetime accepts
+    naive datetimes and bare dates, which Django interprets in
+    the server timezone -- a window typed as local time silently
+    shifted -- and truncates >6 fractional digits. A platform
+    discount window must carry its offset: full ISO text with
+    T, seconds, <=6 fractional digits and Z/offset only.
+    """
+    import re
+    from django.utils.dateparse import parse_datetime
+
+    if not isinstance(raw, str) or not raw.isascii():
+        return None
+    text = raw.strip()
+    if not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+            r"(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})", text):
+        return None
+    try:
+        parsed = parse_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if parsed is None or parsed.tzinfo is None:
+        return None
+    return parsed
+
+
 def _clean_flash_sale_text(data):
     """Heavy42 B: flash-sale name/description had no length/blank/null
     guard (promo sibling closed heavy41-B/next61-B) -- overlong text
@@ -9414,6 +9461,8 @@ def _clean_flash_sale_text(data):
         if value is None:
             cleaned[field] = ""
             continue
+        if not isinstance(value, str):
+            return None, (f"{field} must be text.", "invalid_text")
         value = value.strip()
         if len(value) > max_length:
             return None, (
@@ -9477,9 +9526,8 @@ class AdminFlashSaleListCreateView(APIView):
         if discount is None:
             return Response({"detail": _FLASH_SALE_DISCOUNT_ERROR}, status=400)
 
-        from django.utils.dateparse import parse_datetime
-        active_from = parse_datetime(data["active_from"])
-        active_until = parse_datetime(data["active_until"])
+        active_from = _strict_flash_sale_datetime(data["active_from"])
+        active_until = _strict_flash_sale_datetime(data["active_until"])
         if not active_from or not active_until:
             return Response({"detail": "active_from and active_until must be valid ISO datetimes."}, status=400)
         if active_from >= active_until:
@@ -9556,7 +9604,6 @@ class AdminFlashSaleDetailView(APIView):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
         from .models import PlatformFlashSale
         from django_tenants.utils import schema_context
-        from django.utils.dateparse import parse_datetime
 
         with schema_context("public"):
             try:
@@ -9607,12 +9654,12 @@ class AdminFlashSaleDetailView(APIView):
             new_from = fs.active_from
             new_until = fs.active_until
             if "active_from" in data:
-                dt = parse_datetime(data["active_from"] or "")
+                dt = _strict_flash_sale_datetime(data["active_from"])
                 if not dt:
                     return Response({"detail": "Invalid active_from."}, status=400)
                 new_from = dt
             if "active_until" in data:
-                dt = parse_datetime(data["active_until"] or "")
+                dt = _strict_flash_sale_datetime(data["active_until"])
                 if not dt:
                     return Response({"detail": "Invalid active_until."}, status=400)
                 new_until = dt
@@ -17457,20 +17504,15 @@ class OwnerDeliveryRadiusUpdateView(APIView):
 
     def patch(self, request, *args, **kwargs):
         tenant = getattr(request, "tenant", None)
-        if isinstance(request.data.get("delivery_radius_km"), bool):
+        # Next62 A: plain numbers only (float() coerced
+        # underscore/non-ASCII/exponent text into a radius).
+        from tenancy.delivery_pricing import _strict_delivery_radius_km
+        radius = _strict_delivery_radius_km(
+            request.data.get("delivery_radius_km", 0))
+        if radius is None:
             return Response(
                 {"detail": "delivery_radius_km must be a positive number."},
                 status=400)
-        try:
-            radius = float(request.data.get("delivery_radius_km", 0))
-            # Gap 15 Dec: NaN passed `radius < 0` and Infinity was
-            # stored — a NaN radius silently disables the out-of-range
-            # guard (dist > NaN is False). Cap at the plausible max.
-            import math as _math
-            if not _math.isfinite(radius) or radius < 0 or radius > 100:
-                raise ValueError
-        except (TypeError, ValueError):
-            return Response({"detail": "delivery_radius_km must be a positive number."}, status=400)
 
         from django_tenants.utils import schema_context
         from tenancy.models import Profile

@@ -21992,12 +21992,18 @@ class CurrencyRateListView(APIView):
 
 # ── Owner wallet top-up ────────────────────────────────────────────────────────
 
-def _wallet_text_guard(data, fields, *, customer_id=False):
+def _wallet_text_guard(data, fields, *, customer_id=False,
+                       bounds=None):
     """Next42 C: shared-wallet/resolve-token text lanes str()-coerced
     garbage into the ledger/dedup key (and int() truncated a bool/
     float customer_id onto a real customer); a non-object body
     crashed on .get. Refuse bad_<key> before the licence gate, any
-    lookup or mutation. Returns a Response or None."""
+    lookup or mutation. Returns a Response or None.
+
+    Next63 C fresh (next62 residual): the shared-wallet views
+    truncated overlong key/reference/note view-side, collapsing
+    distinct keys sharing a prefix onto one dedup lane. Bounded
+    fields refuse overlong (stripped length, service parity)."""
     if not isinstance(data, dict):
         return Response({"detail": "Request body must be an object."},
                         status=status.HTTP_400_BAD_REQUEST)
@@ -22019,6 +22025,14 @@ def _wallet_text_guard(data, fields, *, customer_id=False):
         if _raw_text is not None and not isinstance(_raw_text, str):
             return Response(
                 {"detail": f"{_field} must be a string.",
+                 "code": f"bad_{_field}"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _limit = (bounds or {}).get(_field)
+        if _limit is not None and isinstance(_raw_text, str) \
+                and len(_raw_text.strip()) > _limit:
+            return Response(
+                {"detail": f"{_field} must be {_limit} characters "
+                           "or fewer.",
                  "code": f"bad_{_field}"},
                 status=status.HTTP_400_BAD_REQUEST)
     return None
@@ -25878,7 +25892,9 @@ class OwnerSharedWalletView(APIView):
         # (a clean body still stops there -- wallet OFF).
         _guard = _wallet_text_guard(
             request.data, ("idempotency_key", "reference", "note"),
-            customer_id=True)
+            customer_id=True,
+            bounds={"idempotency_key": 100, "reference": 100,
+                    "note": 200})
         if _guard is not None:
             return _guard
         _raw_cid = request.data.get("customer_id")
@@ -25914,7 +25930,7 @@ class OwnerSharedWalletView(APIView):
                 actor_user_id=getattr(request.user, "id", None),
                 idempotency_key=key,
                 reference=_reference,
-                note=str(request.data.get("note") or "Counter top-up")[:200])
+                note=str(request.data.get("note") or "Counter top-up"))
         except WalletRealMoneyDisabled as exc:
             return Response({"detail": str(exc),
                              "code": "wallet_real_money_disabled"}, status=403)
@@ -25955,7 +25971,9 @@ class OwnerSharedWalletReverseView(APIView):
         _guard = _wallet_text_guard(
             request.data,
             ("topup_group_key", "idempotency_key", "note"),
-            customer_id=True)
+            customer_id=True,
+            bounds={"topup_group_key": 160,
+                    "idempotency_key": 100, "note": 200})
         if _guard is not None:
             return _guard
         _raw_cid = request.data.get("customer_id")
@@ -25979,7 +25997,7 @@ class OwnerSharedWalletReverseView(APIView):
                 amount=request.data.get("amount"),
                 actor_user_id=getattr(request.user, "id", None),
                 idempotency_key=key, original_group_key=original,
-                note=str(request.data.get("note") or "Counter top-up reversal")[:200])
+                note=str(request.data.get("note") or "Counter top-up reversal"))
         except WalletRealMoneyDisabled as exc:
             return Response({"detail": str(exc),
                              "code": "wallet_real_money_disabled"}, status=403)
