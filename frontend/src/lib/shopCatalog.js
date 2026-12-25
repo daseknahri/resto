@@ -27,18 +27,27 @@ function hasControlChar(text) {
   return false;
 }
 
+// Heavy39 C: one safe-URL shape for cover/gallery/variant/cart
+// thumbnails. Non-strings (legacy object rows stringified to
+// "[object Object]"), over-long (>500, backend refuses), script/
+// data/blob/file schemes and whitespace/quote/backslash/control
+// are malformed, not photos.
+function safeGalleryUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const url = raw.trim();
+  if (!url || url.length > 500) return "";
+  if (/^(javascript|data|vbscript|blob|file):/i.test(url)) return "";
+  if (/[\s"'<>\\]/.test(url) || hasControlChar(url)) return "";
+  return url;
+}
+
 /** Cover + gallery, deduped, blanks dropped, max 9 (cover + 8). */
 export function galleryImages(dish) {
   const urls = [];
-  // Heavy32 C: a legacy string gallery_urls spread into single chars;
-  // whitespace/quote/backslash URLs are malformed (backend refuses).
+  // Heavy32 C: a legacy string gallery_urls spread into single chars.
   const gallery = Array.isArray(dish?.gallery_urls) ? dish.gallery_urls : [];
   for (const raw of [dish?.image_url, ...gallery]) {
-    const url = String(raw || "").trim();
-    // Heavy24 C: legacy rows may carry script/data URLs — never render.
-    if (/^(javascript|data|vbscript):/i.test(url)) continue;
-    // Heavy33 C: control chars are malformed too (backend refuses).
-    if (/[\s"'<>\\]/.test(url) || hasControlChar(url)) continue;
+    const url = safeGalleryUrl(raw);
     if (url && !urls.includes(url)) urls.push(url);
   }
   return urls.slice(0, 9);
@@ -61,11 +70,7 @@ export function variantAvailable(option) {
  * Returns "" for anything unsafe or over-long.
  */
 export function safeImageUrl(raw) {
-  const url = String(raw || "").trim();
-  if (!url || url.length > 500) return "";
-  if (/^(javascript|data|vbscript):/i.test(url)) return "";
-  if (/[\s"'<>\\]/.test(url) || hasControlChar(url)) return "";
-  return url;
+  return safeGalleryUrl(raw);
 }
 
 /**
@@ -157,13 +162,25 @@ export function dishVariantsSoldOut(dish) {
 /** First safe per-variant photo among the selected variants, or "". */
 export function selectedVariantImage(options) {
   for (const opt of Array.isArray(options) ? options : []) {
-    const url = String(opt?.image_url || "").trim();
-    if (!url) continue;
-    if (/^(javascript|data|vbscript):/i.test(url)) continue;
-    if (/[\s"'<>\\]/.test(url) || hasControlChar(url)) continue;
-    return url;
+    const url = safeGalleryUrl(opt?.image_url);
+    if (url) return url;
   }
   return "";
+}
+
+/**
+ * Heavy39 C: the selected variant's photo LEADS the product gallery
+ * (deduped, max 9) so it is a real thumbnail the customer can tap
+ * away from and back to -- before, the variant photo overrode the
+ * hero permanently and gallery thumbs never changed the picture.
+ * Full per-variant galleries still need a DishOption gallery field
+ * (migration + design); this is the single-photo union.
+ */
+export function variantGalleryImages(dish, options) {
+  const variant = selectedVariantImage(options);
+  const urls = galleryImages(dish);
+  if (!variant) return urls;
+  return [variant, ...urls.filter((url) => url !== variant)].slice(0, 9);
 }
 
 function parseVariantAxis(raw) {
@@ -200,12 +217,18 @@ export function variantMatrixRows(sizes, colors, opts = {}) {
   const existing = new Set(
     (Array.isArray(opts.existingNames) ? opts.existingNames : [])
       .map((n) => String(n || "").trim().toLowerCase()).filter(Boolean));
-  const stock = opts.stockQty != null && opts.stockQty !== ""
-    && Number.isFinite(Number(opts.stockQty))
-    ? Math.max(0, Math.trunc(Number(opts.stockQty))) : null;
-  const price = opts.priceAbsolute != null && opts.priceAbsolute !== ""
-    && Number.isFinite(Number(opts.priceAbsolute))
-    ? Math.max(0, Number(opts.priceAbsolute)) : null;
+  // Heavy39 C: boolean/array knobs coerced (true -> stock 1 /
+  // price 1 MAD); only a number or numeric string is a knob, and
+  // the absolute price clamps to the backend Decimal(8,2) max.
+  const knob = (raw) => (
+    (typeof raw === "number" || (typeof raw === "string" && raw.trim()))
+    && Number.isFinite(Number(raw)) ? Number(raw) : null);
+  const stockRaw = knob(opts.stockQty);
+  const stock = stockRaw != null
+    ? Math.max(0, Math.trunc(stockRaw)) : null;
+  const priceRaw = knob(opts.priceAbsolute);
+  const price = priceRaw != null
+    ? Math.min(999999.99, Math.max(0, priceRaw)) : null;
   const prefix = variantSkuPart(opts.skuPrefix);
   const rows = [];
   const combos = [];
@@ -237,8 +260,13 @@ export function variantMatrixRows(sizes, colors, opts = {}) {
  */
 export function applyVariantBulkPrice(dish, price) {
   if (!dish || typeof dish !== "object") return 0;
-  if (price == null || price === "" || !Number.isFinite(Number(price))
-      || Number(price) < 0) return 0;
+  // Heavy39 C: true -> 1 MAD, "  "/[] -> 0 (free) repriced every
+  // variant; over the backend Decimal(8,2) max made every variant
+  // unsavable. Only a number / numeric string within range applies.
+  if (!((typeof price === "number"
+        || (typeof price === "string" && price.trim()))
+      && Number.isFinite(Number(price))
+      && Number(price) >= 0 && Number(price) <= 999999.99)) return 0;
   const value = Math.round(Number(price) * 100) / 100;
   let count = 0;
   const apply = (opts) => {
@@ -391,14 +419,16 @@ export function findDuplicateCodes(dishes) {
       entry.sources.push(source);
     }
   };
-  for (const dish of dishes || []) {
+  // Heavy39 C: legacy non-array dishes/options/groups crashed the
+  // report (dishMatchesSearch got the same guard in Heavy33 C).
+  for (const dish of Array.isArray(dishes) ? dishes : []) {
     const name = String(dish?.name || "").trim() || "?";
     add(name, dish?.attributes?.sku, dish?.attributes?.barcode);
-    for (const opt of dish?.options || []) {
+    for (const opt of Array.isArray(dish?.options) ? dish.options : []) {
       add(`${name} / ${String(opt?.name || "").trim() || "?"}`, opt?.sku, opt?.barcode);
     }
-    for (const grp of dish?.option_groups || []) {
-      for (const opt of grp?.options || []) {
+    for (const grp of Array.isArray(dish?.option_groups) ? dish.option_groups : []) {
+      for (const opt of Array.isArray(grp?.options) ? grp.options : []) {
         add(`${name} / ${String(opt?.name || "").trim() || "?"}`, opt?.sku, opt?.barcode);
       }
     }
@@ -413,10 +443,8 @@ export function normalizeGalleryUrls(urls, max = 8) {
   const out = [];
   // Heavy32 C: a string iterated into single-char "URLs".
   for (const raw of Array.isArray(urls) ? urls : []) {
-    const url = String(raw || "").trim();
-    if (!url || /[\s"'<>\\]/.test(url) || hasControlChar(url)) continue;
-    if (/^(javascript|data|vbscript):/i.test(url)) continue;
-    if (!out.includes(url)) out.push(url);
+    const url = safeGalleryUrl(raw);
+    if (url && !out.includes(url)) out.push(url);
   }
   return out.slice(0, max);
 }

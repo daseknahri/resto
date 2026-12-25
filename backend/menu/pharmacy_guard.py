@@ -77,19 +77,49 @@ _CATEGORY_TOKENS = frozenset({
 })
 
 _FLAG_KEYS = ("regulated_medicine", "prescription_only")
-_TRUTHY = frozenset({"true", "1", "yes", "oui"})
+_TRUTHY = frozenset({"true", "1", "yes", "oui", "on"})
+
+
+# Heavy39 C: zero-width/format chars and Arabic tatweel split a
+# medicine token past the lexicon ("Paraceta\u200bmol", tatweel in
+# the Arabic word for medicine) -- they carry no meaning in a
+# product name, so drop them before tokenising.
+_FORMAT_CHARS = frozenset(
+    "\u00ad\u0640\u200b\u200c\u200d\u200e\u200f"
+    "\u202a\u202b\u202c\u202d\u202e\u2060\ufeff")
 
 
 def _normalise(text) -> str:
     if not isinstance(text, str):
         return ""
     decomposed = unicodedata.normalize("NFKD", text)
-    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    stripped = "".join(
+        c for c in decomposed
+        if not unicodedata.combining(c) and c not in _FORMAT_CHARS)
     return stripped.lower()
 
 
 def _tokens(text):
     return re.findall(r"[^\W_]+", _normalise(text), flags=re.UNICODE)
+
+
+# Heavy39 C: dosage-concatenated catalogue names ("Doliprane1000",
+# "Paracetamol500mg", "Amoxicilline500") -- the stem before a
+# trailing dosage is the medicine word.
+_DOSAGE_TAIL = re.compile(
+    r"^(.+?)(\d+(?:[.,]\d+)?(?:mg|mcg|ug|ml|g|iu|%)?)$")
+
+
+def _token_variants(token):
+    """Token plus its Arabic definite-article / dosage stems."""
+    variants = {token}
+    # Heavy39 C: definite-article forms missed the lexicon.
+    if token.startswith("\u0627\u0644") and len(token) > 4:
+        variants.add(token[2:])
+    match = _DOSAGE_TAIL.match(token)
+    if match:
+        variants.add(match.group(1))
+    return variants
 
 
 def _text_is_medicine(text, *, category=False) -> bool:
@@ -99,11 +129,12 @@ def _text_is_medicine(text, *, category=False) -> bool:
     tokens = _tokens(text)
     lexicon = _CATEGORY_TOKENS if category else _MEDICINE_TOKENS
     for token in tokens:
-        if token in lexicon:
-            return True
-        if not category and len(token) > 6 and token.endswith(
-                _MEDICINE_SUFFIXES):
-            return True
+        for variant in _token_variants(token):
+            if variant in lexicon:
+                return True
+            if not category and len(variant) > 6 and variant.endswith(
+                    _MEDICINE_SUFFIXES):
+                return True
     return False
 
 
@@ -117,6 +148,11 @@ def _flagged(dish) -> bool:
     for key in _FLAG_KEYS:
         raw = attrs.get(key)
         if raw is True:
+            return True
+        # Heavy39 C: legacy/import rows carry 1 / 1.0, not just
+        # the serializer-normalised "true".
+        if (isinstance(raw, (int, float))
+                and not isinstance(raw, bool) and raw == 1):
             return True
         if isinstance(raw, str) and raw.strip().lower() in _TRUTHY:
             return True
@@ -137,6 +173,10 @@ def medicine_block_reason(dish):
             for value in name_i18n.values():
                 if _text_is_medicine(value):
                     return MEDICINE_CODE
+        # Heavy39 C: a medicine named only as the brand under a
+        # generic product name ("Boite 30", brand "Doliprane").
+        if _text_is_medicine(_attrs(dish).get("brand")):
+            return MEDICINE_CODE
         category = getattr(dish, "category", None)
         if category is not None:
             if _text_is_medicine(getattr(category, "name", ""),
@@ -174,6 +214,11 @@ def product_block_reason(dish, *, today=None):
         return reason
     attrs = _attrs(dish)
     raw_expiry = attrs.get("expiry_date")
+    # Heavy39 C: present-but-non-string expiry (import drift: int,
+    # list, dict) was ignored; unverifiable means blocked, like an
+    # unparseable string. Blank/None stays no-expiry-recorded.
+    if raw_expiry is not None and not isinstance(raw_expiry, str):
+        return "product_expiry_unverified"
     if isinstance(raw_expiry, str) and raw_expiry.strip():
         try:
             expiry = date.fromisoformat(raw_expiry.strip())

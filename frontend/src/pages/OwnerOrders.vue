@@ -576,7 +576,7 @@
         :disabled="bulkBusy || order.updatingOrderId != null"
         @click="bulkMarkPreparingReady"
       >
-        {{ t('ownerOrders.markAllReady', { count: filteredOrders.length }) }}
+        {{ t(ownerOrderLabelKey(tenant.businessType, "markAll"), { count: filteredOrders.length }) }}
       </button>
     </div>
 
@@ -1887,7 +1887,7 @@ const statusTabs = computed(() => {
     { value: "scheduled", label: t("ownerOrders.statusScheduled"), count: counts.scheduled || 0 },
     { value: "pending", label: t("ownerOrders.statusPending"), count: counts.pending || 0 },
     { value: "confirmed", label: t("ownerOrders.statusConfirmed"), count: counts.confirmed || 0 },
-    { value: "preparing", label: t("ownerOrders.statusPreparing"), count: counts.preparing || 0 },
+    { value: "preparing", label: t(ownerOrderLabelKey(tenant.businessType, "preparing")), count: counts.preparing || 0 },
     { value: "ready", label: t("ownerOrders.statusReady"), count: counts.ready || 0 },
     { value: "out_for_delivery", label: t("ownerOrders.outForDelivery"), count: counts.out_for_delivery || 0 },
   ];
@@ -2253,9 +2253,9 @@ const bulkMarkPreparingReady = async () => {
   const preparing = filteredOrders.value.filter((o) => o.status === 'preparing');
   if (preparing.length < 2) return;
   const ok = await confirm({
-    title: t('ownerOrders.bulkReadyConfirmTitle', { count: preparing.length }),
-    body: t('ownerOrders.bulkReadyConfirmBody'),
-    confirmLabel: t('ownerOrders.markReady'),
+    title: t(ownerOrderLabelKey(tenant.businessType, "bulkTitle"), { count: preparing.length }),
+    body: t(ownerOrderLabelKey(tenant.businessType, "bulkBody")),
+    confirmLabel: t(ownerOrderLabelKey(tenant.businessType, "ready")),
   });
   if (!ok) return;
   bulkBusy.value = true;
@@ -2269,11 +2269,11 @@ const bulkMarkPreparingReady = async () => {
     // mirrors confirmAllPending. The board itself stays truthful: failed orders remain
     // visibly "preparing".
     if (failed === 0) {
-      toast.show(t('ownerOrders.bulkReadyDone', { count: succeeded }), 'success');
+      toast.show(t(ownerOrderLabelKey(tenant.businessType, "bulkDone"), { count: succeeded }), 'success');
     } else if (succeeded > 0) {
-      toast.show(t('ownerOrders.bulkReadyPartial', { ok: succeeded, total: results.length, failed }), 'info');
+      toast.show(t(ownerOrderLabelKey(tenant.businessType, "bulkPartial"), { ok: succeeded, total: results.length, failed }), 'info');
     } else {
-      toast.show(t('ownerOrders.bulkReadyFailed'), 'error');
+      toast.show(t(ownerOrderLabelKey(tenant.businessType, "bulkFailed")), 'error');
     }
   } finally {
     bulkBusy.value = false;

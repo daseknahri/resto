@@ -796,6 +796,7 @@ import { formatCurrencyString } from "../lib/intlFormatters";
 import { bustCache } from "../lib/staleCache";
 import { useOrderStore } from "../stores/order";
 import { useTenantStore } from "../stores/tenant";
+import { ownerOrderLabelKey } from "../lib/deliveryVocab";
 import { useToastStore } from "../stores/toast";
 
 // Explicit name so <KeepAlive :exclude> in OwnerLayout reliably skips this page
@@ -1320,7 +1321,7 @@ const orderStatusClass = (s) => ({
 const orderStatusLabel = (s) => ({
   pending: t("ownerOrders.statusPending"),
   confirmed: t("ownerOrders.statusConfirmed"),
-  preparing: t("ownerOrders.statusPreparing"),
+  preparing: t(ownerOrderLabelKey(tenant.businessType, "preparing")),
   ready: t("ownerOrders.statusReady"),
   completed: t("ownerOrders.statusCompleted"),
   cancelled: t("ownerOrders.statusCancelled"),

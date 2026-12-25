@@ -61,5 +61,16 @@ export function ownerOrderLabelKey(businessType, variant) {
   if (variant === 'ready') {
     return shop ? 'ownerOrders.markPacked' : 'ownerOrders.markReady';
   }
+  // Heavy39 C: bulk mark-all flow read "ready/preparing" for shops
+  // even after the per-order labels learned "packed/packing".
+  const bulk = {
+    markAll: ['markAllPacked', 'markAllReady'],
+    bulkTitle: ['bulkPackedConfirmTitle', 'bulkReadyConfirmTitle'],
+    bulkBody: ['bulkPackedConfirmBody', 'bulkReadyConfirmBody'],
+    bulkDone: ['bulkPackedDone', 'bulkReadyDone'],
+    bulkPartial: ['bulkPackedPartial', 'bulkReadyPartial'],
+    bulkFailed: ['bulkPackedFailed', 'bulkReadyFailed'],
+  }[variant];
+  if (bulk) return `ownerOrders.${shop ? bulk[0] : bulk[1]}`;
   return 'ownerOrders.statusPreparing';
 }
