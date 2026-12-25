@@ -46,8 +46,15 @@ def _csv_safe(value) -> str:
     stripped = s.lstrip(
         " \t\r\n\x0b\x0c\u00a0\u1680\u2000\u2001\u2002\u2003"
         "\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f"
-        "\u205f\u3000\ufeff\u200b\u200c\u200d")
-    if stripped and stripped[0] in _CSV_FORMULA_TRIGGERS:
+        "\u205f\u3000\ufeff\u200b\u200c\u200d"
+        # Heavy42-D: bidi/format marks (LRM/RLM/ALM, embeddings,
+        # word joiner) before a trigger dodged the padding list.
+        "\u200e\u200f\u061c\u2060\u180e\u202a\u202b\u202c"
+        "\u202d\u202e\u2066\u2067\u2068\u2069")
+    # Heavy42-D: fullwidth trigger spellings (\uff1d etc.) are
+    # normalised by some spreadsheet importers.
+    if stripped and (stripped[0] in _CSV_FORMULA_TRIGGERS
+                     or stripped[0] in "\uff1d\uff0b\uff0d\uff20\uff5c\uff05"):
         return "\t" + s
     return s
 
@@ -1921,11 +1928,13 @@ def _analytics_value_has_pii(value) -> bool:
 
 class AnalyticsEventInputSerializer(serializers.Serializer):
     event_type = serializers.ChoiceField(choices=ANALYTICS_EVENT_TYPES)
-    path = serializers.CharField(max_length=320, required=False, allow_blank=True)
-    category_slug = serializers.SlugField(max_length=160, required=False, allow_blank=True)
-    dish_slug = serializers.SlugField(max_length=210, required=False, allow_blank=True)
-    source = serializers.CharField(max_length=48, required=False, allow_blank=True)
-    session_id = serializers.CharField(max_length=64, required=False, allow_blank=True)
+    # Heavy42-D: numeric analytics text coerced (a numeric
+    # session_id aliased the typed session correlator).
+    path = StrictCharField(max_length=320, required=False, allow_blank=True)
+    category_slug = StrictSlugField(max_length=160, required=False, allow_blank=True)
+    dish_slug = StrictSlugField(max_length=210, required=False, allow_blank=True)
+    source = StrictCharField(max_length=48, required=False, allow_blank=True)
+    session_id = StrictCharField(max_length=64, required=False, allow_blank=True)
     metadata = serializers.DictField(required=False)
 
     def validate_source(self, value):
@@ -2042,9 +2051,17 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                 and any(c.isdigit() for c in decoded)
                 and any(c.isalpha() for c in decoded)
             )
+            # Heavy42-D: comma/colon-separated phones and
+            # [at]/(at) emails dodged every shape above.
+            _at_email = bool(_re.search(
+                r"[^\s/@]+(?:\[at\]|\(at\))[^\s/@]+\.[^\s/@]+",
+                decoded, _re.IGNORECASE))
+            _sep_phone = len(digits) >= 9 and all(
+                c.isdigit() or c in "+()-. _,;:" for c in decoded)
             segments.append("_" if (is_uuid or is_phone or is_token
                                     or is_dotted_token
-                                    or is_signed_token
+                                    or is_signed_token or _at_email
+                                    or _sep_phone
                                     or "@" in decoded) else seg)
         return "/".join(segments)[:320]
 
@@ -2085,6 +2102,9 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             "wallet", "voucher", "coupon", "rider", "staff",
             "device", "fingerprint", "imei", "vin", "serial",
             "referral", "ssn", "national",
+            # Heavy42-D: location/promo/person/order-id keys.
+            "location", "promo", "owner", "client", "member",
+            "employee", "visitor", "geo", "city", "order_id",
         )
         _key_re = _re.compile(r"^[a-z][a-z0-9_]{0,47}$")
         _slug_re = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")

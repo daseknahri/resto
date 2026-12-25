@@ -12,11 +12,16 @@ import re
 # as a path segment (/activate/<v>, /reset-password/<v>). An already-masked value
 # ("abcdef...wxyz") is too short before its "..." to match again.
 _ANCHORED_TOKEN_RE = re.compile(
-    r"(?i)(token(?:=|%3D|:[ \t]*|%3A(?:\+|%20)?)|/(?:activate|reset-password)/)([A-Za-z0-9_-]{8,})"
+    # Heavy42-D: JSON ("token": "v"), spaced colon, bare %3A and
+    # dotted token spellings dodged the anchor.
+    r"(?i)(token[\"']?\s*(?:=|%3D|:\s*[\"']?|%3A(?:\+|%20)?)"
+    r"|/(?:activate|reset-password)/)([A-Za-z0-9_.-]{8,})"
 )
+_BEARER_RE = re.compile(r"(?i)(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})")
 # Belt and braces: every token is ``secrets.token_hex(24)`` (48 lowercase hex chars),
 # so a long lowercase-hex run is a secret wherever it ended up.
-_LONG_HEX_RE = re.compile(r"[0-9a-f]{32,}")
+# Heavy42-D: uppercase-hex echo of a token.
+_LONG_HEX_RE = re.compile(r"[0-9a-fA-F]{32,}")
 
 
 def mask_secret(secret: str, keep_start: int = 6, keep_end: int = 4) -> str:
@@ -44,6 +49,7 @@ def redact_tokens(text):
     if not isinstance(text, str) or not text:
         return text
     text = _ANCHORED_TOKEN_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
+    text = _BEARER_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
     return _LONG_HEX_RE.sub(lambda m: mask_secret(m.group(0)), text)
 
 
@@ -52,7 +58,19 @@ def redact_tokens_in(value):
     if isinstance(value, str):
         return redact_tokens(value)
     if isinstance(value, dict):
-        return {key: redact_tokens_in(item) for key, item in value.items()}
+        # Heavy42-D: a short token under a sensitive KEY had no
+        # anchor in its value and stored verbatim.
+        out = {}
+        for key, item in value.items():
+            lowered = str(key).lower()
+            if isinstance(item, str) and item and any(
+                    marker in lowered for marker in (
+                        "token", "password", "secret", "otp", "pin",
+                        "credential", "api_key", "apikey")):
+                out[key] = mask_secret(item)
+            else:
+                out[key] = redact_tokens_in(item)
+        return out
     if isinstance(value, (list, tuple)):
         return [redact_tokens_in(item) for item in value]
     return value

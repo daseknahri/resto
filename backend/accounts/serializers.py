@@ -8,6 +8,7 @@ from django.db import transaction
 from django.db.models import Q
 from rest_framework import serializers
 
+from config.drf_fields import StrictCharField
 from sales.audit import get_request_ip
 from sales.models import ActivationToken, account_is_activated
 
@@ -107,8 +108,8 @@ def _ensure_account_activatable(user) -> None:
 
 
 class ActivationSerializer(serializers.Serializer):
-    token = serializers.CharField(max_length=128)
-    password = serializers.CharField(min_length=8, write_only=True)
+    token = StrictCharField(max_length=128)
+    password = StrictCharField(min_length=8, write_only=True)
 
     def validate(self, attrs):
         token = attrs.get("token")
@@ -157,8 +158,10 @@ class ActivationSerializer(serializers.Serializer):
 
 
 class LoginSerializer(serializers.Serializer):
-    identifier = serializers.CharField()
-    password = serializers.CharField(write_only=True)
+    # Heavy42-D: numeric identifier/password coerced to text
+    # (12345678 became a usable password spelling never typed).
+    identifier = StrictCharField()
+    password = StrictCharField(write_only=True)
 
     def validate(self, attrs):
         from django.core.cache import cache
@@ -270,7 +273,7 @@ class LoginSerializer(serializers.Serializer):
 
 
 class PasswordResetRequestSerializer(serializers.Serializer):
-    identifier = serializers.CharField()
+    identifier = StrictCharField()
 
     def validate(self, attrs):
         identifier = attrs.get("identifier", "").strip()
@@ -292,8 +295,8 @@ class PasswordResetRequestSerializer(serializers.Serializer):
 
 
 class PasswordResetConfirmSerializer(serializers.Serializer):
-    token = serializers.CharField(max_length=128)
-    password = serializers.CharField(min_length=8, write_only=True)
+    token = StrictCharField(max_length=128)
+    password = StrictCharField(min_length=8, write_only=True)
 
     def validate(self, attrs):
         token = attrs.get("token", "").strip()
