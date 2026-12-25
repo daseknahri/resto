@@ -1631,6 +1631,9 @@ class DeliveryZone(models.Model):
         # zone row with a bad tier (missing/non-numeric fee) must not 500 the
         # fee lookup at admin job creation. New tiers are validated at write
         # time by _validate_fee_tiers; this is the read-side belt.
+        # Heavy53 integrate union: heavy51-B _tier_number is the
+        # strict superset of next74-C _plain (also refuses .5/10.
+        # shorthand and sub-cent fees); kept, no guard weakened.
         # Heavy51 B fresh (next72 C residual): the read belt
         # float()-coerced respelled stored tier text --
         # Arabic-Indic/fullwidth, underscore, exponent,
@@ -1663,6 +1666,9 @@ class DeliveryZone(models.Model):
             if not isinstance(tier, dict):
                 continue
             km_raw = tier.get("km_up_to")
+        # Heavy53 integrate union: heavy51-B _tier_number is the
+        # strict superset of next74-C _plain (also refuses .5/10.
+        # shorthand and sub-cent fees); kept, no guard weakened.
             km_up_to = None if km_raw is None else _tier_number(
                 km_raw, cent_exact=False)
             if km_raw is not None and km_up_to is None:

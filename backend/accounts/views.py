@@ -1630,6 +1630,9 @@ class CustomerPhoneRequestView(APIView):
             return _err
         if not phone:
             return Response({"detail": "Phone number is required."}, status=status.HTTP_400_BAD_REQUEST)
+        # Heavy53 integrate union: heavy45-D _is_e164_phone is
+        # the strict superset of next74-B ASCII regex (7-15
+        # digits, first non-zero); kept, no guard weakened.
         # Heavy45-D: \d also matches Arabic-Indic digits, which
         # minted a fresh guard/identity bucket for the same number
         # and a dead Twilio recipient; E.164 is ASCII, 7-15 digits,
