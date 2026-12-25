@@ -108,7 +108,7 @@ describe("Heavy26c shop", () => {
 
   it("DishPage gallery carousel + weight picker + available preselect", () => {
     const src = read("../../pages/DishPage.vue");
-    expect(src).toContain("galleryImages(dish");
+    expect(src).toContain("variantGalleryImages(dish"); // heavy39-C: variant photo leads gallery (pin flip, integrator)
     expect(src).toContain("selectedGalleryIndex");
     expect(src).toContain("qty_decimal");
     expect(src).toContain("firstAvailableOption");
