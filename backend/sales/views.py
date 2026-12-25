@@ -236,6 +236,13 @@ def _parse_positive_int(value: str, *, default: int, min_value: int = 1, max_val
     raw = str(value or "").strip()
     if not raw:
         return default
+    # Next70 A fresh (next69 residual): int() coerced respelled
+    # text -- underscore (1_0), Arabic-Indic/fullwidth digits --
+    # paging at a number never typed in plain form. Plain ASCII
+    # integer text only; respelled keeps the existing default.
+    _digits = raw[1:] if raw[:1] in "+-" else raw
+    if not _digits.isascii() or not _digits.isdigit():
+        return default
     try:
         parsed = int(raw)
     except ValueError:
