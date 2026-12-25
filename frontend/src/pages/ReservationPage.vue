@@ -413,25 +413,33 @@ const capacityEnabled = computed(() => {
   return Boolean(p?.max_covers_per_slot && Number(p.max_covers_per_slot) > 0);
 });
 
+// Heavy44-A: sequence guard — a slower earlier date's response must not
+// overwrite the current date's slots, set the submit-blocking error, or
+// clear the loading flag while the current fetch is still in flight.
+let _availabilitySeq = 0;
 const fetchAvailability = async (date) => {
+  const seq = ++_availabilitySeq;
   if (tenant.isMenuOnlyMode || !date || !capacityEnabled.value) {
     availabilitySlots.value = [];
     availabilityError.value = false;
+    availabilityLoading.value = false;
     return;
   }
   availabilityLoading.value = true;
   availabilityError.value = false;
   try {
     const res = await api.get('/availability/', { params: { date } });
+    if (seq !== _availabilitySeq) return;
     availabilitySlots.value = Array.isArray(res.data?.slots) ? res.data.slots : [];
   } catch {
+    if (seq !== _availabilitySeq) return;
     // C-16: never silently label slots "unlimited" after a failed fetch —
     // keep the failure visible (warning banner) and block submit (see
     // submitBlocked) until availability loads again.
     availabilitySlots.value = [];
     availabilityError.value = true;
   } finally {
-    availabilityLoading.value = false;
+    if (seq === _availabilitySeq) availabilityLoading.value = false;
   }
 };
 

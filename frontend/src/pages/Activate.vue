@@ -130,14 +130,23 @@
                   {{ t("activateAccount.resendEmailLabel") }}
                 </label>
                 <div class="flex flex-col gap-2 sm:flex-row">
+                  <!-- Heavy44-A: this block sits inside the activation
+                       <form>, so Enter implicit-submitted activation with
+                       the expired token; route Enter to resend instead.
+                       Error is field-associated like the fields above. -->
                   <input
                     id="activate-resend-email-input"
                     v-model="resendEmail"
                     type="email"
                     autocomplete="email"
                     class="ui-input flex-1"
+                    :class="resendError ? 'border-red-400' : ''"
                     :placeholder="t('activateAccount.resendEmailLabel')"
+                    :disabled="resendSubmitting"
+                    :aria-invalid="resendError ? 'true' : undefined"
+                    :aria-describedby="resendError ? 'activate-resend-email-error' : undefined"
                     @input="resendError = ''"
+                    @keydown.enter.prevent="requestResend"
                   />
                   <button
                     type="button"
@@ -150,7 +159,7 @@
                     {{ resendSubmitting ? t("activateAccount.resendSending") : t("activateAccount.resendAction") }}
                   </button>
                 </div>
-                <p v-if="resendError" class="text-xs text-red-300" role="alert">{{ resendError }}</p>
+                <p v-if="resendError" id="activate-resend-email-error" class="text-xs text-red-300" role="alert">{{ resendError }}</p>
               </div>
 
               <div v-else class="flex items-start gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3">
@@ -242,6 +251,8 @@ const submit = async () => {
 };
 
 const requestResend = async () => {
+  // Heavy44-A: Enter + click (or key repeat) double-posted the resend.
+  if (resendSubmitting.value) return;
   resendError.value = "";
   if (!resendEmail.value.trim()) {
     resendError.value = t("activateAccount.resendEmailRequired");
