@@ -1034,15 +1034,13 @@ def _idem_norm_int(value, default=0):
     # int for the fingerprint.
     if isinstance(value, str):
         _raw = value.strip()
-<<<<<<< HEAD
-        # Union: next41 15-digit bound (aligns 10**15 int lane).
-        # Heavy36 B: \d matches Arabic-Indic digits, aliasing a
-        # refused unicode qty/redeem spelling onto the clean order.
-=======
-        # Next72 B fresh: \d matches Arabic-Indic/fullwidth
-        # digits and int() converts them, so qty="١" fingerprinted
-        # as qty=1. ASCII digits only; respelled text is garbage.
->>>>>>> e33457483ad1b4a245cf64fa6d8c3da034e4d0da
+        # Union heavy51+next72: next41 15-digit bound
+        # (aligns 10**15 int lane); ASCII digits only --
+        # a unicode digit class matches Arabic-Indic/
+        # fullwidth digits and int() converts them,
+        # aliasing a respelled qty/redeem onto the clean
+        # order (heavy36 B / next72 B). Respelled text
+        # is garbage-distinct.
         if not re.fullmatch(r"[+-]?[0-9]+", _raw) or len(
                 _raw.lstrip("+-")) > 15:
             return -1_000_000 - _idem_bad_lane_hash(value)
