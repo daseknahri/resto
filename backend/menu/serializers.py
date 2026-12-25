@@ -587,17 +587,38 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
             return False
 
     def get_combo_unavailable(self, instance) -> bool:
-        """True when ANY component is unavailable (is_available=False) or has
-        finite stock that is zero. Cheap when combo_components__component is prefetched."""
+        """True when ANY component cannot fulfil one combo.
+
+        Heavy48 C: stock below the per-combo qty (stock 1, qty 2),
+        an unpublished component, or a blocked component
+        (expired / expiry-unverified / age-restricted / medicine)
+        read available while checkout refuses the combo. Cheap
+        when combo_components__component is prefetched; the block
+        check judges the component's own lanes only (category
+        detached on a shallow copy, so no per-component query).
+        """
         try:
             comps = instance.combo_components.all()
             if not comps:
                 return False
+            from .pharmacy_guard import product_block_reason
+
             for cc in comps:
                 comp = cc.component
                 if not comp.is_available:
                     return True
-                if comp.stock_qty is not None and comp.stock_qty <= 0:
+                if getattr(comp, "is_published", True) is False:
+                    return True
+                qty = cc.qty if isinstance(cc.qty, int) \
+                    and not isinstance(cc.qty, bool) and cc.qty > 0 else 1
+                if comp.stock_qty is not None and comp.stock_qty < qty:
+                    return True
+                import copy as _copy
+
+                probe = _copy.copy(comp)
+                probe.category = None
+                probe.combo_components = []
+                if product_block_reason(probe):
                     return True
             return False
         except Exception:

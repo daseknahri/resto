@@ -8167,7 +8167,12 @@ class MarketplacePlaceOrderView(APIView):
                 # code-less promotions — exactly like the direct checkout. Without this, a
                 # private code (e.g. "VIP50") was silently applied to EVERY marketplace order
                 # and burned its use_count.
+                from menu.pharmacy_guard import (
+                    promo_block_reason as _mkt_promo_block,
+                )
                 for _p in _Promo.objects.filter(is_active=True, code="").order_by("-discount_value"):
+                    if _mkt_promo_block(_p):
+                        continue
                     if _p.max_uses is not None and _p.use_count >= _p.max_uses:
                         continue
                     try:

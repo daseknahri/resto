@@ -5185,6 +5185,12 @@ class PlaceOrderView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             _code_valid = True
+            # Heavy48 C: a medicine-named promo never applies.
+            from menu.pharmacy_guard import (
+                promo_block_reason as _promo_block,
+            )
+            if _promo_block(_code_promo):
+                _code_valid = False
             if _code_promo.max_uses is not None and _code_promo.use_count >= _code_promo.max_uses:
                 _code_valid = False
             if Decimal(str(_code_promo.min_order_amount or "0")) > _food_subtotal:
@@ -5213,7 +5219,12 @@ class PlaceOrderView(APIView):
             pass
         else:
             # Auto-apply best currently-active promotion (code-based promos are excluded)
+            from menu.pharmacy_guard import (
+                promo_block_reason as _promo_block_auto,
+            )
             for _promo in Promotion.objects.filter(is_active=True, code=""):
+                if _promo_block_auto(_promo):
+                    continue
                 if _promo.max_uses is not None and _promo.use_count >= _promo.max_uses:
                     continue
                 if Decimal(str(_promo.min_order_amount or "0")) > _food_subtotal:
@@ -21526,11 +21537,15 @@ def _live_auto_promos(now_local, *, order_by=()):
     code="": a code-protected promo is redeemable only by entering its code (see #455), so it is
     never listed here. Computed per request (time-sensitive) — never cache this.
     """
+    from menu.pharmacy_guard import promo_block_reason as _promo_block
+
     live = []
     promos = Promotion.objects.filter(is_active=True, code="")
     if order_by:
         promos = promos.order_by(*order_by)
     for promo in promos:
+        if _promo_block(promo):
+            continue
         if promo.max_uses is not None and promo.use_count >= promo.max_uses:
             continue
         if not _is_promo_active_now(promo, now_local=now_local):
@@ -21666,6 +21681,11 @@ class PromoCodeCheckView(APIView):
         # raise MultipleObjectsReturned here and 500 the pre-checkout code validation.
         promo = Promotion.objects.filter(code__iexact=code, is_active=True).order_by("id").first()
         if promo is None:
+            return _invalid("Promo code not found.")
+
+        # Heavy48 C: a medicine-named promo is not a valid offer.
+        from menu.pharmacy_guard import promo_block_reason as _promo_block
+        if _promo_block(promo):
             return _invalid("Promo code not found.")
 
         # Check usage cap

@@ -286,6 +286,19 @@ def medicine_block_reason(dish):
             for tag in tags:
                 if _text_is_medicine(tag):
                     return MEDICINE_CODE
+        # Heavy48 C: allergens are free text on the CSV-import /
+        # legacy lane (the serializer allowlists them, the import
+        # does not) and display publicly; currency is free text in
+        # the public payload. A medicine named only there sold.
+        allergens = getattr(dish, "allergens", None)
+        if isinstance(allergens, str):
+            allergens = [allergens]
+        if isinstance(allergens, (list, tuple)):
+            for allergen in allergens:
+                if _text_is_medicine(allergen):
+                    return MEDICINE_CODE
+        if _text_is_medicine(getattr(dish, "currency", "")):
+            return MEDICINE_CODE
         category = getattr(dish, "category", None)
         if category is not None:
             if _text_is_medicine(getattr(category, "name", ""),
@@ -359,6 +372,49 @@ def medicine_block_reason(dish):
         # Never let a guard bug break ordinary ordering; the explicit
         # flag/name checks above run first and are exception-safe on
         # plain data. (Combo prefetch errors land here.)
+        return None
+    return None
+
+
+def promo_block_reason(promo):
+    """MEDICINE_CODE when a promotion names a medicine.
+
+    Heavy48 C: promo name/description/code are customer-visible
+    (cart preview, promo-code check, applied_promotion_name on the
+    order) and the discount transacts -- a medicine named only in
+    the promo ("Doliprane -20%", code DOLIPRANE20) over a generic
+    catalogue advertised and discounted online. Promo may be a
+    Promotion row or a dict. Parapharmacy promos pass.
+    """
+    try:
+        if isinstance(promo, dict):
+            values = (promo.get("name"), promo.get("description"),
+                      promo.get("code"))
+        else:
+            values = (getattr(promo, "name", ""),
+                      getattr(promo, "description", ""),
+                      getattr(promo, "code", ""))
+        for value in values:
+            if _text_is_medicine(value):
+                return MEDICINE_CODE
+    except Exception:
+        return None
+    return None
+
+
+def happy_hour_block_reason(rule):
+    """MEDICINE_CODE when a happy-hour rule names a medicine.
+
+    Heavy48 C: the rule name ships in the public happy_hour
+    payload and the discount transacts at checkout -- same lane
+    as promo_block_reason.
+    """
+    try:
+        name = rule.get("name") if isinstance(rule, dict) \
+            else getattr(rule, "name", "")
+        if _text_is_medicine(name):
+            return MEDICINE_CODE
+    except Exception:
         return None
     return None
 

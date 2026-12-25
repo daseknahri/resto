@@ -66,7 +66,7 @@
             class="ui-touch-target inline-flex items-center gap-1 rounded-full border border-slate-700/60 bg-slate-900/60 px-3 text-xs font-semibold text-slate-300 backdrop-blur-sm hover:border-slate-500/80 hover:text-white transition-colors"
           >
             <AppIcon name="arrowLeft" class="h-3 w-3 rtl:scale-x-[-1]" aria-hidden="true" />
-            {{ t('menuSelect.backToMenus') }}
+            {{ t(catalogNavLabelKey(tenant.businessType)) }}
           </RouterLink>
           <span v-if="locationLine" class="inline-flex items-center gap-1 rounded-full border border-slate-700/60 bg-slate-900/55 px-2.5 py-1 text-xs text-slate-300 backdrop-blur-sm">
             <AppIcon name="info" class="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />{{ locationLine }}
@@ -376,7 +376,7 @@
     </nav>
 
     <!-- ══ Menu loading / empty (no categories yet) ══ -->
-    <div v-if="!visibleCategories.length && menu.loading" class="px-3 sm:px-4 mt-4 space-y-4" aria-busy="true" :aria-label="t('menu.loadingDishes')">
+    <div v-if="!visibleCategories.length && menu.loading" class="px-3 sm:px-4 mt-4 space-y-4" aria-busy="true" :aria-label="t(loadingCatalogKey(tenant.businessType))">
       <div class="ui-skeleton h-11 rounded-full" />
       <div class="ui-skeleton h-7 w-44 rounded-xl" />
       <div v-for="n in 3" :key="n" class="ui-skeleton h-[7rem] rounded-2xl" />
@@ -386,8 +386,8 @@
       class="mx-3 sm:mx-4 mt-4 flex flex-col items-center gap-2 rounded-2xl border border-slate-800/60 bg-slate-900/40 px-4 py-12 text-center"
       role="status"
     >
-      <p class="ui-display text-lg font-semibold text-white">{{ t('menu.emptyTitle') }}</p>
-      <p class="max-w-xs text-sm leading-relaxed text-slate-400">{{ t('menu.emptyBody') }}</p>
+      <p class="ui-display text-lg font-semibold text-white">{{ t(emptyCatalogTitleKey(tenant.businessType), { catalog }) }}</p>
+      <p class="max-w-xs text-sm leading-relaxed text-slate-400">{{ t(emptyCatalogBodyKey(tenant.businessType)) }}</p>
       <button type="button" class="ui-btn-outline ui-touch-target mt-2 px-5 text-sm font-semibold" @click="menu.fetchCategories(true)">{{ t('common.retry') }}</button>
     </div>
 
@@ -469,7 +469,7 @@
           </div>
 
           <!-- Loading skeletons -->
-          <div v-if="!menu.dishes[cat.slug]" :class="dishGridClass" aria-busy="true" :aria-label="t('menu.loadingDishes')">
+          <div v-if="!menu.dishes[cat.slug]" :class="dishGridClass" aria-busy="true" :aria-label="t(loadingCatalogKey(tenant.businessType))">
             <div v-for="n in 3" :key="n" class="ui-skeleton" :class="cardLayout === 'card' ? 'h-80 rounded-[1.8rem]' : 'h-[7rem] rounded-2xl'" />
           </div>
 
@@ -632,6 +632,12 @@ import GuestTableBill from '../components/GuestTableBill.vue'
 import { useI18n } from '../composables/useI18n'
 import { useVocabulary } from '../composables/useVocabulary'
 import { showsAllergens } from '../lib/verticals'
+import {
+  catalogNavLabelKey,
+  emptyCatalogBodyKey,
+  emptyCatalogTitleKey,
+  loadingCatalogKey,
+} from '../lib/deliveryVocab'
 import { useReorder } from '../composables/useReorder'
 import { useEscapeDismiss } from '../composables/useFocusTrap'
 import { withImageFallback } from '../lib/images'
@@ -656,7 +662,7 @@ useToastClearance(menuCartBarRef)
 const customerStore  = useCustomerStore()
 const route  = useRoute()
 const { currentLocale, formatPrice, t } = useI18n()
-const { groupPlural } = useVocabulary()
+const { catalog, groupPlural } = useVocabulary()
 const { reorderFromOrder, hydrateServerHistory } = useReorder()
 
 // ── Quick-reorder chip near the top ──────────────────────────────────────────

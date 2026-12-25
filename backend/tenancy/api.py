@@ -371,9 +371,12 @@ _PUBLIC_PROFILE_FIELDS = frozenset({
     "max_covers_per_slot", "slot_duration_minutes",
     "is_open", "is_open_now", "is_menu_temporarily_disabled",
     "menu_disabled_note", "is_menu_published", "published_at",
-    "auto_reset_availability", "referral_enabled",
-    "referral_reward_points", "default_prep_minutes",
-    "auto_accept_orders", "pending_sla_minutes",
+    # Heavy48 C: auto_accept_orders / pending_sla_minutes /
+    # default_prep_minutes / auto_reset_availability are owner
+    # order-handling ops state (only owner surfaces read them);
+    # they shipped to anonymous /api/meta/ callers. Staff/owner
+    # tiers keep the full profile. prep_eta_* stays public.
+    "referral_enabled", "referral_reward_points",
     "orders_paused_until", "busy_extra_minutes", "busy_extra_until",
     "prep_eta_min", "prep_eta_max",
 })
