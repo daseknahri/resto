@@ -7,6 +7,7 @@
         class="ui-touch-target ui-press inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-secondary)]"
         :class="activeFilter === null ? 'border-brand-secondary bg-brand-secondary/10 text-brand-secondary' : 'border-slate-700 text-slate-200 hover:border-brand-secondary'"
         :aria-pressed="activeFilter === null"
+        :disabled="!!applyingKey"
         @click="activeFilter = null"
       >
         {{ t("ownerTemplates.filterAll") }}
@@ -18,6 +19,7 @@
         class="ui-touch-target ui-press inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-secondary)]"
         :class="activeFilter === type ? 'border-brand-secondary bg-brand-secondary/10 text-brand-secondary' : 'border-slate-700 text-slate-200 hover:border-brand-secondary'"
         :aria-pressed="activeFilter === type"
+        :disabled="!!applyingKey"
         @click="activeFilter = type"
       >
         {{ { restaurant: t("stepPublish.businessTypeRestaurant"), cafe: t("stepPublish.businessTypeCafe"), bakery: t("stepPublish.businessTypeBakery"), grocery: t("stepPublish.businessTypeGrocery"), retail: t("stepPublish.businessTypeRetail"), pharmacy: t("stepPublish.businessTypePharmacy"), other: t("stepPublish.businessTypeOther") }[type] ?? type }}
@@ -27,7 +29,7 @@
     <!-- Sample-content checkbox -->
     <label v-if="showSampleToggle" class="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2.5">
       <span class="text-xs text-slate-300">{{ t("ownerTemplates.withSample") }}</span>
-      <input v-model="withSampleContent" type="checkbox" class="h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
+      <input v-model="withSampleContent" type="checkbox" :disabled="!!applyingKey" class="h-4 w-4 shrink-0 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
     </label>
 
     <!-- Skeleton placeholders while loading -->
@@ -113,6 +115,7 @@ const loading = ref(false);
 // silently empty grid.
 const loadError = ref(false);
 const applyingKey = ref("");
+const confirming = ref(false);
 const withSampleContent = ref(props.initialWithSample);
 const activeFilter = ref(null);
 
@@ -161,7 +164,10 @@ const typeLabel = (bt) => (TYPE_LABEL_KEYS[bt] ? t(TYPE_LABEL_KEYS[bt]) : bt);
 
 const applyTemplate = async (tpl) => {
   const key = tpl.key;
-  if (applyingKey.value) return;
+  // Heavy41 A: applyingKey is only set after the confirm await, so a
+  // second activation during the confirm could queue a second apply.
+  if (applyingKey.value || confirming.value) return;
+  confirming.value = true;
   // A3-36 + newwork23a: applying overwrites theme + business_type and seeds
   // a sample menu — confirm before the POST, naming the type change when
   // the template reclassifies the business (the backend refuses an
@@ -170,7 +176,9 @@ const applyTemplate = async (tpl) => {
   const typeChange = Boolean(
     tpl.business_type && currentType && tpl.business_type !== currentType,
   );
-  const ok = await confirm({
+  let ok;
+  try {
+    ok = await confirm({
     title: t("ownerTemplates.applyConfirmTitle"),
     body: typeChange
       ? t("ownerTemplates.applyConfirmTypeChange", {
@@ -180,8 +188,11 @@ const applyTemplate = async (tpl) => {
         })
       : t("ownerTemplates.applyConfirmBody", { name: t("ownerTemplates.kinds." + key) }),
     confirmLabel: t("ownerTemplates.applyConfirmCta"),
-    danger: true,
-  });
+      danger: true,
+    });
+  } finally {
+    confirming.value = false;
+  }
   if (!ok) return;
   applyingKey.value = key;
   emit("update:applying", true);

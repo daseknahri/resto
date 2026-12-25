@@ -57,6 +57,7 @@
                 accept="image/*"
                 capture="environment"
                 class="sr-only"
+                :disabled="extracting"
                 @change="onFileChange"
               />
             </label>
@@ -81,7 +82,10 @@
           </div>
 
           <!-- Step 2: owner reviews/edits drafts — nothing saved yet -->
-          <div v-else-if="stage === 'review'" class="space-y-4">
+          <!-- Heavy41 A: review edits/removes lock while confirming --
+               the payload is snapshotted at confirm start, so mid-flight
+               edits were silently lost when the done stage landed. -->
+          <fieldset v-else-if="stage === 'review'" class="m-0 min-w-0 space-y-4 border-0 p-0" :disabled="confirming">
             <p class="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2.5 text-xs text-sky-200">
               {{ t("photoImport.reviewHint", { count: dishCount }) }}
               <span v-if="missingPriceCount" class="font-semibold text-amber-300">
@@ -125,8 +129,9 @@
                     :placeholder="t('photoImport.pricePlaceholder')"
                     :aria-label="t('photoImport.price')"
                     :aria-invalid="dish.price === null || dish.price === '' ? 'true' : undefined"
+                    :aria-describedby="dish.price === null || dish.price === '' ? `photo-import-price-error-${ci}-${di}` : undefined"
                   />
-                  <p v-if="dish.price === null || dish.price === ''" class="text-[11px] text-amber-300">
+                  <p v-if="dish.price === null || dish.price === ''" :id="`photo-import-price-error-${ci}-${di}`" class="text-[11px] text-amber-300">
                     {{ t("photoImport.priceMissing") }}
                   </p>
                 </div>
@@ -156,7 +161,7 @@
                 {{ t("photoImport.otherPhoto") }}
               </button>
             </div>
-          </div>
+          </fieldset>
 
           <!-- Step 3: done -->
           <div v-else class="space-y-3">
@@ -214,6 +219,7 @@ const missingPriceCount = computed(() =>
 );
 
 const reset = () => {
+  if (extracting.value || confirming.value) return;
   stage.value = "pick";
   selectedFile.value = null;
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value);
@@ -235,7 +241,9 @@ watch(
 const close = () => { if (extracting.value || confirming.value) return; emit("close"); };
 
 const pickFile = (file) => {
-  if (!file) return;
+  // Heavy41 A: no photo swap mid-extract -- the extract result for
+  // the old photo landed under the new preview.
+  if (!file || extracting.value || confirming.value) return;
   selectedFile.value = file;
   error.value = "";
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value);
@@ -269,6 +277,7 @@ const extract = async () => {
 };
 
 const removeDish = (ci, di) => {
+  if (confirming.value) return;
   categories.value[ci].dishes.splice(di, 1);
   if (!categories.value[ci].dishes.length) categories.value.splice(ci, 1);
 };

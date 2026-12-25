@@ -18,7 +18,7 @@
           >
             <!-- Heavy40 A: teleported outside any parent saving fieldset;
                  disabled locks gallery + close while parent saves/uploads. -->
-            <fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="disabled" :aria-busy="disabled">
+            <fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="disabled || galleryApplying" :aria-busy="disabled || galleryApplying">
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
                 <p class="ui-kicker">{{ t("ownerTemplates.kicker") }}</p>
@@ -34,7 +34,7 @@
               </button>
             </div>
 
-            <TemplateGallery @applied="$emit('applied', $event)" />
+            <TemplateGallery @applied="$emit('applied', $event)" @update:applying="galleryApplying = $event" />
             </fieldset>
           </div>
       </div>
@@ -69,8 +69,14 @@ const props = defineProps({
 
 const emit = defineEmits(["close", "applied"]);
 
+// Heavy41 A: the gallery emits update:applying (StepStart already
+// wires it) but this modal never listened, so it could close
+// mid-apply and a reopened gallery could apply a second template
+// under the first. Lock close + fieldset while applying.
+const galleryApplying = ref(false);
+
 const requestClose = () => {
-  if (!props.disabled) emit("close");
+  if (!props.disabled && !galleryApplying.value) emit("close");
 };
 
 const dialogRef = ref(null);

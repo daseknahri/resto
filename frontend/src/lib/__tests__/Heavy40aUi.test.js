@@ -67,8 +67,9 @@ describe("heavy40a teleported onboarding modals locked while saving", () => {
   it("TemplatePickerModal source: disabled prop, fieldset, guarded close", () => {
     const s = read("components/TemplatePickerModal.vue");
     expect(s).toMatch(/disabled: \{ type: Boolean, default: false \}/);
-    expect(s).toMatch(/<fieldset[^>]*:disabled="disabled"/);
-    expect(s).toMatch(/const requestClose = \(\) => \{\s*if \(!props\.disabled\) emit\("close"\);/);
+    // Heavy41 A: fieldset also locks while the gallery is applying.
+    expect(s).toMatch(/<fieldset[^>]*:disabled="disabled \|\| galleryApplying"/);
+    expect(s).toMatch(/if \(!props\.disabled && !galleryApplying\.value\) emit\("close"\);/);
     expect(s).not.toMatch(/@click\.self="\$emit\('close'\)"/);
   });
 });

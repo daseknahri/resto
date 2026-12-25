@@ -288,6 +288,10 @@
             <button type="button" class="ui-btn-outline px-3 py-1.5 text-xs" :disabled="savingDishNow" @click="closeDishEditor">{{ t("common.close") }}</button>
           </div>
 
+          <!-- Heavy41 A: teleported editor edits the live row; without
+               its own fieldset, edits during saveDishNow were snapshot
+               by rememberSaved as saved though never sent. -->
+          <fieldset class="m-0 min-w-0 border-0 p-0" :disabled="savingDishNow">
           <div class="space-y-4 px-4 pt-4 pb-5 sm:px-5 sm:pt-5">
             <div class="ui-scroll-row">
               <span class="ui-data-strip">{{ activeCategoryRecord?.name || t("stepDishes.selectCategory") }}</span>
@@ -1158,6 +1162,7 @@
               {{ savingDishNow ? t("common.saving") : t("common.save") }}
             </button>
           </div>
+          </fieldset>
         </div>
       </div>
     </Teleport>
@@ -1560,6 +1565,7 @@
                   :class="bulkPriceAction === opt.value
                     ? 'border-violet-500 bg-violet-500/15 text-violet-300'
                     : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:border-slate-500'"
+                  :disabled="bulkPriceLoading || bulkPriceApplying"
                   @click="bulkPriceAction = opt.value; bulkPricePreview = []"
                 >{{ opt.label }}</button>
               </div>
@@ -1586,7 +1592,7 @@
               </div>
               <div>
                 <label class="ui-label mb-1.5 block">{{ t("stepDishes.bulkPriceScopeLabel") }}</label>
-                <select v-model="bulkPriceCategoryId" class="ui-select w-full" @change="bulkPricePreview = []">
+                <select v-model="bulkPriceCategoryId" class="ui-select w-full" :disabled="bulkPriceLoading || bulkPriceApplying" @change="bulkPricePreview = []">
                   <option value="">{{ t("stepDishes.bulkPriceScopeAll") }}</option>
                   <option v-for="cat in sortedCategoryOptions" :key="cat.id" :value="String(cat.id)">
                     {{ categoryLabel(cat) }}
@@ -1612,6 +1618,7 @@
                   :class="bulkPriceRoundTo === opt.value
                     ? 'border-violet-500 bg-violet-500/15 text-violet-300'
                     : 'border-slate-700 bg-slate-800/60 text-slate-300 hover:border-slate-500'"
+                  :disabled="bulkPriceLoading || bulkPriceApplying"
                   @click="bulkPriceRoundTo = opt.value; bulkPricePreview = []"
                 >{{ opt.label }}</button>
               </div>
@@ -3190,6 +3197,7 @@ const goToNextCategory = () => {
 };
 
 const openDishEditor = (localId) => {
+  if (savingDishNow.value) return;
   dishEditorLocalId.value = String(localId || "");
   dishEditorModalOpen.value = true;
 };
@@ -3642,6 +3650,9 @@ const dropImage = async (dish, event) => {
 };
 
 const saveAndNext = async () => {
+  // Heavy41 A: no re-entry, and no page-level persist of the same
+  // dish while the editor save is in flight (Wizard save-and-exit).
+  if (saving.value || savingDishNow.value) return;
   saving.value = true;
   status.value = "";
   globalError.value = "";
@@ -3717,6 +3728,9 @@ const isPercentAction = computed(() =>
 );
 
 const openBulkPriceModal = () => {
+  // Heavy41 A: a programmatic reopen must not reset the form under
+  // an in-flight preview/apply request.
+  if (bulkPriceLoading.value || bulkPriceApplying.value) return;
   bulkPriceAction.value = "increase_percent";
   bulkPriceValue.value = "";
   bulkPriceCategoryId.value = activeCategoryId.value || "";
