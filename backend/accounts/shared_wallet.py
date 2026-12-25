@@ -52,10 +52,30 @@ def disabled_code():
 
 
 def _cfg(name, default):
-    try:
-        return Decimal(str(getattr(settings, name, default)))
-    except (InvalidOperation, ValueError):
+    # Next73 B fresh (next72 residual): Decimal(str(...)) coerced
+    # respelled config text (underscore 2_000, exponent 2e3,
+    # Arabic-Indic/fullwidth digits) into the top-up/balance
+    # caps, and NaN/Infinity config passed through -- a NaN
+    # max-balance cap compares False against every top-up, so
+    # the cap never binds. Plain decimal text only for string
+    # config; respelled/non-finite config falls back to the
+    # coded default. Numbers/Decimal unchanged. Wallet OFF.
+    raw = getattr(settings, name, default)
+    if isinstance(raw, bool):
         return Decimal(default)
+    if isinstance(raw, str):
+        _text = raw.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return Decimal(default)
+    try:
+        amount = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError, TypeError):
+        return Decimal(default)
+    if not amount.is_finite():
+        return Decimal(default)
+    return amount
 
 
 def _amount(value):
