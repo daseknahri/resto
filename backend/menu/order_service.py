@@ -80,6 +80,21 @@ def compute_order_delivery_fee(profile, *, fulfillment_type, food_subtotal, deli
     return pricing["fee"], distance_km, None
 
 
+def _plain_decimal_text(raw) -> bool:
+    """Next65 B fresh: Decimal(str(...)) coerces respelled text --
+    underscore (1_0), exponent (1e1), Arabic-Indic/fullwidth
+    digits -- to a clean amount upstream of the money lanes that
+    refuse those spellings. Plain decimal text only (optional
+    sign, one dot); refuse, never reinterpret."""
+    if not isinstance(raw, str):
+        return True
+    text = raw.strip()
+    body = text[1:] if text[:1] in "+-" else text
+    return bool(text) and text.isascii() and "_" not in text \
+        and body.count(".") <= 1 \
+        and body.replace(".", "", 1).isdigit()
+
+
 def compute_order_tip(tip_raw, food_subtotal) -> Decimal:
     """Parse + clamp the customer gratuity (RISK STRUCT-1, extracted from PlaceOrderView.post).
 
@@ -94,7 +109,8 @@ def compute_order_tip(tip_raw, food_subtotal) -> Decimal:
     list / non-finite is no tip, never an invented amount.
     """
     if isinstance(tip_raw, bool) or not isinstance(
-            tip_raw, (int, float, str, Decimal)):
+            tip_raw, (int, float, str, Decimal)) \
+            or not _plain_decimal_text(tip_raw):
         return Decimal("0")
     try:
         tip = Decimal(str(tip_raw).strip())
@@ -129,7 +145,8 @@ def strict_redeem_points(raw):
         return None
     if isinstance(raw, int):
         return raw if raw >= 0 else None
-    if isinstance(raw, str) and raw.strip().isdigit():
+    if isinstance(raw, str) and raw.strip().isascii() \
+            and raw.strip().isdigit():
         # Next52 B fresh: any digit string int()ed blindly -- a
         # >4300-digit redeem raised ValueError (int-conversion
         # cap) as a checkout 500 instead of invalid_redeem_points,
@@ -153,7 +170,8 @@ def strict_tip_amount(raw, food_subtotal):
     """
     if raw is None or raw == "":
         return Decimal("0")
-    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)) \
+            or not _plain_decimal_text(raw):
         return None
     try:
         tip = Decimal(str(raw).strip())
