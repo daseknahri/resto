@@ -182,13 +182,13 @@
                   <button
                     v-if="j.status === 'failed' && !isOrderResolved(j)"
                     class="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/10 ui-press disabled:opacity-40"
-                    :disabled="actingJobId === j.id"
+                    :disabled="actingJobId !== null"
                     @click="doJobAction(j, 'redispatch')"
                   >{{ t('adminDeliveryJobs.redispatch') }}</button>
                   <button
                     v-if="!isTerminal(j.status)"
                     class="rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/10 ui-press disabled:opacity-40"
-                    :disabled="actingJobId === j.id"
+                    :disabled="actingJobId !== null"
                     @click="doJobAction(j, 'cancel')"
                   >{{ t('adminDeliveryJobs.cancelJob') }}</button>
                 </div>
@@ -263,13 +263,13 @@
               <button
                 v-if="j.status === 'failed' && !isOrderResolved(j)"
                 class="rounded-lg border border-amber-500/40 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/10 ui-press disabled:opacity-40"
-                :disabled="actingJobId === j.id"
+                :disabled="actingJobId !== null"
                 @click="doJobAction(j, 'redispatch')"
               >{{ t('adminDeliveryJobs.redispatch') }}</button>
               <button
                 v-if="!isTerminal(j.status)"
                 class="rounded-lg border border-red-500/40 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/10 ui-press disabled:opacity-40"
-                :disabled="actingJobId === j.id"
+                :disabled="actingJobId !== null"
                 @click="doJobAction(j, 'cancel')"
               >{{ t('adminDeliveryJobs.cancelJob') }}</button>
             </div>
@@ -437,7 +437,15 @@ const fmtDate = (iso) => {
   }
 };
 
+// Heavy47-A: fetch sequence guard — the 20s poll, visibility
+// refresh, filter and page fetches raced with no ordering, so a slow
+// earlier response overwrote the newer filter board (and a poll
+// started before a job action overwrote the acted row). Only the
+// latest fetch may apply; a successful action invalidates polls
+// already in flight.
+let _fetchSeq = 0;
 const fetchJobs = async ({ background = false } = {}) => {
+  const seq = ++_fetchSeq;
   // A2-06: background polls (20s timer, tab-visible) must not flash the skeleton
   // board — they only flip `refreshing`, and a failed poll keeps the last loaded
   // rows with a retry banner instead of swapping in the full error panel.
@@ -449,6 +457,7 @@ const fetchJobs = async ({ background = false } = {}) => {
     if (statusFilter.value !== 'all') params.status = statusFilter.value;
     if (tenantFilter.value !== 'all') params.tenant_id = tenantFilter.value;
     const res = await api.get('/admin/delivery-jobs/', { params });
+    if (seq !== _fetchSeq) return;
     jobs.value = Array.isArray(res.data) ? res.data : (res.data?.results || []);
     // A2-07: the envelope total is the count chip + cap note; a bare array has no
     // total, so fall back to the rows actually returned.
@@ -457,11 +466,14 @@ const fetchJobs = async ({ background = false } = {}) => {
     if (expandedJobId.value !== null && !jobs.value.some((x) => x.id === expandedJobId.value)) expandedJobId.value = null;
     refreshFailed.value = false;
   } catch {
+    if (seq !== _fetchSeq) return;
     if (background) refreshFailed.value = true;
     else fetchError.value = true;
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (seq === _fetchSeq) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 };
 
@@ -508,6 +520,10 @@ const toggleDetails = (id) => {
 // house style via useConfirmModal). The row updates in place from the returned
 // job; tenant_name is list-enriched, not serialized, so it is preserved.
 const doJobAction = async (j, action) => {
+  // Heavy47-A: serialize job actions — actingJobId was overwritten by
+  // a second job's action and cleared by the first action's finally,
+  // re-enabling redispatch/cancel mid-POST.
+  if (actingJobId.value !== null) return;
   const ok = await confirm({
     title: action === 'redispatch'
       ? t('adminDeliveryJobs.redispatchConfirmTitle')
@@ -520,13 +536,14 @@ const doJobAction = async (j, action) => {
       : t('adminDeliveryJobs.cancelJob'),
     danger: action === 'cancel',
   });
-  if (!ok) return;
+  if (!ok || actingJobId.value !== null) return;
   actingJobId.value = j.id;
   actionError.value = false;
   try {
     const res = await api.post(`/admin/delivery-jobs/${j.id}/action/`, { action });
     const updated = res?.data?.job;
     if (updated) {
+      _fetchSeq += 1; // in-flight poll must not overwrite this row
       jobs.value = jobs.value.map((x) => (x.id === j.id
         ? { ...updated, tenant_name: x.tenant_name }
         : x));
@@ -536,7 +553,7 @@ const doJobAction = async (j, action) => {
   } catch {
     actionError.value = true;
   } finally {
-    actingJobId.value = null;
+    if (actingJobId.value === j.id) actingJobId.value = null;
   }
 };
 
@@ -544,6 +561,7 @@ const doJobAction = async (j, action) => {
 // endpoint (frozen = BE contract #3; confirm_return admin parity landed
 // in integration 13 Dec, delegating to the owner closure logic).
 const doExceptionAction = async (j, action, extra = {}) => {
+  if (actingJobId.value !== null) return;
   actingJobId.value = j.id;
   actionError.value = false;
   try {
@@ -552,7 +570,7 @@ const doExceptionAction = async (j, action, extra = {}) => {
   } catch {
     actionError.value = true;
   } finally {
-    actingJobId.value = null;
+    if (actingJobId.value === j.id) actingJobId.value = null;
   }
 };
 

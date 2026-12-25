@@ -41,18 +41,29 @@ const canPayWallet = computed(() =>
   && session.value?.status !== "paid",
 );
 
-const headers = () => {
-  const token = cart.participantTokenFor(props.tableSlug);
+const headers = (slug) => {
+  const token = cart.participantTokenFor(slug);
   return token ? { "X-Participant-Token": token } : {};
 };
 
+// Heavy47-A: load sequence guard. load() runs on mount, on slug
+// change and on a 20s poll with no ordering: a slow load for table A
+// landed after the slug moved to B and showed A's bill under B (pay
+// amount from A, slug B), and a poll started before ask-bill
+// overwrote the fresh billing state with stale dining state. Only
+// the latest load for the current slug may apply; act() invalidates
+// in-flight loads and its own result is slug-guarded the same way.
+let _loadSeq = 0;
 async function load() {
-  if (!props.tableSlug) return;
+  const slug = props.tableSlug;
+  const seq = ++_loadSeq;
+  if (!slug) { session.value = null; return; }
   try {
     const { data } = await api.get(
-      `/table-session/${encodeURIComponent(props.tableSlug)}/`,
-      { headers: headers() },
+      `/table-session/${encodeURIComponent(slug)}/`,
+      { headers: headers(slug) },
     );
+    if (seq !== _loadSeq || slug !== props.tableSlug) return;
     // Slug-only payload (no participant proof / no live session):
     // keep the panel hidden rather than showing an empty bill.
     session.value = data?.bill ? data : null;
@@ -65,26 +76,32 @@ async function load() {
 
 async function act(action, body = {}, hooks = {}) {
   if (busy.value || !props.tableSlug) return;
+  const slug = props.tableSlug;
+  _loadSeq += 1; // a poll already in flight must not overwrite this
   busy.value = true;
   errorKey.value = "";
   try {
     const { data } = await api.post(
-      `/table-session/${encodeURIComponent(props.tableSlug)}/${action}/`,
+      `/table-session/${encodeURIComponent(slug)}/${action}/`,
       body,
-      { headers: headers() },
+      { headers: headers(slug) },
     );
-    if (data?.bill) session.value = data;
-    else await load();
+    if (slug === props.tableSlug) {
+      if (data?.bill) session.value = data;
+      else await load();
+    }
     hooks.onSuccess?.();
   } catch (err) {
     hooks.onError?.(err);
-    const code = err?.response?.data?.code || "";
-    errorKey.value = code === "sign_in_required"
-      ? "tableSession.guestSignInToPay"
-      : code === "round_pending_confirm"
-        ? "tableSession.guestPendingBody"
-        : "tableSession.guestPayWaiter";
-    await load();
+    if (slug === props.tableSlug) {
+      const code = err?.response?.data?.code || "";
+      errorKey.value = code === "sign_in_required"
+        ? "tableSession.guestSignInToPay"
+        : code === "round_pending_confirm"
+          ? "tableSession.guestPendingBody"
+          : "tableSession.guestPayWaiter";
+      await load();
+    }
   } finally {
     busy.value = false;
   }
