@@ -126,9 +126,13 @@ def redact_tokens(text):
     # (pass\u200bword=, ｐａｓｓｗｏｒｄ=, tokеn=) dodged the
     # ASCII anchor alphabet (sentry parity).
     import unicodedata as _ud
-    from config.logging_utils import canonical_assignment_key
+    from config.logging_utils import (
+        canonical_assignment_key, fold_parenthesized_letters)
     text = "".join(c for c in text
                    if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad")
+    # Heavy54-D: parenthesised keyword letters fold before
+    # NFKC shreds them into "(p)(a)..." (sentry parity).
+    text = fold_parenthesized_letters(text)
     text = _ud.normalize("NFKC", text)
     # Heavy50-D: literal unicode/hex escapes and percent-encoded
     # key letters (pass%77ord=) dodged the anchor (sentry parity).
@@ -142,15 +146,20 @@ def redact_tokens(text):
         lambda m: chr(int(m.group(1), 16)), text)
     from urllib.parse import unquote as _unquote
     # Heavy53-D: schwa keyword canonicalisation (sentry parity).
+    # Heavy54-D: IPA/Coptic first letters join the token
+    # alphabet (sentry parity).
     text = re.sub(
-        r"[A-Za-z\u00c0-\u024f\u0259\u0370-\u03ff\u0400-\u04ff"
-        r"\u1d00-\u1d2f][\w.\-%\u0300-\u036f]*"
+        r"[A-Za-z\u00c0-\u024f\u0250-\u02af\u0370-\u03ff"
+        r"\u0400-\u04ff\u1d00-\u1d2f\u2c80-\u2cff]"
+        r"[\w.\-%\u0300-\u036f]*"
         r"(?=\s*(?:=|:|%3D|%3A)|\s+(?:is\s+|-\s+))",
         lambda m: canonical_assignment_key(
             _unquote(_unquote(m.group(0))), leet=True),
         text)
     text = re.sub(
-        r"<(/?)([A-Za-z][\w.\-\u0259\u018f]*)>",
+        r"<(/?)([A-Za-z\u00c0-\u024f\u0250-\u02af"
+        r"\u0370-\u03ff\u0400-\u04ff\u2c80-\u2cff]"
+        r"[\w.\-\u0259\u018f]*)>",
         lambda m: "<" + m.group(1) + canonical_assignment_key(
             m.group(2), leet=True) + ">",
         text)

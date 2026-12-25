@@ -48,7 +48,15 @@ def _principal_label(user):
         return "anonymous"
     username = getattr(user, "username", None)
     if username:
-        return username
+        # Heavy54-D: an email/phone-shaped username is PII and
+        # rode verbatim into the throttle log / Sentry context;
+        # scrub it like any free text (plain usernames stay).
+        try:
+            from config.sentry import _scrub_text
+
+            return _scrub_text(str(username))
+        except Exception:
+            return "staff"
     # Non-User principal (Customer/driver) — identify it without assuming a username.
     return f"{user.__class__.__name__.lower()}:{getattr(user, 'pk', '?')}"
 
@@ -126,10 +134,21 @@ def exception_handler(exc, context):
             client_ip = get_request_ip(request) or ""
         except Exception:
             client_ip = ""
+        # Heavy54-D: the raw path can carry a bearer-token
+        # segment (/api/private-media/<token>/, /api/track/...)
+        # and rode verbatim into the log / Sentry context;
+        # redact it like the request-log lane.
+        try:
+            from config.logging_utils import redact_path
+
+            safe_path = redact_path(
+                str(getattr(request, "path", "") or ""))
+        except Exception:
+            safe_path = ""
         logger.warning(
             "throttle.blocked scope=%s path=%s method=%s ip=%s user=%s wait=%s",
             getattr(view, "throttle_scope", "unknown"),
-            getattr(request, "path", ""),
+            safe_path,
             getattr(request, "method", ""),
             client_ip,
             username,
@@ -149,7 +168,7 @@ def exception_handler(exc, context):
                     "throttle",
                     {
                         "scope": scope_name,
-                        "path": getattr(request, "path", ""),
+                        "path": safe_path,
                         "method": getattr(request, "method", ""),
                         "ip": client_ip,
                         "user": username,

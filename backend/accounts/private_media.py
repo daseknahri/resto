@@ -84,9 +84,22 @@ def _normalised_path_parts(path):
         if decoded == raw:
             break
         raw = decoded
+    # Heavy54-D: unicode slash spellings (fullwidth solidus,
+    # division/fraction slash, fullwidth/reverse solidus)
+    # dodged the segment split while some proxies/filesystems
+    # normalise them to separators; judge the folded shape.
+    for _slash in ("\uff0f", "\u2215", "\u2044", "\uff3c",
+                   "\u29f5", "\u29f8", "\u29f6", "\u2571"):
+        raw = raw.replace(_slash, "/")
     parts = []
     for seg in raw.replace("\\", "/").split("/"):
         seg = seg.split(":", 1)[0].lower()
+        # Heavy54-D: unicode hyphen spellings in driver-docs
+        # (driver\u2010docs) dodged the segment judge.
+        for _hyphen in ("\u2010", "\u2011", "\u2012",
+                        "\u2013", "\u2014", "\u2015",
+                        "\u2212", "\uff0d"):
+            seg = seg.replace(_hyphen, "-")
         if seg in ("", "."):
             continue
         if seg == "..":
@@ -100,6 +113,15 @@ def _normalised_path_parts(path):
         # segment judge. Judge the long-name reading.
         seg = {"driver~1": "driver-docs", "private~1": "private",
                "uploads~1": "uploads"}.get(seg, seg)
+        # Heavy54-D: NTFS short names past ~1 (DRIVER~2 when a
+        # sibling name took ~1) resolve the same way.
+        import re as _re
+
+        _short = _re.fullmatch(r"(driver|private|uploads)~\d+",
+                               seg)
+        if _short:
+            seg = {"driver": "driver-docs"}.get(
+                _short.group(1), _short.group(1))
         if seg:
             parts.append(seg)
     return parts

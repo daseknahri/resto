@@ -278,7 +278,8 @@ def _scrub_text(value: str) -> str:
     """Scrub email / phone shapes from free-text (exception messages,
     breadcrumb messages) -- key-based scrubbing never sees these."""
     from config.logging_utils import (
-        canonical_assignment_key, mask_email, redact_url)
+        canonical_assignment_key, fold_parenthesized_letters,
+        mask_email, redact_url)
 
     # Heavy48-D: zero-width/format chars inside a keyword, email
     # or phone (pass\u200bword=, alice\u200b@example.com,
@@ -294,6 +295,9 @@ def _scrub_text(value: str) -> str:
                     "\u200e\u200f\u061c\u202a\u202b\u202c"
                     "\u202d\u202e\u2064\u2066\u2067\u2068"
                     "\u2069\u180e")
+    # Heavy54-D: parenthesised keyword letters fold before
+    # NFKC shreds them into "(p)(a)...".
+    value = fold_parenthesized_letters(value)
     value = _ud.normalize("NFKC", value)
     # Heavy49-D: ideographic full stop in an email domain.
     value = value.replace("\u3002", ".").replace("\uff61", ".")
@@ -315,15 +319,20 @@ def _scrub_text(value: str) -> str:
     # is <v>, <passw\u0259rd>v</...>) canonicalised to a
     # non-keyword no assignment regex anchors; canonicalise to
     # the sensitive schwa reading instead.
+    # Heavy54-D: IPA/Coptic first letters (\u0283ecret=,
+    # \u2c89mail=) join the assignment token alphabet.
     value = re.sub(
-        r"[A-Za-z\u00c0-\u024f\u0259\u0370-\u03ff\u0400-\u04ff"
-        r"\u1d00-\u1d2f][\w.\-%\u0300-\u036f]*"
+        r"[A-Za-z\u00c0-\u024f\u0250-\u02af\u0370-\u03ff"
+        r"\u0400-\u04ff\u1d00-\u1d2f\u2c80-\u2cff]"
+        r"[\w.\-%\u0300-\u036f]*"
         r"(?=\s*(?:=|:|%3D|%3A)|\s+(?:is\s+|-\s+))",
         lambda m: canonical_assignment_key(
             _unquote(_unquote(m.group(0))), leet=True),
         value)
     value = re.sub(
-        r"<(/?)([A-Za-z][\w.\-\u0259\u018f]*)>",
+        r"<(/?)([A-Za-z\u00c0-\u024f\u0250-\u02af"
+        r"\u0370-\u03ff\u0400-\u04ff\u2c80-\u2cff]"
+        r"[\w.\-\u0259\u018f]*)>",
         lambda m: "<" + m.group(1) + canonical_assignment_key(
             m.group(2), leet=True) + ">",
         value)
