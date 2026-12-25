@@ -9383,6 +9383,35 @@ def _parse_flash_sale_discount(raw):
     return None
 
 
+def _clean_flash_sale_text(data):
+    """Heavy42 B: flash-sale name/description had no length/blank/null
+    guard (promo sibling closed heavy41-B/next61-B) -- overlong text
+    hit the varchar(100)/(300) columns as a 500, a whitespace name
+    created a blank-named platform discount, and a null description
+    hit NOT NULL. Returns (cleaned, None) with stripped values
+    (null description clears to "", promo parity), or
+    (None, (detail, code)) refusing before any write. Type
+    strictness stays with the callers' existing loops."""
+    cleaned = {}
+    for field, max_length in (("name", 100), ("description", 300)):
+        if field not in data:
+            continue
+        value = data[field]
+        if value is None:
+            cleaned[field] = ""
+            continue
+        value = value.strip()
+        if len(value) > max_length:
+            return None, (
+                f"{field} is too long (max {max_length} characters).",
+                "text_too_long",
+            )
+        cleaned[field] = value
+    if "name" in cleaned and not cleaned["name"]:
+        return None, ("name is required.", "missing_name")
+    return cleaned, None
+
+
 class AdminFlashSaleListCreateView(APIView):
     """
     GET /api/admin/flash-sales/          — list all flash sales (platform admin only)
@@ -9425,6 +9454,11 @@ class AdminFlashSaleListCreateView(APIView):
             return Response(
                 {"detail": "is_active must be a boolean."}, status=400)
 
+        _text, _text_error = _clean_flash_sale_text(data)
+        if _text_error is not None:
+            return Response(
+                {"detail": _text_error[0], "code": _text_error[1]}, status=400)
+
         discount = _parse_flash_sale_discount(data["discount_value"])
         if discount is None:
             return Response({"detail": _FLASH_SALE_DISCOUNT_ERROR}, status=400)
@@ -9443,8 +9477,8 @@ class AdminFlashSaleListCreateView(APIView):
 
         with schema_context("public"):
             fs = PlatformFlashSale.objects.create(
-                name=data["name"],
-                description=data.get("description", ""),
+                name=_text["name"],
+                description=_text.get("description", ""),
                 discount_value=discount,
                 active_from=active_from,
                 active_until=active_until,
@@ -9533,11 +9567,16 @@ class AdminFlashSaleDetailView(APIView):
                 return Response(
                     {"detail": "is_active must be a boolean."}, status=400)
 
+            _text, _text_error = _clean_flash_sale_text(data)
+            if _text_error is not None:
+                return Response(
+                    {"detail": _text_error[0], "code": _text_error[1]},
+                    status=400)
             if "name" in data:
-                fs.name = data["name"]
+                fs.name = _text["name"]
                 update_fields.append("name")
             if "description" in data:
-                fs.description = data["description"]
+                fs.description = _text["description"]
                 update_fields.append("description")
             if "discount_value" in data:
                 # Same 0 < value <= 100 bound as the create path (POST).
@@ -9554,12 +9593,12 @@ class AdminFlashSaleDetailView(APIView):
             new_from = fs.active_from
             new_until = fs.active_until
             if "active_from" in data:
-                dt = parse_datetime(data["active_from"])
+                dt = parse_datetime(data["active_from"] or "")
                 if not dt:
                     return Response({"detail": "Invalid active_from."}, status=400)
                 new_from = dt
             if "active_until" in data:
-                dt = parse_datetime(data["active_until"])
+                dt = parse_datetime(data["active_until"] or "")
                 if not dt:
                     return Response({"detail": "Invalid active_until."}, status=400)
                 new_until = dt
