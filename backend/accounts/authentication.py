@@ -24,6 +24,19 @@ DRF's 401 (matching the old hand-rolled "Not authenticated" responses) rather th
 from rest_framework.authentication import SessionAuthentication
 
 
+def strict_session_customer_id(value):
+    """Heavy46-D: the session customer_id is written only as a real
+    pk int (login doors). A respelled value -- True (-> customer
+    1), 1.9 (-> 1), "1"/Arabic digits, a huge int (DB overflow
+    500), a container -- must fail closed at every reader instead
+    of being int()-mapped onto a real customer."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if not 1 <= value <= 9223372036854775807:
+        return None
+    return value
+
+
 class CustomerSessionAuthentication(SessionAuthentication):
     """Set request.user to the signed-in Customer from session["customer_id"].
 
@@ -42,8 +55,9 @@ class CustomerSessionAuthentication(SessionAuthentication):
         # An unguarded `request.session` would turn that tolerated case into a 500 inside
         # the auth stack, so absent/unusable session state fails closed to anonymous.
         session = getattr(request, "session", None)
-        cid = session.get("customer_id") if session is not None else None
-        if not cid:
+        cid = strict_session_customer_id(
+            session.get("customer_id") if session is not None else None)
+        if cid is None:
             return None
         from .models import Customer
 

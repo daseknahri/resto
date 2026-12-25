@@ -16,19 +16,25 @@ _ANCHORED_TOKEN_RE = re.compile(
     # dotted token spellings dodged the anchor.
     # Heavy43-D: password/secret/api_key/otp/pin/bearer/auth/
     # session assignments dodged the token-only anchor.
+    # Heavy46-D: otp_code/delivery_code/private_key/encryption_key
+    # compound names dodged the bare otp anchor.
     r"(?i)((?:token|password|passwd|pass_word|secret|api[_-]?key|"
+    r"otp[_-]?code|delivery[_-]?code|pickup[_-]?code|"
+    r"verification[_-]?code|backup[_-]?code|private[_-]?key|"
+    r"encryption[_-]?key|secret[_-]?key|"
     r"otp|pin|credential|bearer|auth|session|authorization)"
     r"[\"']?\s*(?:=|%3D|:\s*[\"']?|%3A(?:\+|%20)?)"
     r"|/(?:activate|reset-password)/)([A-Za-z0-9_.-]{4,})"
 )
-_BASIC_RE = re.compile(r"(?i)(Basic\s+)([A-Za-z0-9+/=]{8,})")
+# Heavy46-D: "Basic: <v>" / "Bearer: <v>" colon forms dodged.
+_BASIC_RE = re.compile(r"(?i)(Basic[\s:]+)([A-Za-z0-9+/=]{8,})")
 # Heavy43-D: "reset token <v>" space form (value must be
 # token-shaped: mixed digit+alpha, so prose stays readable).
 _TOKEN_SPACE_RE = re.compile(
     r"(?i)\b((?:reset|activation|access|refresh)?\s*token\s+)"
     r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
     r"([A-Za-z0-9_.-]{8,})")
-_BEARER_RE = re.compile(r"(?i)(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})")
+_BEARER_RE = re.compile(r"(?i)(Bearer[\s:]+)([A-Za-z0-9._~+/=-]{8,})")
 # Belt and braces: every token is ``secrets.token_hex(24)`` (48 lowercase hex chars),
 # so a long lowercase-hex run is a secret wherever it ended up.
 # Heavy42-D: uppercase-hex echo of a token.
@@ -76,6 +82,9 @@ def redact_tokens_in(value):
     """``redact_tokens`` applied to every string inside a JSON-shaped value."""
     if isinstance(value, str):
         return redact_tokens(value)
+    # Heavy46-D: bytes values stored verbatim.
+    if isinstance(value, (bytes, bytearray)):
+        return redact_tokens(bytes(value).decode("utf-8", "replace"))
     if isinstance(value, dict):
         # Heavy42-D: a short token under a sensitive KEY had no
         # anchor in its value and stored verbatim.
@@ -83,17 +92,28 @@ def redact_tokens_in(value):
         for key, item in value.items():
             # Heavy43-D: auth/bearer/session/authorization keys and
             # split spellings (pass_word) stored verbatim.
+            # Heavy46-D: bytes keys and numeric/container values
+            # under a sensitive key stored verbatim.
+            if isinstance(key, (bytes, bytearray)):
+                key = redact_tokens(
+                    bytes(key).decode("utf-8", "replace"))
             compact = re.sub(r"[^a-z0-9]", "", str(key).lower())
-            if isinstance(item, str) and item and any(
+            if item not in (None, "") and any(
                     marker in compact for marker in (
                         "token", "password", "passwd", "secret", "otp",
                         "pin", "credential", "apikey", "auth", "bearer",
                         "session", "authorization", "cookie",
                         "signature", "private")):
-                out[key] = mask_secret(item)
+                out[key] = (mask_secret(item)
+                            if isinstance(item, str)
+                            else mask_secret(str(item))
+                            if isinstance(item, (int, float))
+                            and not isinstance(item, bool)
+                            else "***")
             else:
                 out[key] = redact_tokens_in(item)
         return out
-    if isinstance(value, (list, tuple)):
+    # Heavy46-D: set/frozenset values stored verbatim.
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [redact_tokens_in(item) for item in value]
     return value

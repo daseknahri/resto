@@ -1944,6 +1944,11 @@ def _analytics_slug(value, max_len):
     digits = "".join(c for c in raw if c.isdigit())
     if len(digits) >= 7 and len(digits) >= len(raw) - 2:
         return ""  # phone-shaped
+    # Heavy46-D: a phone RUN inside a prefixed slug
+    # (call-0612345678, pizza-06-12-34-56-78) stored owner-visible;
+    # the near-all-digit check above only caught bare numbers.
+    if re.search(r"(?:\d[-_]?){8,}\d", raw):
+        return ""
     return raw
 
 
@@ -2009,6 +2014,14 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
         import re as _re
 
         raw = str(value or "").split("?", 1)[0].split("#", 1)[0][:320]
+        # Heavy46-D: a phone split across path segments
+        # (/06/12/34/56/78) dodged every per-segment shape check
+        # and stored reconstructable owner-visible.
+        _raw_digits = "".join(c for c in raw if c.isdigit())
+        if len(_raw_digits) >= 9 and all(
+                c.isdigit() or c in "+()-. _/\\,;:|~*"
+                for c in raw):
+            return "/_"
         segments = []
         for seg in raw.split("/"):
             # Heavy33-D: percent-encoded PII (owner%40example.com,
@@ -2150,6 +2163,13 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # Heavy43-D: mail/whats_app/street/town/device keys.
             "mail", "whats_app", "street", "town", "district",
             "quarter", "gsm", "msisdn", "social", "postal", "ip_addr",
+            # Heavy46-D: api_key/contact/recipient/endpoint/
+            # webhook/subscription/signature/private/ip keys
+            # (camelCase collapses to apikey/ipaddress/contactinfo
+            # in _clean_key, so fragments catch those too).
+            "api_key", "apikey", "contact", "recipient", "endpoint",
+            "webhook", "subscription", "signature", "private",
+            "ipaddress",
         )
         _key_re = _re.compile(r"^[a-z][a-z0-9_]{0,47}$")
         _slug_re = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")
@@ -2162,7 +2182,10 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                 return ""
             # Heavy43-D: part-matched keys (substring "cell" would
             # drop the benign cancelled_count).
-            if set(safe_key.split("_")) & {"cell", "bank", "zip", "tax"}:
+            if set(safe_key.split("_")) & {
+                    "cell", "bank", "zip", "tax",
+                    # Heavy46-D: bare ip part (client_ip, remote_ip).
+                    "ip"}:
                 return ""
             # Heavy39-D: *_code / *_pin keys (auth_code, pickup_pin)
             # carry bearer codes; substring "code"/"pin" alone
@@ -2190,6 +2213,11 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                 text = raw.strip()
                 if not _slug_re.match(text):
                     return False, None  # free text: names/notes/addresses
+                # Heavy46-D: a dotted-quad IP value under an
+                # innocent key stored owner-visible (short dotted
+                # versions like 1.2.3 stay).
+                if _re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", text):
+                    return False, None
                 if _analytics_value_has_pii(text):
                     return False, None
                 # Heavy37-D: a dotted token (JWT) is slug-shaped
@@ -4485,7 +4513,8 @@ class PlaceOrderView(APIView):
         # H-6: a suspended customer must not order by falling back to guest.
         # authenticate() already refused them a principal; reject explicitly
         # instead of treating the request as anonymous.
-        _sess_cid = request.session.get("customer_id") if getattr(request, "session", None) is not None else None
+        from accounts.authentication import strict_session_customer_id as _strict_cid
+        _sess_cid = _strict_cid(request.session.get("customer_id")) if getattr(request, "session", None) is not None else None
         if _sess_cid and _linked_customer is None:
             from accounts.models import Customer as _Cust
             _susp = _Cust.objects.filter(pk=_sess_cid, is_suspended=True).exists()

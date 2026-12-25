@@ -4,29 +4,82 @@ import re
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 
+def _scrub_log_value(key, value):
+    """Heavy46-D: defence-in-depth scrub for structured log fields.
+
+    Sensitive keys mask whole; free text goes through the Sentry
+    text scrub (email/phone/secret shapes); operational fields
+    (client_ip, ids, duration) stay readable for triage.
+    """
+    from config.sentry import _is_sensitive_key, _scrub_text
+
+    if isinstance(key, str) and key not in (
+            "client_ip", "user_id", "tenant_id", "request_id",
+            "duration_ms") and _is_sensitive_key(key):
+        return REDACTED
+    if isinstance(value, dict):
+        return {k: _scrub_log_value(k, v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_scrub_log_value(None, v) for v in value]
+    if isinstance(value, str):
+        return _scrub_text(value)
+    if isinstance(value, (bytes, bytearray)):
+        return _scrub_text(bytes(value).decode("utf-8", "replace"))
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, int) and len(str(abs(value))) >= 9:
+        return REDACTED
+    if isinstance(value, float) and abs(value) >= 100_000_000:
+        return REDACTED
+    return value
+
+
 class JsonFormatter(logging.Formatter):
     """Compact JSON formatter for production log shipping."""
 
     def format(self, record):
+        # Heavy46-D: message/structured/exception rode verbatim;
+        # one unscrubbed call site leaked PII/secrets to the log
+        # shipper. Scrub here as the last line (call-site masks
+        # stay). A scrub failure must not break logging.
+        try:
+            from config.sentry import _scrub_text
+            message = _scrub_text(record.getMessage())
+        except Exception:
+            message = REDACTED
         payload = {
             "timestamp": self.formatTime(record, self.datefmt),
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": message,
         }
 
         structured = getattr(record, "structured", None)
         if isinstance(structured, dict):
             for key, value in structured.items():
+                try:
+                    value = _scrub_log_value(key, value)
+                except Exception:
+                    value = REDACTED
                 if key in payload:
                     payload[f"context_{key}"] = value
                 else:
                     payload[key] = value
 
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            try:
+                from config.sentry import _scrub_text
+                payload["exception"] = _scrub_text(
+                    self.formatException(record.exc_info))
+            except Exception:
+                payload["exception"] = REDACTED
         if record.stack_info:
-            payload["stack_info"] = self.formatStack(record.stack_info)
+            try:
+                from config.sentry import _scrub_text
+                payload["stack_info"] = _scrub_text(
+                    self.formatStack(record.stack_info))
+            except Exception:
+                payload["stack_info"] = REDACTED
 
         return json.dumps(payload, ensure_ascii=True, default=str)
 
@@ -95,11 +148,20 @@ _SENSITIVE_QUERY_PARTS = frozenset({
     "staff", "street", "town", "district", "quarter", "national",
     "social", "postal", "zip", "cell", "next", "link", "uri",
     "callback",
+    # Heavy46-D: ip as a part (remote_ip / remoteIp); "tip" is a
+    # different part and stays readable.
+    "ip",
 })
 
 
 def _is_sensitive_query_key(key) -> bool:
-    lowered = str(key or "").strip().lower()
+    # Heavy46-D: camelCase keys (nationalId, bankAccount, staffId,
+    # remoteIp) dodged the part-matched set -- only snake_case was
+    # split. Split camel humps (incl. IPAddress) before judging.
+    _spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_",
+                     re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_",
+                            str(key or "").strip()))
+    lowered = _spaced.lower()
     if lowered in SENSITIVE_QUERY_PARAMS or lowered == "ip":
         return True
     if lowered.replace("_", "").endswith("ipaddress"):
