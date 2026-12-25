@@ -49,7 +49,12 @@ def _parse_pay_amount(raw_amount):
             r"[+-]?[0-9]+(\.[0-9]+)?", raw_amount.strip()):
         raise InvalidOperation
     amount = Decimal(str(raw_amount))
-    if not amount.is_finite():
+    # Heavy54 B fresh: a huge plain tender passed here, then
+    # quantize() downstream raised InvalidOperation outside the
+    # views' bad_amount catch (500). Bound magnitude like the
+    # wallet service boundary (ledger max_digits=12).
+    if not amount.is_finite() \
+            or abs(amount) >= Decimal("1000000000000"):
         raise InvalidOperation
     return amount
 

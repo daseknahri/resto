@@ -37,12 +37,38 @@ Requires the stripe SDK + PSP_STRIPE_SECRET_KEY. No live Stripe calls in tests
 (mock the stripe module).
 """
 import logging
-from decimal import Decimal, InvalidOperation
+import re
+from decimal import Decimal
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 payments_logger = logging.getLogger("payments")
+
+
+def _stripe_amount_value(amount_total):
+    """Stripe minor units -> Decimal MAD, or None if unreadable.
+
+    Heavy54 B fresh: Decimal(str(amount_total)) / 100 coerced
+    respelled text (underscore, exponent, Arabic-Indic digits),
+    credited True as 0.01, and rounded fractional cents into a
+    wallet credit. Stripe reports integer minor units: only a
+    plain non-negative integer (or its plain text spelling)
+    within ledger magnitude credits; anything else is the
+    existing missing-amount refusal.
+    """
+    if isinstance(amount_total, bool):
+        return None
+    if isinstance(amount_total, str):
+        text = amount_total.strip()
+        if not re.fullmatch(r"[0-9]+", text):
+            return None
+        amount_total = int(text)
+    if not isinstance(amount_total, int) or amount_total < 0 \
+            or amount_total >= 10 ** 14:
+        return None
+    return (Decimal(amount_total) / Decimal("100")).quantize(
+        Decimal("0.01"))
 
 
 class Command(BaseCommand):
@@ -157,12 +183,7 @@ class Command(BaseCommand):
         meta = session.get("metadata") or {}
         customer_id = meta.get("customer_id")
         amount_total = session.get("amount_total")
-        amount_value = None
-        if amount_total is not None:
-            try:
-                amount_value = (Decimal(str(amount_total)) / Decimal("100")).quantize(Decimal("0.01"))
-            except (InvalidOperation, ValueError, TypeError):
-                amount_value = None
+        amount_value = _stripe_amount_value(amount_total)
         if not customer_id or amount_value is None:
             raise CommandError(
                 f"Session {session_id} is missing customer_id/amount_total metadata — "
