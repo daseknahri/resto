@@ -75,10 +75,17 @@ def parse_cent_exact_amount(raw):
     """
     # Heavy36 B: unicode/underscore digit spellings parse onto an
     # amount never typed in ASCII (wallet stays OFF; same shape).
-    if isinstance(raw, bool) or (isinstance(raw, str)
-                                 and (not raw.isascii()
-                                      or "_" in raw)):
+    # Heavy47 B: exponent/shorthand spellings ("1e2", ".5", "10.")
+    # still Decimal()-parsed onto an amount never typed in plain
+    # form -- string money is plain decimal text only (house
+    # regex, cf. heavy46-B heal); JSON numbers/Decimal unchanged.
+    if isinstance(raw, bool):
         raise ValueError("invalid amount")
+    if isinstance(raw, str):
+        import re as _re_amt
+
+        if not _re_amt.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", raw.strip()):
+            raise ValueError("invalid amount")
     try:
         amount = Decimal(str(raw).strip())
         if not amount.is_finite() or amount != amount.quantize(_CENT):
