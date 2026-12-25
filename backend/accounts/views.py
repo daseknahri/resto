@@ -10117,6 +10117,17 @@ def _validate_radius(value):
     """
     if isinstance(value, bool):
         return None, "approx_radius_km must be a number."
+    # Next69 C fresh (next68 residual): float() coerced respelled
+    # text -- underscore (1_0), exponent (1e1), Arabic-Indic /
+    # fullwidth digits -- setting the zone radius at a number
+    # never typed in plain form. Plain decimal text only for
+    # string radii; JSON numbers unchanged.
+    if isinstance(value, str):
+        _text = value.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return None, "approx_radius_km must be a number."
     try:
         radius = float(value)
     except (TypeError, ValueError):
