@@ -11256,8 +11256,10 @@ class OwnerDeliveryJobActionView(APIView):
                         job.id, request.data.get("driver_id"),
                         actor_user_id=getattr(request.user, "id", None),
                         actor_role="owner",
-                        override_reason=str(
-                            request.data.get("override_reason") or ""),
+                        override_reason=(
+                            request.data.get("override_reason")
+                            if request.data.get("override_reason")
+                            is not None else ""),
                     )
                 except _DAErrOwn as _e:
                     return Response(
@@ -11281,9 +11283,14 @@ class OwnerDeliveryJobActionView(APIView):
                         action=("reassign" if action == "resolve_frozen_reassign"
                                 else "fail"),
                         driver_id=request.data.get("driver_id"),
-                        food_transfer_note=str(
-                            request.data.get("food_transfer_note") or ""),
-                        reason=str(request.data.get("reason") or ""),
+                        food_transfer_note=(
+                            request.data.get("food_transfer_note")
+                            if request.data.get("food_transfer_note")
+                            is not None else ""),
+                        reason=(
+                            request.data.get("reason")
+                            if request.data.get("reason")
+                            is not None else ""),
                         actor_user_id=getattr(request.user, "id", None),
                     )
                 except FrozenResolutionError as e:
