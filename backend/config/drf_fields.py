@@ -3,6 +3,8 @@
 `QuantizedMoneyField` is the migration primitive for moving the ~242 hand-rolled
 `request.data` money reads onto serializers *without* changing which inputs are accepted.
 """
+import re
+from datetime import datetime, time
 from decimal import Decimal, InvalidOperation
 
 from django.db import models as _models
@@ -59,15 +61,23 @@ class StrictPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
     before the lookup."""
 
     def to_internal_value(self, data):
+        # Heavy40 B: a >4300-digit string crashed int() uncaught
+        # (ValueError 500); bound to the int64 PK range first.
         if isinstance(data, bool):
             self.fail("incorrect_type", data_type=type(data).__name__)
         if isinstance(data, int):
+            if abs(data) > 2 ** 63 - 1:
+                self.fail("incorrect_type",
+                          data_type=type(data).__name__)
             return super().to_internal_value(data)
         if isinstance(data, str):
             text = data.strip()
             digits = text[1:] if text[:1] in ("+", "-") else text
-            if digits and digits.isascii() and digits.isdigit():
-                return super().to_internal_value(int(text))
+            if (digits and len(digits) <= 19 and digits.isascii()
+                    and digits.isdigit()):
+                value = int(text)
+                if abs(value) <= 2 ** 63 - 1:
+                    return super().to_internal_value(value)
         self.fail("incorrect_type", data_type=type(data).__name__)
 
 
@@ -81,6 +91,82 @@ class StrictFloatField(serializers.FloatField):
     def to_internal_value(self, data):
         if isinstance(data, bool) or _bad_numeric_spelling(data):
             self.fail("invalid")
+        return super().to_internal_value(data)
+
+
+class StrictBooleanField(serializers.BooleanField):
+    """Real bools and multipart "true"/"false" strings only.
+
+    Heavy40 B: stock BooleanField maps 1/0/1.0/"on"/"t"/"yes"
+    onto flags beside the money (cod_enabled, delivery_enabled,
+    dish is_available) -- shapes the hand-rolled lanes already
+    refuse (next15-B enabled=1). Form posts stringify a real
+    bool as "true"/"false", so those keep parsing."""
+
+    def to_internal_value(self, data):
+        if isinstance(data, bool):
+            return data
+        if isinstance(data, str) and data.lower() in ("true", "false"):
+            return data.lower() == "true"
+        self.fail("invalid")
+
+
+class StrictCharField(serializers.CharField):
+    """Real strings only; numbers refuse instead of str()-coerce.
+
+    Heavy40 B: stock CharField coerces 612345678 -> "612345678",
+    so a numeric customer_phone passed the phone regex losing
+    any leading 0/+ (the marketplace lane already refuses a
+    numeric phone, next35-C) and name/address/note/table_label
+    aliased numbers never typed as text."""
+
+    def to_internal_value(self, data):
+        if not isinstance(data, str):
+            self.fail("invalid")
+        return super().to_internal_value(data)
+
+
+class StrictSlugField(serializers.SlugField):
+    """Real strings only (slug 123 must not alias dish "123")."""
+
+    def to_internal_value(self, data):
+        if not isinstance(data, str):
+            self.fail("invalid")
+        return super().to_internal_value(data)
+
+
+class StrictDateTimeField(serializers.DateTimeField):
+    """Full datetimes only; a date-only string is not midnight.
+
+    Heavy40 B: stock DateTimeField reads "2026-12-26" as
+    midnight, so a scheduled_for/booked_for/promo window could
+    land on a time never typed."""
+
+    _HAS_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
+
+    def to_internal_value(self, data):
+        if isinstance(data, datetime):
+            return super().to_internal_value(data)
+        if not isinstance(data, str) or not self._HAS_TIME.match(
+                data.strip()):
+            self.fail("invalid", format="ISO 8601 datetime")
+        return super().to_internal_value(data)
+
+
+class StrictTimeField(serializers.TimeField):
+    """Plain wall times only; a tz offset must not be dropped.
+
+    Heavy40 B: stock TimeField reads "10:00:00+02:00" as 10:00,
+    silently discarding the offset on opening-hours lanes."""
+
+    _HAS_OFFSET = re.compile(r"(Z|[+-]\d{2}:?\d{2})$", re.IGNORECASE)
+
+    def to_internal_value(self, data):
+        if isinstance(data, time):
+            return super().to_internal_value(data)
+        if not isinstance(data, str) or self._HAS_OFFSET.search(
+                data.strip()):
+            self.fail("invalid", format="HH:MM[:SS]")
         return super().to_internal_value(data)
 
 
@@ -106,6 +192,14 @@ class StrictModelSerializer(serializers.ModelSerializer):
         _models.PositiveIntegerField: StrictIntegerField,
         _models.PositiveSmallIntegerField: StrictIntegerField,
         _models.PositiveBigIntegerField: StrictIntegerField,
+        # Heavy40 B: bool/text/datetime/time lanes beside the
+        # money coerce the same way (see field docstrings).
+        _models.BooleanField: StrictBooleanField,
+        _models.CharField: StrictCharField,
+        _models.TextField: StrictCharField,
+        _models.SlugField: StrictSlugField,
+        _models.DateTimeField: StrictDateTimeField,
+        _models.TimeField: StrictTimeField,
     }
 
 

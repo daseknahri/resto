@@ -1,9 +1,13 @@
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from config.drf_fields import (
+    StrictBooleanField,
+    StrictCharField,
+    StrictDateTimeField,
     StrictDecimalField,
     StrictFloatField,
     StrictIntegerField,
+    StrictSlugField,
     StrictModelSerializer,
 )
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
@@ -1798,13 +1802,13 @@ class TableLinkViewSet(viewsets.ModelViewSet):
 
 
 class TableBulkGenerateInputSerializer(serializers.Serializer):
-    prefix = serializers.CharField(max_length=20, required=False, allow_blank=False, default="Table")
+    prefix = StrictCharField(max_length=20, required=False, allow_blank=False, default="Table")
     # Heavy39 B: stock int fields truncate 1.9 -> 1 and parse
     # respellings; strict lanes refuse both.
     start = StrictIntegerField(min_value=1, required=False, default=1)
     count = StrictIntegerField(min_value=1, max_value=120, required=False, default=10)
     position_start = StrictIntegerField(min_value=0, required=False, default=0)
-    is_active = serializers.BooleanField(required=False, default=True)
+    is_active = StrictBooleanField(required=False, default=True)
 
     def validate_prefix(self, value):
         cleaned = (value or "").strip()
@@ -2593,14 +2597,14 @@ def _collapse_message_text(value):
 
 
 class OrderItemInputSerializer(serializers.Serializer):
-    slug = serializers.SlugField(max_length=210)
+    slug = StrictSlugField(max_length=210)
     qty = StrictIntegerField(min_value=1, max_value=99)
     # Heavy24 A weight lines: fractional kg amount (qty stays 1 line).
     # Validated against the dish step/min in the order paths; sending it
     # for a piece product is a 400 there, never silently ignored.
     qty_decimal = StrictDecimalField(
         max_digits=10, decimal_places=3, required=False, allow_null=True)
-    note = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    note = StrictCharField(max_length=120, required=False, allow_blank=True)
 
     def validate_note(self, value):
         return _collapse_message_text(value)
@@ -2640,22 +2644,22 @@ class OrderItemInputSerializer(serializers.Serializer):
 
 class OrderHandoffSerializer(serializers.Serializer):
     items = OrderItemInputSerializer(many=True, min_length=1, max_length=50)
-    customer_note = serializers.CharField(max_length=300, required=False, allow_blank=True)
-    table_label = serializers.CharField(max_length=40, required=False, allow_blank=True)
-    table_slug = serializers.SlugField(max_length=55, required=False, allow_blank=True)
+    customer_note = StrictCharField(max_length=300, required=False, allow_blank=True)
+    table_label = StrictCharField(max_length=40, required=False, allow_blank=True)
+    table_slug = StrictSlugField(max_length=55, required=False, allow_blank=True)
     fulfillment_type = serializers.ChoiceField(
         choices=("pickup", "delivery", "table"),
         required=False,
         allow_blank=True,
     )
-    customer_name = serializers.CharField(max_length=80, required=False, allow_blank=True)
-    customer_phone = serializers.CharField(max_length=30, required=False, allow_blank=True)
-    delivery_address = serializers.CharField(max_length=180, required=False, allow_blank=True)
+    customer_name = StrictCharField(max_length=80, required=False, allow_blank=True)
+    customer_phone = StrictCharField(max_length=30, required=False, allow_blank=True)
+    delivery_address = StrictCharField(max_length=180, required=False, allow_blank=True)
     # Wave D-C: structured dropoff detail (all optional).
-    delivery_quarter = serializers.CharField(max_length=120, required=False, allow_blank=True)
-    delivery_landmark = serializers.CharField(max_length=200, required=False, allow_blank=True)
-    delivery_floor = serializers.CharField(max_length=60, required=False, allow_blank=True)
-    delivery_instructions = serializers.CharField(max_length=300, required=False, allow_blank=True)
+    delivery_quarter = StrictCharField(max_length=120, required=False, allow_blank=True)
+    delivery_landmark = StrictCharField(max_length=200, required=False, allow_blank=True)
+    delivery_floor = StrictCharField(max_length=60, required=False, allow_blank=True)
+    delivery_instructions = StrictCharField(max_length=300, required=False, allow_blank=True)
     delivery_location_url = serializers.URLField(max_length=500, required=False, allow_blank=True)
     # Heavy39 B: stock FloatField maps True -> 1.0 (a coordinate
     # feeding the delivery-fee distance) and parses respellings.
@@ -2663,7 +2667,7 @@ class OrderHandoffSerializer(serializers.Serializer):
     delivery_lng = StrictFloatField(required=False, allow_null=True)
     # Advance/scheduled order — when set, the customer wants fulfilment at this future
     # time (validated server-side against business hours + lead window in the view).
-    scheduled_for = serializers.DateTimeField(required=False, allow_null=True)
+    scheduled_for = StrictDateTimeField(required=False, allow_null=True)
     # Guest UI language: the WhatsApp message is written in it (fr/ar/en).
     locale = serializers.ChoiceField(
         # "ary" (Darija, driver locale) can ride a same-hostname SPA session
@@ -3725,7 +3729,7 @@ class ReorderResolveView(OrderHandoffView):
     throttle_classes = [CheckoutIntentThrottle]
 
     class _LineSerializer(serializers.Serializer):
-        slug = serializers.CharField(max_length=255)
+        slug = StrictCharField(max_length=255)
         option_ids = serializers.ListField(
             child=StrictIntegerField(min_value=1, max_value=2 ** 63 - 1),
             required=False,
