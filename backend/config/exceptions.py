@@ -117,12 +117,21 @@ def exception_handler(exc, context):
         view = context.get("view")
         user = getattr(request, "user", None) if request else None
         username = _principal_label(user)
+        # Heavy53-D: raw REMOTE_ADDR is the proxy hop (or garbage
+        # verbatim in the log / Sentry tag); use the validated
+        # trusted client IP like every other lane.
+        try:
+            from sales.audit import get_request_ip
+
+            client_ip = get_request_ip(request) or ""
+        except Exception:
+            client_ip = ""
         logger.warning(
             "throttle.blocked scope=%s path=%s method=%s ip=%s user=%s wait=%s",
             getattr(view, "throttle_scope", "unknown"),
             getattr(request, "path", ""),
             getattr(request, "method", ""),
-            request.META.get("REMOTE_ADDR") if request else "",
+            client_ip,
             username,
             getattr(exc, "wait", None),
         )
@@ -142,7 +151,7 @@ def exception_handler(exc, context):
                         "scope": scope_name,
                         "path": getattr(request, "path", ""),
                         "method": getattr(request, "method", ""),
-                        "ip": request.META.get("REMOTE_ADDR") if request else "",
+                        "ip": client_ip,
                         "user": username,
                         "wait_seconds": wait_seconds,
                     },

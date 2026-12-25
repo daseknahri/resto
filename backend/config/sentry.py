@@ -240,10 +240,15 @@ _SENSITIVE_KEY_PARTS = frozenset({
 def _is_sensitive_key(key) -> bool:
     if not isinstance(key, str):
         return False
-    # Heavy48-D: fullwidth/homoglyph keys (ｐａｓｓｗｏｒｄ, tokеn)
-    # dodged every ASCII fragment; fold before judging.
-    from config.logging_utils import fold_key_text
-    key = fold_key_text(key, leet=True)
+    # Heavy48-D: fullwidth/homoglyph keys dodged every ASCII
+    # fragment; fold before judging. Heavy53-D: judge every
+    # schwa reading (passw\u0259rd / em\u0259il).
+    from config.logging_utils import fold_key_variants
+    return any(_is_sensitive_key_variant(v)
+               for v in fold_key_variants(key, leet=True))
+
+
+def _is_sensitive_key_variant(key) -> bool:
     # Heavy41-D: camelCase keys (customerName) split into parts too.
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
     # Heavy42-D: dotted/space keys (customer.name) split too.
@@ -272,7 +277,8 @@ def _is_sensitive_key(key) -> bool:
 def _scrub_text(value: str) -> str:
     """Scrub email / phone shapes from free-text (exception messages,
     breadcrumb messages) -- key-based scrubbing never sees these."""
-    from config.logging_utils import fold_key_text, mask_email, redact_url
+    from config.logging_utils import (
+        canonical_assignment_key, mask_email, redact_url)
 
     # Heavy48-D: zero-width/format chars inside a keyword, email
     # or phone (pass\u200bword=, alice\u200b@example.com,
@@ -305,12 +311,21 @@ def _scrub_text(value: str) -> str:
         r"\\x([0-9a-fA-F]{2})",
         lambda m: chr(int(m.group(1), 16)), value)
     from urllib.parse import unquote as _unquote
+    # Heavy53-D: schwa keywords (passw\u0259rd=, passw\u0259rd
+    # is <v>, <passw\u0259rd>v</...>) canonicalised to a
+    # non-keyword no assignment regex anchors; canonicalise to
+    # the sensitive schwa reading instead.
     value = re.sub(
-        r"[A-Za-z\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff"
+        r"[A-Za-z\u00c0-\u024f\u0259\u0370-\u03ff\u0400-\u04ff"
         r"\u1d00-\u1d2f][\w.\-%\u0300-\u036f]*"
-        r"(?=\s*(?:=|:|%3D|%3A))",
-        lambda m: fold_key_text(
+        r"(?=\s*(?:=|:|%3D|%3A)|\s+(?:is\s+|-\s+))",
+        lambda m: canonical_assignment_key(
             _unquote(_unquote(m.group(0))), leet=True),
+        value)
+    value = re.sub(
+        r"<(/?)([A-Za-z][\w.\-\u0259\u018f]*)>",
+        lambda m: "<" + m.group(1) + canonical_assignment_key(
+            m.group(2), leet=True) + ">",
         value)
     value = _URL_TEXT_RE.sub(lambda m: redact_url(m.group(0)), value)
     value = _EMAIL_RE.sub(lambda m: mask_email(m.group(0)), value)

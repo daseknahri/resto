@@ -126,7 +126,7 @@ def redact_tokens(text):
     # (pass\u200bword=, ｐａｓｓｗｏｒｄ=, tokеn=) dodged the
     # ASCII anchor alphabet (sentry parity).
     import unicodedata as _ud
-    from config.logging_utils import fold_key_text
+    from config.logging_utils import canonical_assignment_key
     text = "".join(c for c in text
                    if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad")
     text = _ud.normalize("NFKC", text)
@@ -141,12 +141,18 @@ def redact_tokens(text):
         r"\\x([0-9a-fA-F]{2})",
         lambda m: chr(int(m.group(1), 16)), text)
     from urllib.parse import unquote as _unquote
+    # Heavy53-D: schwa keyword canonicalisation (sentry parity).
     text = re.sub(
-        r"[A-Za-z\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff"
+        r"[A-Za-z\u00c0-\u024f\u0259\u0370-\u03ff\u0400-\u04ff"
         r"\u1d00-\u1d2f][\w.\-%\u0300-\u036f]*"
-        r"(?=\s*(?:=|:|%3D|%3A))",
-        lambda m: fold_key_text(
+        r"(?=\s*(?:=|:|%3D|%3A)|\s+(?:is\s+|-\s+))",
+        lambda m: canonical_assignment_key(
             _unquote(_unquote(m.group(0))), leet=True),
+        text)
+    text = re.sub(
+        r"<(/?)([A-Za-z][\w.\-\u0259\u018f]*)>",
+        lambda m: "<" + m.group(1) + canonical_assignment_key(
+            m.group(2), leet=True) + ">",
         text)
     # Basic/Bearer first: the anchored regex would otherwise eat
     # the scheme word and leave the credential behind.
@@ -219,11 +225,13 @@ def redact_tokens_in(value):
                     bytes(key).decode("utf-8", "replace"))
             # Heavy48-D: fullwidth/homoglyph dict keys dodged the
             # compact marker judge (sentry/log parity).
-            from config.logging_utils import fold_key_text
-            compact = re.sub(r"[^a-z0-9]", "",
-                             fold_key_text(key, leet=True).lower())
+            from config.logging_utils import fold_key_variants
+            # Heavy53-D: judge every schwa reading of the key.
+            compacts = [re.sub(r"[^a-z0-9]", "", v.lower())
+                        for v in fold_key_variants(key, leet=True)]
             if item not in (None, "") and any(
-                    marker in compact for marker in (
+                    marker in compact for compact in compacts
+                    for marker in (
                         "token", "password", "passwd", "secret", "otp",
                         "pin", "credential", "apikey", "auth", "bearer",
                         "session", "authorization", "cookie",
@@ -231,6 +239,9 @@ def redact_tokens_in(value):
                         # raw PII in audit metadata.
                         "signature", "private", "phone", "email",
                         "whatsapp",
+                        # Heavy53-D: username dict key stored raw
+                        # (sentry/log parity; schwa reading too).
+                        "username",
                         # Heavy50-D: passphrase/jwt dict keys.
                         "passphrase", "jwt",
                         # Heavy51-D: passkey/seed/mnemonic/
