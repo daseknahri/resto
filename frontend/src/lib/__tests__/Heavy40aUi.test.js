@@ -102,7 +102,10 @@ describe("heavy40a ReservationPage WhatsApp anchor after success", () => {
 describe("heavy40a OwnerLoyalty revalidate preserves unsaved edits", () => {
   const s = read("pages/OwnerLoyalty.vue");
   it("dirty baseline snapshot + fetchConfig skips applyConfig when dirty/saving", () => {
-    expect(s).toMatch(/const savedSnapshot = ref\(JSON\.stringify\(\{ \.\.\.form \}\)\);/);
+    // Heavy46-A pin flip: canonical numeric snapshot (_snapshot) replaces
+    // the raw JSON snapshot (equivalent respelling no longer dirty-forever);
+    // baseline/preserve semantics unchanged, proven mounted in Heavy46aUi.
+    expect(s).toMatch(/const savedSnapshot = ref\(_snapshot\(\)\);/);
     expect(s).toMatch(/const isDirty = computed\(/);
     expect(s).toMatch(/const preserveEdits = \(\) => isDirty\.value \|\| saving\.value;/);
     expect(count(s, /if \(!preserveEdits\(\)\) applyConfig\(/g)).toBe(2);
@@ -110,7 +113,7 @@ describe("heavy40a OwnerLoyalty revalidate preserves unsaved edits", () => {
     expect(s).toMatch(/writeCache\(LOYALTY_CACHE_KEY, res\.data\);/);
   });
   it("applyConfig re-baselines (load/save success makes form clean)", () => {
-    expect(s).toMatch(/if \(data\.stats\) stats\.value = data\.stats;\s*savedSnapshot\.value = JSON\.stringify\(\{ \.\.\.form \}\);/);
+    expect(s).toMatch(/if \(data\.stats\) stats\.value = data\.stats;\s*savedSnapshot\.value = _snapshot\(\);/);
   });
 });
 

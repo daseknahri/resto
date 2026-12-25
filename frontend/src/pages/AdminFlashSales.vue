@@ -348,6 +348,11 @@ const submitForm = async () => {
 };
 
 const toggleActive = async (fs) => {
+  // Heavy46-A: serialize toggle/delete — the single busyId was
+  // overwritten by a second action and cleared by the first action's
+  // finally, so a sale could be re-toggled mid-PATCH from stale
+  // is_active (or deleted while its toggle was in flight).
+  if (busyId.value !== null) return;
   busyId.value = fs.id;
   try {
     const res = await api.patch(`/admin/flash-sales/${fs.id}/`, { is_active: !fs.is_active });
@@ -356,12 +361,13 @@ const toggleActive = async (fs) => {
   } catch {
     toast.show(t('adminFlashSales.updateFailed'), 'error');
   } finally {
-    busyId.value = null;
+    if (busyId.value === fs.id) busyId.value = null;
   }
 };
 
 const deleteConfirmId = ref(null);
 const deleteSale = async (fs) => {
+  if (busyId.value !== null) return;
   busyId.value = fs.id;
   try {
     await api.delete(`/admin/flash-sales/${fs.id}/`);
@@ -372,7 +378,7 @@ const deleteSale = async (fs) => {
     toast.show(t('adminFlashSales.deleteFailed'), 'error');
     deleteConfirmId.value = null;
   } finally {
-    busyId.value = null;
+    if (busyId.value === fs.id) busyId.value = null;
   }
 };
 
