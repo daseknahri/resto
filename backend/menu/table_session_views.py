@@ -1,6 +1,7 @@
 """P3 table-session API (19 Dec 2026). Staff endpoints reuse the waiter
 gates (perm_manage_orders + clock-in); guest endpoints are token-scoped and
 collect no personal data for unsigned guests."""
+import re
 from decimal import Decimal, InvalidOperation
 
 from django.db.models import Sum
@@ -421,8 +422,11 @@ class StaffTableSessionPayView(APIView):
         if raw_amount is not None:
             try:
                 # Heavy37 B: respelled tender (see _finite_money).
-                if isinstance(raw_amount, str) and (
-                        not raw_amount.isascii() or "_" in raw_amount):
+                # Heavy48 B: exponent/".5"/"10." shorthand tender
+                # (Decimal() here loses the spelling before
+                # pay_session, so judge the text at this door).
+                if isinstance(raw_amount, str) and not re.fullmatch(
+                        r"[+-]?[0-9]+(\.[0-9]+)?", raw_amount.strip()):
                     raise InvalidOperation
                 amount = Decimal(str(raw_amount))
                 if not amount.is_finite() or isinstance(raw_amount, bool):
@@ -660,8 +664,9 @@ class GuestTableSessionActionView(APIView):
                 return _bad
             raw_amount = request.data.get("amount")
             # Heavy37 B: respelled tender (see _finite_money).
-            if isinstance(raw_amount, str) and (
-                    not raw_amount.isascii() or "_" in raw_amount):
+            # Heavy48 B: exponent/".5"/"10." shorthand tender.
+            if isinstance(raw_amount, str) and not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", raw_amount.strip()):
                 raise InvalidOperation
             amount = Decimal(str(raw_amount)) if raw_amount is not None else None
             if amount is not None and (not amount.is_finite()

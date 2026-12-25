@@ -66,7 +66,10 @@ def _clean_price(value):
         return None
     # Heavy37 B: a unicode/underscore model read parsed onto a
     # price; never invent -- unreadable spelling is price_missing.
-    if isinstance(value, str) and (not value.isascii() or "_" in value):
+    # Heavy48 B: exponent/".5"/"10." model reads too -- never
+    # invent a price from a non-plain spelling.
+    if isinstance(value, str) and not re.fullmatch(
+            r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
         return None
     try:
         price = Decimal(str(value))

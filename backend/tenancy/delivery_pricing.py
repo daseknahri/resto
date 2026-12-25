@@ -21,6 +21,7 @@ to import and trivial to unit-test.
 from __future__ import annotations
 
 import math
+import re
 from decimal import Decimal, ROUND_HALF_UP
 
 # Earth radius in km (mean).
@@ -49,9 +50,8 @@ def _strict_delivery_radius_km(raw):
         text = raw.strip()
         if not text or not text.isascii() or "_" in text:
             return None
-        body = text[1:] if text[:1] in "+-" else text
-        if body.count(".") > 1 \
-                or not body.replace(".", "", 1).isdigit():
+        # Heavy48 B: ".5"/"10." shorthand refused.
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", text):
             return None
         raw = text
     elif not isinstance(raw, (int, float, Decimal)):

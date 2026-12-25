@@ -18,6 +18,7 @@ Research-decided defaults (github-pos research + table-session spec):
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -51,7 +52,10 @@ def _finite_money(v):
         return None
     # Heavy37 B: unicode/underscore tender spellings parsed onto
     # session money the staff-pay lane refuses (heavy36 B shape).
-    if isinstance(v, str) and (not v.isascii() or "_" in v):
+    # Heavy48 B: exponent/".5"/"10." shorthand tender too --
+    # plain decimal text only for string money.
+    if isinstance(v, str) and not re.fullmatch(
+            r"[+-]?[0-9]+(\.[0-9]+)?", v.strip()):
         return None
     try:
         d = Decimal(str(v))

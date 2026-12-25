@@ -86,8 +86,11 @@ def _bad_numeric_spelling(raw) -> bool:
     # never typed in ASCII -- the money/qty twin of the heavy35-B
     # id/points refusals. A string lane must be plain ASCII with no
     # underscore; numeric types are unaffected.
-    return isinstance(raw, str) and (
-        not raw.isascii() or "_" in raw)
+    # Heavy48 B: exponent/".5"/"10." shorthand too -- plain
+    # decimal text only, so idem fingerprints never alias a
+    # refused spelling onto the clean amount/qty.
+    return isinstance(raw, str) and not re.fullmatch(
+        r"[+-]?[0-9]+(\.[0-9]+)?", raw.strip())
 
 
 def _plain_decimal_text(raw) -> bool:
@@ -98,11 +101,8 @@ def _plain_decimal_text(raw) -> bool:
     sign, one dot); refuse, never reinterpret."""
     if not isinstance(raw, str):
         return True
-    text = raw.strip()
-    body = text[1:] if text[:1] in "+-" else text
-    return bool(text) and text.isascii() and "_" not in text \
-        and body.count(".") <= 1 \
-        and body.replace(".", "", 1).isdigit()
+    # Heavy48 B: ".5"/"10." shorthand refused (house regex).
+    return bool(re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", raw.strip()))
 
 
 def compute_order_tip(tip_raw, food_subtotal) -> Decimal:

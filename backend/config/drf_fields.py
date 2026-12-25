@@ -14,8 +14,13 @@ from rest_framework import serializers
 def _bad_numeric_spelling(data):
     """Heavy38 B: Decimal()/int()/float() parse Arabic-Indic and
     fullwidth digits and "1_0" underscore spellings onto a value
-    never typed in ASCII (heavy36/37-B hand-rolled lanes)."""
-    return isinstance(data, str) and (not data.isascii() or "_" in data)
+    never typed in ASCII (heavy36/37-B hand-rolled lanes).
+
+    Heavy48 B: exponent ("1e1") and ".5"/"10." shorthand parsed
+    too -- string numbers are plain decimal text only (house
+    regex); JSON numbers/Decimal unchanged."""
+    return isinstance(data, str) and not re.fullmatch(
+        r"[+-]?[0-9]+(\.[0-9]+)?", data.strip())
 
 
 class StrictDecimalField(serializers.DecimalField):
@@ -243,8 +248,7 @@ class QuantizedMoneyField(serializers.DecimalField):
         # Heavy36 B: Decimal() parses Arabic-Indic/fullwidth digits
         # and "1_0" onto an amount never typed in ASCII.
         if isinstance(data, bool) or isinstance(data, (list, tuple, dict)) \
-                or (isinstance(data, str)
-                    and (not data.isascii() or "_" in data)):
+                or _bad_numeric_spelling(data):
             self.fail("invalid")
         # Next64 A fresh (next63 residual): Decimal(str(...)) also
         # coerces respelled text -- underscore (5_0), exponent
@@ -252,13 +256,8 @@ class QuantizedMoneyField(serializers.DecimalField):
         # Decimal upstream of the service boundary that now
         # refuses those spellings. Plain decimal text only
         # (service parity); refuse, never reinterpret.
-        if isinstance(data, str):
-            text = data.strip()
-            body = text[1:] if text[:1] in "+-" else text
-            if not text.isascii() or "_" in text \
-                    or body.count(".") > 1 \
-                    or not body.replace(".", "", 1).isdigit():
-                self.fail("invalid")
+        # Heavy48 B: _bad_numeric_spelling above is the plain-
+        # text guard (incl. ".5"/"10." shorthand refusal).
         try:
             parsed = Decimal(str(data).strip())
             if not parsed.is_finite() or parsed != parsed.quantize(

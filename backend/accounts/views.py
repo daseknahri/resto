@@ -3,6 +3,7 @@ import hmac
 import json
 import logging
 import math
+import re
 import secrets
 import time
 from datetime import datetime, timezone
@@ -237,10 +238,9 @@ def _strict_money_value(raw):
     # plain form. Plain decimal text only for string money; JSON
     # numbers unchanged.
     if isinstance(raw, str):
-        _text = raw.strip()
-        _body = _text[1:] if _text[:1] in "+-" else _text
-        if not _text.isascii() or _body.count(".") > 1 \
-                or not _body.replace(".", "", 1).isdigit():
+        # Heavy48 B: the next67 guard still accepted ".5"/"10."
+        # shorthand -- plain decimal text only (house regex).
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", raw.strip()):
             return None
     try:
         value = _Dec(str(raw).strip())
@@ -10847,7 +10847,10 @@ def _validate_fee_tiers(tiers):
             # Heavy44 B: float() parses Arabic-Indic/fullwidth/
             # underscore spellings onto a fee/km never typed in
             # ASCII (heavy36/37 sibling lanes refuse).
-            if not value.isascii() or "_" in value:
+            # Heavy48 B: exponent ("1e1") and ".5"/"10." shorthand
+            # parsed too -- plain decimal text only.
+            if not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
                 return None
             try:
                 number = float(value.strip())
@@ -18104,10 +18107,10 @@ class AdminCreateDeliveryJobView(APIView):
                     {"detail": "Invalid delivery_fee or driver_payout."},
                     status=400)
             if isinstance(_explicit, str):
-                _text = _explicit.strip()
-                _body = _text[1:] if _text[:1] in "+-" else _text
-                if not _text.isascii() or _body.count(".") > 1 \
-                        or not _body.replace(".", "", 1).isdigit():
+                # Heavy48 B: next67 guard accepted ".5"/"10."
+                # shorthand -- plain decimal text only.
+                if not re.fullmatch(
+                        r"[+-]?[0-9]+(\.[0-9]+)?", _explicit.strip()):
                     return Response(
                         {"detail": "Invalid delivery_fee or driver_payout."},
                         status=400)
