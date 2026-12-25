@@ -35,25 +35,6 @@ def valid_guest_phone(phone) -> bool:
     return 9 <= len(digits) <= 15
 
 
-def _fp_int(value):
-    """Clean int lane or a garbage-distinct sentinel (heavy36 B).
-
-    int() crashed on a superscript qty (500 in the COD guard) and
-    parsed Arabic-Indic/underscore spellings onto the clean cart.
-    Only a real int or an ASCII digit string canonicalises; the
-    sentinel keeps garbage distinct from every clean cart.
-    """
-    if isinstance(value, bool):
-        return ("bad", repr(value))
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        text = value.strip()
-        if text.isascii() and text.isdigit() and len(text) <= 15:
-            return int(text)
-    return ("bad", repr(value))
-
-
 def _fp_qty_decimal(value):
     """Weight-kg lane for the duplicate fingerprint (heavy36 B).
 
@@ -84,37 +65,65 @@ def _items_fingerprint(items) -> tuple:
 
     ``items`` entries may be request dicts ({slug, qty, option_ids}) or
     stored OrderItem-like objects/dicts ({dish_slug, qty, options:[{id}]}).
+
+    Union (heavy40 integrate): next59-B garbage lanes (only a real
+    string slug / positive int qty/id canonicalises; bool/float/
+    digit-string/0/non-list options/non-item entries key distinct
+    and never crash, slug "" does not fall back to dish_slug) plus
+    heavy36-B qty_decimal weight lane (0.5kg != 2kg; stored Decimal
+    matches the request spelling).
     """
+    def _slug_key(value):
+        return (0, value) if isinstance(value, str) else \
+            (1, type(value).__name__, repr(value))
+
+    def _int_key(value):
+        if isinstance(value, int) and not isinstance(value, bool) \
+                and 1 <= value <= 2 ** 63 - 1:
+            return (0, value)
+        return (1, type(value).__name__, repr(value))
+
+    def _qty_decimal_key(value):
+        lane = _fp_qty_decimal(value)
+        return (0, lane) if isinstance(lane, str) else (1, lane[1])
+
     out = []
     for it in items or []:
         if isinstance(it, dict):
-            slug = it.get("slug") or it.get("dish_slug") or ""
-            qty = it.get("qty") or 1
+            slug = it.get("slug")
+            if slug is None:
+                slug = it.get("dish_slug")
+            qty = it.get("qty", 1)
             qty_decimal = it.get("qty_decimal")
             option_ids = it.get("option_ids")
             if option_ids is None:
+                options = it.get("options") or []
                 option_ids = [
-                    o.get("id") for o in (it.get("options") or [])
+                    o.get("id") for o in options
                     if isinstance(o, dict) and o.get("id") is not None
-                ]
-        else:
-            slug = getattr(it, "dish_slug", "") or ""
-            qty = getattr(it, "qty", 1) or 1
+                ] if isinstance(options, (list, tuple)) else options
+        elif hasattr(it, "dish_slug") or hasattr(it, "qty"):
+            slug = getattr(it, "dish_slug", None)
+            qty = getattr(it, "qty", 1)
             qty_decimal = getattr(it, "qty_decimal", None)
+            options = getattr(it, "options", None) or []
             option_ids = [
-                o.get("id") for o in (getattr(it, "options", None) or [])
+                o.get("id") for o in options
                 if isinstance(o, dict) and o.get("id") is not None
-            ]
-        if not isinstance(option_ids, (list, tuple)):
-            option_ids = [option_ids]
-        out.append((
-            str(slug), _fp_int(qty),
-            tuple(sorted(
-                (_fp_int(o) for o in option_ids if o is not None),
-                key=repr)),
-            _fp_qty_decimal(qty_decimal),
-        ))
-    return tuple(sorted(out, key=repr))
+            ] if isinstance(options, (list, tuple)) else options
+        else:
+            out.append(((1, type(it).__name__, repr(it)),
+                        (1, "missing", ""), (), (0, "")))
+            continue
+        if isinstance(option_ids, (list, tuple)):
+            opt_key = tuple(sorted(
+                _int_key(o) for o in option_ids if o is not None))
+        else:
+            opt_key = ((1, type(option_ids).__name__,
+                        repr(option_ids)),)
+        out.append((_slug_key(slug), _int_key(qty), opt_key,
+                    _qty_decimal_key(qty_decimal)))
+    return tuple(sorted(out))
 
 
 def lock_guest_cod(*, phone, ip, customer_id=None):

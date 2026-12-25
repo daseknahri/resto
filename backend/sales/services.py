@@ -1012,15 +1012,21 @@ def _strict_upgrade_request_id(request_id):
     True -> request 1 (approve/reject/cancel the wrong request).
     Only int / digit-string ids are judged; anything else is not
     found (next33 invoice-id precedent)."""
+    # Next59 A fresh: same unbounded-id shape as the invoice
+    # door -- >4300-digit crash, >bigint overflow, 0/negative
+    # judged real. Positive bigint / ASCII digit string only.
     if isinstance(request_id, bool) or isinstance(request_id, float):
         raise ValueError("Upgrade request not found.")
-    if isinstance(request_id, int):
-        return request_id
     if isinstance(request_id, str):
         text = request_id.strip()
-        if text and text.isascii() and text.isdigit():
-            return int(text)
-    raise ValueError("Upgrade request not found.")
+        if not (text and len(text) <= 19
+                and text.isascii() and text.isdigit()):
+            raise ValueError("Upgrade request not found.")
+        request_id = int(text)
+    if not isinstance(request_id, int) \
+            or not 1 <= request_id <= 2 ** 63 - 1:
+        raise ValueError("Upgrade request not found.")
+    return request_id
 
 
 def _strict_upgrade_text(value, field):

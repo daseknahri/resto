@@ -753,6 +753,39 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
     if code is not None and not isinstance(code, str):
         code = ""
 
+    # Next59 C fresh: actor_user_id stored raw into an
+    # IntegerField, actor_role truncated at 12 -- and a padded
+    # " owner" missed the == "owner" owner-kept-cash check, so
+    # the partner wallet topped up on cash the restaurant kept.
+    # Strict bounded actor (next58 C manual-assign shape),
+    # refusing before any lookup; the stripped role is stored
+    # and compared.
+    from .delivery_service import _strict_actor_id, _strict_entry_id
+
+    actor_user_id = _strict_actor_id(actor_user_id)
+    if actor_user_id is False:
+        raise CashHandInError(
+            "actor_user_id is invalid.", code="bad_actor_user_id")
+    if actor_role is None:
+        actor_role = ""
+    if not isinstance(actor_role, str) or len(actor_role.strip()) > 12:
+        raise CashHandInError(
+            "actor_role must be text of 12 characters or fewer.",
+            code="bad_actor_role")
+    actor_role = actor_role.strip()
+    # Next59 C fresh: handin_id / tenant_id filtered raw --
+    # float/True truncated onto another row, huge overflowed.
+    if handin_id is not None:
+        handin_id = _strict_entry_id(handin_id)
+        if handin_id is None:
+            raise CashHandInError(
+                "No hand-in found for that code.", code="not_found")
+    if tenant_id is not None:
+        tenant_id = _strict_entry_id(tenant_id)
+        if tenant_id is None:
+            raise CashHandInError(
+                "No hand-in found for that code.", code="not_found")
+
     # Gap round 14 Dec 2026: expire a stale pending hand-in in its OWN
     # transaction first — expiring inside the confirm atomic and then
     # raising would roll the expiry back with everything else.
@@ -839,7 +872,7 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
         now = timezone.now()
         handin.status = DriverCashHandIn.Status.CONFIRMED
         handin.confirmed_by_user_id = actor_user_id
-        handin.confirmed_by_role = (actor_role or "")[:12]
+        handin.confirmed_by_role = actor_role
         handin.confirmed_at = now
         handin.resolved_at = now
 
@@ -858,7 +891,7 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
         partner = resolve_partner_customer(handin.tenant_id)
         if partner is not None:
             handin.partner_customer_id = partner.id
-        if partner is not None and (actor_role or "") == "owner" \
+        if partner is not None and actor_role == "owner" \
                 and not _owner_confirm_tops_up():
             handin.wallet_topup_status = (
                 DriverCashHandIn.WalletTopupStatus.SKIPPED_OWNER_KEPT_CASH
