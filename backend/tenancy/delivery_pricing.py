@@ -90,11 +90,15 @@ def _plain_float(value):
                 or not body.replace(".", "", 1).isdigit():
             return None
         value = text
-    elif not isinstance(value, (int, float, Decimal)):
-        return None
+    # Non-string values keep base float() semantics (Decimal,
+    # Fraction, other numerics -- incl. mock-shaped job rows in
+    # dispatch tests, whose float() is 1.0); only respelled
+    # text is refused. Chunk1 integration caught the narrower
+    # type gate breaking redispatch/unassign arrival-flag
+    # resets (3 tests) -- widened back to base for non-strings.
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

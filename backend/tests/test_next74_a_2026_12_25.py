@@ -76,6 +76,11 @@ class Next74ATests(SimpleTestCase):
         self.assertAlmostEqual(
             haversine_km("35.7", "-5.8", "35.8", "-5.9"),
             haversine_km(35.7, -5.8, 35.8, -5.9))
+        # Non-string numerics keep base float() semantics.
+        from fractions import Fraction
+        self.assertTrue(valid_coord(Decimal("35.7"), Fraction(-58, 10)))
+        self.assertGreater(
+            haversine_km(Decimal("35.7"), -5.8, 35.8, -5.9), 0.0)
         # Existing pins unchanged.
         self.assertFalse(valid_coord(True, True))
         self.assertFalse(valid_coord("nan", "-5.8"))
