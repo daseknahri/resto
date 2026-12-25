@@ -90,6 +90,62 @@ def _require_enabled():
             "is obtained (WALLET_REAL_MONEY_ENABLED is off).")
 
 
+def _strict_journal_text(value, field, limit, *, required=False):
+    """Stripped journal text within limit, or raise WalletError.
+
+    Next62 C fresh (next60/61 residual): _post stored
+    group_key/reference/note verbatim past their 160/160/200
+    columns and the entry doors accepted unbounded keys and
+    reference/note -- overlong values crashed on the column.
+    Refuse overlong before any lookup or mutation; None reads
+    as blank unless the field is required.
+    """
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise WalletError(f"invalid {field}")
+    text = value.strip()
+    if len(text) > limit or (required and not text):
+        raise WalletError(f"invalid {field}")
+    return text
+
+
+def _wallet_leg_key(idempotency_key):
+    """Wallet-transaction key for a journal idempotency key.
+
+    Short keys keep the historical "<key>:w" form (replay
+    parity); a long journal key (<=160) would overflow the
+    wallet key column (120), so it hashes to a distinct
+    bounded form instead of truncating into a collision.
+    """
+    candidate = f"{idempotency_key}:w"
+    if len(candidate) <= 120:
+        return candidate
+    import hashlib
+
+    digest = hashlib.sha256(
+        idempotency_key.encode("utf-8")).hexdigest()
+    return f"swh:{digest}"[:120]
+
+
+def _reversal_reference(original_group_key):
+    """Journal reference naming the reversed top-up group.
+
+    Short originals keep "reverses:<key>"; a long original
+    (<=160) would overflow the 160 reference column and the
+    old [:160] truncation collapsed distinct originals, so it
+    hashes to a distinct bounded form.
+    """
+    candidate = f"reverses:{original_group_key}"
+    if len(candidate) <= 160:
+        return candidate
+    import hashlib
+
+    digest = hashlib.sha256(
+        original_group_key.encode("utf-8")).hexdigest()
+    return f"reverses:sha256:{digest}"[:160]
+
+
 def _require_p2_tenant(tenant_id):
     # Next56 C fresh: the raw id was looked up directly, so a
     # Decimal/float truncated onto another tenant and an
@@ -108,6 +164,10 @@ def _require_p2_tenant(tenant_id):
 def _post(group_key, kind, legs, *, customer_id=None, tenant_id=None,
           actor_user_id=None, reference="", note=""):
     """Idempotent double-entry post. legs: [(account, signed Decimal)]."""
+    group_key = _strict_journal_text(
+        group_key, "group_key", 160, required=True)
+    reference = _strict_journal_text(reference, "reference", 160)
+    note = _strict_journal_text(note, "note", 200)
     if sum((a for _, a in legs), Decimal("0")) != Decimal("0.00"):
         raise WalletError("ledger group does not balance")
     existing = list(SharedWalletEntry.objects.filter(group_key=group_key))
@@ -150,6 +210,10 @@ def owner_settlement_balance(tenant_id):
 def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
                   idempotency_key, reference="", note=""):
     _require_enabled()
+    idempotency_key = _strict_journal_text(
+        idempotency_key, "idempotency_key", 160, required=True)
+    reference = _strict_journal_text(reference, "reference", 100)
+    note = _strict_journal_text(note, "note", 200)
     tenant_id = _require_p2_tenant(tenant_id)
     customer_id = _coerce_id(customer_id, "customer")
     actor_user_id = _coerce_id(actor_user_id, "actor",
@@ -178,7 +242,7 @@ def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
         # Idempotent replay of an already-posted top-up must not trip cap.
         if not SharedWalletEntry.objects.filter(group_key=idempotency_key).exists():
             raise WalletError("wallet balance cap exceeded")
-    tx = credit_wallet(customer_id, amount, idempotency_key=f"{idempotency_key}:w",
+    tx = credit_wallet(customer_id, amount, idempotency_key=_wallet_leg_key(idempotency_key),
                        reference=reference or "counter_topup", tenant_id=tenant_id,
                        note=note or "Counter top-up")
     entries = _post(idempotency_key, SharedWalletEntry.Kind.COUNTER_TOPUP, [
@@ -195,6 +259,9 @@ def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
 def post_order_payment(*, tenant_id, customer_id, amount, group_key, reference=""):
     """Journal legs for a wallet order payment (called by debit hook)."""
     _require_enabled()
+    group_key = _strict_journal_text(
+        group_key, "group_key", 160, required=True)
+    reference = _strict_journal_text(reference, "reference", 160)
     tenant_id = _coerce_id(tenant_id, "tenant", limit=2 ** 31 - 1)
     customer_id = _coerce_id(customer_id, "customer")
     amount = _amount(amount)
@@ -208,6 +275,9 @@ def post_order_payment(*, tenant_id, customer_id, amount, group_key, reference="
 
 def post_refund(*, tenant_id, customer_id, amount, group_key, reference=""):
     _require_enabled()
+    group_key = _strict_journal_text(
+        group_key, "group_key", 160, required=True)
+    reference = _strict_journal_text(reference, "reference", 160)
     tenant_id = _coerce_id(tenant_id, "tenant", limit=2 ** 31 - 1)
     customer_id = _coerce_id(customer_id, "customer")
     amount = _amount(amount)
@@ -231,6 +301,12 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
     an owner can never debit a client wallet at will.
     """
     _require_enabled()
+    idempotency_key = _strict_journal_text(
+        idempotency_key, "idempotency_key", 160, required=True)
+    original_group_key = _strict_journal_text(
+        original_group_key, "original_group_key", 160) or None
+    reference = _strict_journal_text(reference, "reference", 100)
+    note = _strict_journal_text(note, "note", 200)
     tenant_id = _require_p2_tenant(tenant_id)
     customer_id = _coerce_id(customer_id, "customer")
     actor_user_id = _coerce_id(actor_user_id, "actor",
@@ -242,7 +318,7 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
         tx = None
         from .models import WalletTransaction
         tx = WalletTransaction.objects.filter(
-            idempotency_key=f"{idempotency_key}:w").first()
+            idempotency_key=_wallet_leg_key(idempotency_key)).first()
         return tx, list(SharedWalletEntry.objects.filter(group_key=idempotency_key))
     _orig_qs = SharedWalletEntry.objects.filter(
         kind=SharedWalletEntry.Kind.COUNTER_TOPUP,
@@ -268,11 +344,11 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
     already = SharedWalletEntry.objects.filter(
         kind=SharedWalletEntry.Kind.REVERSAL,
         account=SharedWalletEntry.Account.CUSTOMER,
-        reference=f"reverses:{original_group_key}"[:160],
+        reference=_reversal_reference(original_group_key),
     ).aggregate(s=Sum("signed_amount"))["s"] or Decimal("0")
     if -already + amount > original.signed_amount:
         raise WalletError("reversal exceeds the original top-up")
-    tx = debit_wallet(customer_id, amount, tx_type="adjustment", idempotency_key=f"{idempotency_key}:w",
+    tx = debit_wallet(customer_id, amount, tx_type="adjustment", idempotency_key=_wallet_leg_key(idempotency_key),
                       reference=reference or "counter_topup_reversal",
                       tenant_id=tenant_id, note=note or "Counter top-up reversal")
     entries = _post(idempotency_key, SharedWalletEntry.Kind.REVERSAL, [
@@ -280,7 +356,7 @@ def reverse_counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
         (SharedWalletEntry.Account.OWNER, amount),
     ], customer_id=customer_id, tenant_id=tenant_id,
         actor_user_id=actor_user_id,
-        reference=f"reverses:{original_group_key}"[:160], note=note)
+        reference=_reversal_reference(original_group_key), note=note)
     _audit("customer_wallet_credited", tenant_id, actor_user_id,
            {"kind": "shared_counter_topup_reversal", "customer_id": customer_id,
             "amount": str(amount), "original_group_key": original_group_key})
