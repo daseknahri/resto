@@ -28,6 +28,7 @@ orthogonal to both decisions.
 from collections import OrderedDict
 from datetime import datetime as _dt
 from datetime import timezone as _stdlib_tz
+import re
 from decimal import Decimal
 from io import BytesIO
 from zoneinfo import ZoneInfo
@@ -81,8 +82,37 @@ def _capture_status(captured, amount):
     only ever sees COMMISSIONABLE_STATUSES rows, so the status condition
     the spec names is always true here.
     """
-    captured = Decimal(str(captured or 0))
-    amount = Decimal(str(amount or 0))
+    # Heavy52 B fresh (heavy51-B residual): Decimal(str(...))
+    # coerced respelled/sub-cent/bool captured/amount text into
+    # fully-accrued commission on the owner statement, and NaN
+    # comparisons raised. Plain cent-exact decimal text only for
+    # strings; respelled/non-finite reads 0, stored
+    # Decimal/int/float unchanged.
+    def _stmt_money(value):
+        if value is None or value == "":
+            return Decimal(0)
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float, str, Decimal)):
+            return Decimal(0)
+        if isinstance(value, str):
+            if not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+                return Decimal(0)
+            try:
+                amount = Decimal(value.strip())
+                if amount != amount.quantize(Decimal("0.01")):
+                    return Decimal(0)
+            except Exception:
+                return Decimal(0)
+            return amount
+        try:
+            amount = Decimal(str(value))
+        except Exception:
+            return Decimal(0)
+        return amount if amount.is_finite() else Decimal(0)
+
+    captured = _stmt_money(captured)
+    amount = _stmt_money(amount)
     if captured == amount and amount > 0:
         return "captured"
     if Decimal("0") < captured < amount:

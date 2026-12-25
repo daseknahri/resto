@@ -394,18 +394,56 @@ def _profile_decimal(profile, name, default):
     """Owner-configured Decimal guard value, defensive against mock /
     legacy profiles missing the field (fall back to the flagged
     default, never crash a checkout on a config read)."""
+    # Heavy52 B fresh (heavy51-B residual): Decimal(str(...))
+    # coerced respelled profile config text -- Arabic-Indic/
+    # fullwidth, underscore, exponent, ".5"/"10." shorthand,
+    # sub-cent -- into the guest/trusted COD value cap, and True
+    # read as a 1 MAD cap. Plain cent-exact decimal text only for
+    # strings; anything else reads as the flagged default, stored
+    # Decimal/int/float unchanged.
+    value = getattr(profile, name, default)
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return Decimal(str(default))
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return Decimal(str(default))
+        try:
+            amount = Decimal(value.strip())
+            if amount != amount.quantize(Decimal("0.01")):
+                return Decimal(str(default))
+        except Exception:
+            return Decimal(str(default))
+        return amount
     try:
-        value = Decimal(str(getattr(profile, name, default)))
-        return value if value.is_finite() else Decimal(str(default))
+        amount = Decimal(str(value))
     except Exception:
         return Decimal(str(default))
+    return amount if amount.is_finite() else Decimal(str(default))
 
 
 def _profile_int(profile, name, default):
-    try:
-        return int(getattr(profile, name, default))
-    except Exception:
+    # Heavy52 B fresh: int(...) coerced respelled config text
+    # (Arabic-Indic/fullwidth, "1_0", True) and truncated floats
+    # (3.9 -> 3) into the COD thresholds/rate caps. Plain integer
+    # text / integral JSON numbers only; else the flagged default.
+    value = getattr(profile, name, default)
+    if isinstance(value, bool):
         return int(default)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else int(default)
+    if isinstance(value, Decimal):
+        return int(value) if value.is_finite() \
+            and value == value.to_integral_value() else int(default)
+    if isinstance(value, str) and re.fullmatch(
+            r"[+-]?[0-9]+", value.strip()):
+        try:
+            return int(value.strip())
+        except Exception:
+            return int(default)
+    return int(default)
 
 
 def check_trusted_cod(profile, *, phone, customer_id, total,

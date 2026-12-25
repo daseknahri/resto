@@ -7,6 +7,7 @@ amount, for display on orders, receipts and invoices.
 Kept dependency-free (plain Decimal in/out) so the money math is unit-tested in
 isolation, away from models and request handling.
 """
+import re
 from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 
 _CENT = Decimal("0.01")
@@ -16,7 +17,17 @@ def _dec(value) -> Decimal:
     # Next18 B fresh: NaN/Infinity passed through and the callers'
     # comparisons raised InvalidOperation on receipts; True read as
     # 1. Non-finite/bool money is 0.
-    if isinstance(value, bool):
+    # Heavy52 B fresh (heavy51-B residual): Decimal(str(...)) also
+    # coerced respelled stored text -- Arabic-Indic/fullwidth,
+    # underscore, exponent, ".5"/"10." shorthand -- into the VAT
+    # rate/gross. Plain decimal text only for strings; sub-cent
+    # plain text keeps (rates/gross are not cent money), stored
+    # Decimal/int/float unchanged.
+    if isinstance(value, bool) or (value is not None and not isinstance(
+            value, (int, float, str, Decimal))):
+        return Decimal(0)
+    if isinstance(value, str) and not re.fullmatch(
+            r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
         return Decimal(0)
     try:
         amount = Decimal(str(value if value is not None else 0))
