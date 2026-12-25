@@ -10152,6 +10152,18 @@ def _valid_polygon(polygon) -> bool:
         lat, lng = pt.get("lat"), pt.get("lng")
         if isinstance(lat, bool) or isinstance(lng, bool):
             return False
+        # Next70 C fresh (next69 residual): float() coerced
+        # respelled text -- underscore (3_5.7), exponent (3.57e1),
+        # Arabic-Indic/fullwidth digits -- setting a zone polygon
+        # point never typed in plain form. Plain decimal text
+        # only for string coordinates; JSON numbers unchanged.
+        for _coord in (lat, lng):
+            if isinstance(_coord, str):
+                _text = _coord.strip()
+                _body = _text[1:] if _text[:1] in "+-" else _text
+                if not _text.isascii() or _body.count(".") > 1 \
+                        or not _body.replace(".", "", 1).isdigit():
+                    return False
         try:
             lat = float(lat)
             lng = float(lng)
