@@ -280,8 +280,15 @@ def reorder_resolved_price(dish, options, base_price):
         return None
     # Store B: never seed a cart line checkout will refuse as a
     # medicine / expired / age-restricted product.
-    from menu.pharmacy_guard import product_block_reason
+    from menu.pharmacy_guard import (
+        product_block_reason,
+        selected_options_block_reason,
+    )
     if product_block_reason(dish):
+        return None
+    # Heavy40 C: never seed a cart line whose selected variant is
+    # a medicine under a generic product name.
+    if selected_options_block_reason(options):
         return None
     absolutes = []
     delta_total = Decimal("0")

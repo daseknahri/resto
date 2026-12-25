@@ -106,7 +106,7 @@
         <component
           :is="order.order_number ? 'RouterLink' : 'div'"
           :to="order.order_number ? { name: 'order-status', params: { orderNumber: order.order_number }, query: trackingQuery(order.order_number, order.tracking_token) } : undefined"
-          :aria-label="order.order_number ? t('orderStatus.findMyOrderCardLabel', { number: order.order_number, status: statusLabel(order.status) }) : undefined"
+          :aria-label="order.order_number ? t('orderStatus.findMyOrderCardLabel', { number: order.order_number, status: statusLabel(order) }) : undefined"
           class="ui-panel ui-surface-lift group relative flex items-center justify-between gap-3 overflow-hidden p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)] hover:border-[var(--color-secondary)]/30 hover:bg-slate-900/70 sm:p-4"
           @click="order.order_number && storeTrackingToken(order.order_number, order.tracking_token)"
         >
@@ -128,7 +128,7 @@
             <span
               class="rounded-full px-2.5 py-0.5 text-xs font-semibold"
               :class="statusClass(order.status)"
-            >{{ statusLabel(order.status) }}</span>
+            >{{ statusLabel(order) }}</span>
             <span v-if="order.total" class="text-sm font-semibold tabular-nums text-[var(--color-secondary)]">{{ formatTotal(order) }}</span>
           </div>
         </component>
@@ -142,6 +142,7 @@ import { ref } from "vue";
 import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
 import { storeTrackingToken, trackingQuery } from "../lib/trackingToken";
+import { customerStatusKey } from "../lib/orderStatusMeta";
 
 const { t, formatPrice, currentLocale } = useI18n();
 
@@ -196,17 +197,21 @@ const search = async () => {
   }
 };
 
-const STATUS_LABEL = {
-  pending: () => t("orderStatus.statusPending"),
-  confirmed: () => t("orderStatus.statusConfirmed"),
-  preparing: () => t("orderStatus.statusPreparing"),
-  ready: () => t("orderStatus.statusReady"),
-  out_for_delivery: () => t("orderStatus.stepOutForDelivery"),
-  completed: () => t("orderStatus.statusCompleted"),
-  cancelled: () => t("orderStatus.statusCancelled"),
-  scheduled: () => t("orderStatus.statusScheduled"),
+// Heavy40 C: per-row shop vocabulary (payload business_type) --
+// a shop row reads "Packing", not kitchen "Preparing"; a ready
+// delivery row reads "Ready to dispatch", not "Ready for pickup".
+const statusLabel = (order) => {
+  const s = order?.status;
+  if (s === "ready" && order?.fulfillment_type === "delivery") {
+    return t("orderStatus.stepReadyDispatch");
+  }
+  if (s === "out_for_delivery") return t("orderStatus.stepOutForDelivery");
+  const known = ["scheduled", "pending", "confirmed", "preparing",
+    "ready", "completed", "cancelled"];
+  return known.includes(s)
+    ? t(customerStatusKey(order.status, order.business_type))
+    : (s ?? "");
 };
-const statusLabel = (s) => STATUS_LABEL[s]?.() ?? s;
 
 const STATUS_CLASS = {
   pending: "bg-amber-500/20 text-amber-300",

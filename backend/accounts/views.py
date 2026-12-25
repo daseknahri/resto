@@ -8966,10 +8966,15 @@ class MarketplaceOrderStatusView(APIView):
         # CustomerOrderStatusView in menu/views.py which exposes it the same way).
         tenant_phone = ""
         receipt_message = ""
+        # Heavy40 C: customer shop vocabulary ("Packing" for shops).
+        business_type = "restaurant"
         try:
             _tenant_profile = getattr(tenant, "profile", None)
             tenant_phone = getattr(_tenant_profile, "phone", "") or ""
             receipt_message = getattr(_tenant_profile, "receipt_message", "") or ""
+            business_type = (
+                getattr(_tenant_profile, "business_type", "")
+                or "restaurant")
         except Exception:
             pass
 
@@ -9035,6 +9040,7 @@ class MarketplaceOrderStatusView(APIView):
             return Response({
                 "order_number": order.order_number,
                 "status": order.status,
+                "business_type": business_type,
                 "fulfillment_type": order.fulfillment_type,
                 "restaurant_slug": slug,
                 "restaurant_name": tenant.name,
@@ -9068,6 +9074,7 @@ class MarketplaceOrderStatusView(APIView):
         return Response({
             "order_number": order.order_number,
             "status": order.status,
+            "business_type": business_type,
             "can_cancel": can_cancel,
             "confirmation_state": getattr(order, "confirmation_state", "none"),
             "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
@@ -14723,6 +14730,8 @@ class OrderTrackingView(APIView):
         return Response({
             "order_number": job.order_number,
             "restaurant_name": _tenant_slug_name(job.tenant_id)[1],
+            # Heavy40 C: guest-link fallback shop vocabulary.
+            "business_type": _tracking_bt,
             "status": job.status,
             "is_terminal": job.is_terminal,
             "estimated_duration_minutes": _estimated_duration_minutes(job),

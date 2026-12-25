@@ -590,6 +590,7 @@ import DeliveryTracker from '../components/DeliveryTracker.vue';
 import CustomerAuthModal from '../components/CustomerAuthModal.vue';
 import PushPrimingSheet from '../components/PushPrimingSheet.vue';
 import { useCustomerStore } from '../stores/customer';
+import { customerStatusKey } from '../lib/orderStatusMeta';
 
 const { t, formatDateTime, formatCurrency } = useI18n();
 const route = useRoute();
@@ -837,7 +838,12 @@ const statusSteps = computed(() => {
 const stepLabel = (key) =>
   key === 'ready' && order.value?.fulfillment_type === 'delivery'
     ? t('mktOrderStatus.readyDispatch')
-    : t(`mktOrderStatus.${key}`);
+    : key === 'preparing'
+      // Heavy40 C: shop stepper reads "Packing" (existing key).
+      ? t(customerStatusKey("preparing", order.value?.business_type) === 'ownerOrders.statusPacking'
+        ? 'ownerOrders.statusPacking'
+        : 'mktOrderStatus.preparing')
+      : t(`mktOrderStatus.${key}`);
 
 // True food subtotal, derived by inverting the backend total identity
 // (total = food_subtotal + delivery_fee − promo − loyalty + tip) so the receipt
