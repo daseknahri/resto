@@ -31,6 +31,45 @@ by the two tenant-schema callers (and by advance-order scheduling) is is_closure
 _WEEKDAY_TO_KEY = {0: "mon", 1: "tue", 2: "wed", 3: "thu", 4: "fri", 5: "sat", 6: "sun"}
 
 
+import re as _re
+
+# Next76 A fresh (next75 residual): the write door refuses
+# non-ASCII-digit HH:MM, but stored schedules were compared
+# lexicographically with no shape check, so a pre-fix/imported
+# row could open wrongly -- a respelled close sorts after
+# every ASCII time (open at 23:00), "09:60" opens at noon,
+# "9:00" wraps overnight, truthy enabled="false"/1 opened a
+# closed day, and a non-string open crashed .strip(). A
+# stored entry is usable only with enabled is True and plain
+# ASCII HH:MM open/close (the write-door shape); anything
+# else is closed/unconfigured, never coerced.
+_TIME_RE = _re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+
+
+def _entry_window(entry):
+    """(open, close) HH:MM strings for a usable stored day
+    entry, else None (disabled/garbage/equal window)."""
+    if not isinstance(entry, dict) \
+            or entry.get("enabled") is not True:
+        return None
+    open_raw = entry.get("open")
+    close_raw = entry.get("close")
+    if not isinstance(open_raw, str) \
+            or not isinstance(close_raw, str):
+        return None
+    open_str = open_raw.strip()
+    close_str = close_raw.strip()
+    if not _TIME_RE.fullmatch(open_str) \
+            or not _TIME_RE.fullmatch(close_str):
+        return None
+    if open_str == close_str:
+        # Zero-length / ambiguous: the editor rejects this on
+        # save, so a persisted equal open==close is malformed
+        # -- closed, never silently "always open".
+        return None
+    return open_str, close_str
+
+
 def tenant_timezone(profile):
     """The restaurant's IANA timezone as a ``tzinfo``.
 
@@ -101,15 +140,10 @@ def _overnight_tail_open(schedule, now_local):
     if not schedule or not isinstance(schedule, dict):
         return False
     yesterday_key = _WEEKDAY_TO_KEY[(now_local.weekday() - 1) % 7]
-    y_entry = schedule.get(yesterday_key)
-    if not y_entry or not isinstance(y_entry, dict):
+    window = _entry_window(schedule.get(yesterday_key))
+    if window is None:
         return False
-    if not y_entry.get("enabled", False):
-        return False
-    y_open = (y_entry.get("open") or "").strip()
-    y_close = (y_entry.get("close") or "").strip()
-    if not y_open or not y_close or y_open == y_close:
-        return False
+    y_open, y_close = window
     if y_open < y_close:
         return False  # a same-day window ended yesterday; it has no tail
     return now_local.strftime("%H:%M") < y_close
@@ -162,7 +196,7 @@ def schedule_open_now(schedule, now_local):
 
     # If no day is enabled, treat the schedule as unconfigured.
     if not any(
-        isinstance(v, dict) and v.get("enabled", False)
+        isinstance(v, dict) and v.get("enabled") is True
         for v in schedule.values()
     ):
         return None
@@ -179,21 +213,12 @@ def schedule_open_now(schedule, now_local):
     if not entry or not isinstance(entry, dict):
         return False  # today not represented → closed today
 
-    if not entry.get("enabled", False):
+    window = _entry_window(entry)
+    if window is None:
         return False
-
-    open_str = (entry.get("open") or "").strip()
-    close_str = (entry.get("close") or "").strip()
-    if not open_str or not close_str:
-        return False
+    open_str, close_str = window
 
     current_hhmm = now_local.strftime("%H:%M")
-
-    if open_str == close_str:
-        # Zero-length / ambiguous window (is it "closed all day" or "open 24h"?).
-        # The editor rejects this on save, so a persisted equal open==close is
-        # malformed data → treat as closed rather than silently "always open".
-        return False
 
     if open_str < close_str:
         # Normal same-day window: half-open [open, close) — close is exclusive.
