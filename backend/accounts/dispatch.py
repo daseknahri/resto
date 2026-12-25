@@ -505,6 +505,42 @@ def _order_customer_id(tenant_id, order_number):
         return None
 
 
+def order_medicine_block_reason(tenant_id, order_number):
+    """Heavy43 C: dispatch-time medicine re-check for a delivery job's
+    order (heavy42 residual: auto-confirm/driver-accept/scheduled
+    lanes). Owner confirm/out-for-delivery/completed re-check in
+    menu.views, but a catalogue row renamed/flagged as a medicine
+    AFTER confirm still offered, accepted and picked up unchecked --
+    accounts had no pharmacy guard at all. Judges the order lines'
+    snapshots plus the current catalogue rows in the tenant schema
+    (menu.views._order_dispatch_block_reason). Positive-read only:
+    an unreadable tenant/order returns None (fail open, mirroring
+    the scheduled/pending/terminal accept guards -- a read hiccup
+    must never strand a live job)."""
+    if tenant_id is None or not order_number:
+        return None
+    try:
+        from django_tenants.utils import schema_context
+        from menu.models import Order as _Order
+        from menu.views import _order_dispatch_block_reason
+        from tenancy.models import Tenant as _Tenant
+        schema = _Tenant.objects.filter(id=tenant_id).values_list(
+            "schema_name", flat=True).first()
+        if not schema:
+            return None
+        with schema_context(schema):
+            order = _Order.objects.filter(
+                order_number=order_number).first()
+            if order is None:
+                return None
+            return _order_dispatch_block_reason(order)
+    except Exception:
+        logger.debug(
+            "dispatch medicine-check unreadable tenant_id=%s "
+            "order_number=%s", tenant_id, order_number, exc_info=True)
+        return None
+
+
 def offer_to_next_driver(job_id):
     """Offer a SEARCHING job to the next-nearest free driver, or open the pool.
 
@@ -570,6 +606,19 @@ def offer_to_next_driver(job_id):
         # down. Fail-open on an unreadable order, mirroring the SCHEDULED
         # check above.
         if _order_is_terminal(job.tenant_id, getattr(job, "order_number", None)):
+            return None
+        # Heavy43 C: never offer a medicine-blocked order (renamed/
+        # flagged after owner confirm). Close any pool/offer a
+        # pre-block path opened, like the PENDING gate; the owner
+        # confirm/out/complete re-checks name the reason there.
+        if order_medicine_block_reason(
+                job.tenant_id, getattr(job, "order_number", None)):
+            if job.is_open_pool or job.offered_to_id is not None:
+                job.is_open_pool = False
+                job.offered_to = None
+                job.offer_expires_at = None
+                job.save(update_fields=[
+                    "is_open_pool", "offered_to", "offer_expires_at"])
             return None
         # Idempotency against concurrent callers (e.g. two overlapping sweep runs):
         # if a live exclusive offer already exists, leave it alone rather than

@@ -1156,6 +1156,10 @@ class CategoryViewSet(PublishAccessMixin, viewsets.ModelViewSet):
 
     def get_serializer_context(self):
         ctx = super().get_serializer_context()
+        # Heavy43 C: nested DishSerializer needs the preview flag
+        # (hidden-price + medicine-variant moderation are public-only;
+        # owner preview keeps stored prices and variant rows).
+        ctx["can_preview"] = self._can_preview_unpublished()
         # Inject active happy-hour rules ONCE per request so the nested DishSerializer
         # instances (in CategorySerializer's dishes field) never issue per-dish queries.
         # Use self._profile() (filters by tenant) instead of Profile.objects.get() which
@@ -1424,6 +1428,11 @@ class DishOptionViewSet(PublishAccessMixin, viewsets.ModelViewSet):
     serializer_class = DishOptionSerializer
     permission_classes = [IsTenantEditorOrReadOnly]
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["can_preview"] = self._can_preview_unpublished()
+        return ctx
+
     def get_queryset(self):
         qs = DishOption.objects.select_related("dish", "dish__category", "dish__category__super_category").all()
         dish_id = self.request.query_params.get("dish")
@@ -1437,6 +1446,14 @@ class DishOptionViewSet(PublishAccessMixin, viewsets.ModelViewSet):
                 dish__category__super_category__is_published=True,
                 dish__category__super_category__is_temporarily_disabled=False,
             )
+            # Heavy43 C: medicine-named variants are not listed
+            # publicly with a price (moderation; owner preview
+            # keeps them). Lexicon judgement is Python-side.
+            from menu.pharmacy_guard import selected_options_block_reason
+            qs = qs.filter(pk__in=[
+                opt.pk for opt in qs
+                if not selected_options_block_reason([opt])
+            ])
         return qs.order_by("dish__category__super_category__position", "dish__category__position", "dish__position", "name")
 
     def get_permissions(self):
@@ -1451,6 +1468,11 @@ class OptionGroupViewSet(viewsets.ModelViewSet):
     # PublishAccessMixin._can_preview_unpublished exactly.
     serializer_class = OptionGroupSerializer
     permission_classes = [IsTenantEditorOrReadOnly]
+
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["can_preview"] = self._can_preview_unpublished()
+        return ctx
 
     def get_queryset(self):
         qs = OptionGroup.objects.select_related("dish").prefetch_related("options").all()

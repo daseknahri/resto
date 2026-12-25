@@ -80,6 +80,7 @@ import { computed, onMounted, onUnmounted } from "vue";
 import { useCustomerActivity } from "../composables/useCustomerActivity";
 import { useI18n } from "../composables/useI18n";
 import { useCustomerStore } from "../stores/customer";
+import { customerStatusKey } from "../lib/orderStatusMeta";
 
 const { t } = useI18n();
 const customerStore = useCustomerStore();
@@ -112,7 +113,6 @@ const ORDER_STATUS_LABEL = {
   scheduled:        "orderStatus.statusScheduled",
   pending:          "orderStatus.statusPending",
   confirmed:        "orderStatus.statusConfirmed",
-  preparing:        "orderStatus.statusPreparing",
   out_for_delivery: "orderStatus.stepOutForDelivery",
 };
 const RIDE_STATUS_LABEL = {
@@ -133,6 +133,9 @@ const PKG_STATUS_LABEL = {
 // a dine-in bill has been served — neither reads "Ready for pickup".
 const _orderStatus = (order) => {
   const s = order?.status;
+  // Heavy43 C: shop orders are packing, not preparing (payload
+  // business_type; legacy payloads keep the preparing label).
+  if (s === "preparing") return t(customerStatusKey(s, order?.business_type));
   if (s === "ready") {
     if (order?.fulfillment_type === "delivery") return t("orderStatus.stepReadyDispatch");
     if (order?.fulfillment_type === "table") return t("orderStatus.stepServed");

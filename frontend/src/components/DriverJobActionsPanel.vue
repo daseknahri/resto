@@ -206,6 +206,7 @@ import {
   telLink,
   whatsappLink,
 } from '../lib/deliveryWaveDb';
+import { callLabelKey, whatsappLabelKey } from '../lib/deliveryVocab';
 
 const { t } = useI18n();
 
@@ -247,8 +248,8 @@ const contactTargets = computed(() =>
       key: 'restaurant',
       tel: telLink(props.job, 'restaurant'),
       whatsapp: whatsappLink(props.job, 'restaurant'),
-      callLabel: t('driver.callRestaurant'),
-      whatsappLabel: t('driver.whatsappRestaurant'),
+      callLabel: t(callLabelKey(props.job.business_type)),
+      whatsappLabel: t(whatsappLabelKey(props.job.business_type, 'driver.whatsappRestaurant')),
     },
   ].filter((x) => x.tel || x.whatsapp),
 );

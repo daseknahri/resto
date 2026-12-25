@@ -7043,6 +7043,9 @@ class MarketplaceMenuView(APIView):
                     from menu.shop_pricing import (
                         price_hidden_public as _mkt_price_hidden,
                     )
+                    from menu.pharmacy_guard import (
+                        selected_options_block_reason as _mkt_option_block,
+                    )
                     from menu.views import _profile_now as _mkt_profile_now
                     _mkt_menu_now = _mkt_profile_now(profile)
                     _mkt_menu_active_hh = _mkt_get_hh(_mkt_menu_now)
@@ -7107,7 +7110,13 @@ class MarketplaceMenuView(APIView):
                                         "image_url": getattr(opt, "image_url", "") or "",
                                         "is_available": opt.is_available,
                                     }
+                                    # Heavy43 C: medicine-named
+                                    # unselected variants are not
+                                    # displayed publicly with a price
+                                    # (moderation; selecting one was
+                                    # already refused at checkout).
                                     for opt in og.options.all()
+                                    if not _mkt_option_block([opt])
                                 ],
                             })
 
@@ -11942,6 +11951,25 @@ class DriverJobAcceptView(APIView):
                      "code": "order_not_confirmed"},
                     status=status.HTTP_409_CONFLICT,
                 )
+            # Heavy43 C: medicine dispatch re-check at accept -- a
+            # row renamed/flagged after owner confirm must not be
+            # claimed for delivery. Positive-read only (unreadable
+            # fails open, like the scheduled/pending guards above).
+            from accounts.dispatch import (
+                order_medicine_block_reason as _med_block_accept)
+            _med_reason = _med_block_accept(
+                job.tenant_id, job.order_number)
+            if _med_reason:
+                from menu.pharmacy_guard import (
+                    BLOCK_DETAILS as _MED_DETAILS_ACCEPT)
+                return Response(
+                    {"detail": _MED_DETAILS_ACCEPT.get(
+                        _med_reason,
+                        "This order cannot be dispatched."),
+                     "code": _med_reason},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
             # Next2-C self-dealing: a driver must never deliver their
             # OWN order (fake trip + self-rating + COD cash loop).
             # Positive read only — unreadable order fails open like the
@@ -13952,6 +13980,26 @@ class DriverJobStatusUpdateView(APIView):
                     return Response(
                         {"detail": "This order is already resolved.",
                          "code": f"order_{_ord_status}"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                # Heavy43 C: medicine re-check at pickup (the
+                # shop-to-driver handover) -- renamed/flagged after
+                # accept must not leave with the driver. Before the
+                # handover-code check so no code attempt is burned.
+                # Delivered/returned stay allowed: a driver already
+                # holding the goods must never be stranded.
+                from accounts.dispatch import (
+                    order_medicine_block_reason as _med_block_pickup)
+                _med_reason_pickup = _med_block_pickup(
+                    job.tenant_id, job.order_number)
+                if _med_reason_pickup:
+                    from menu.pharmacy_guard import (
+                        BLOCK_DETAILS as _MED_DETAILS_PICKUP)
+                    return Response(
+                        {"detail": _MED_DETAILS_PICKUP.get(
+                            _med_reason_pickup,
+                            "This order cannot be dispatched."),
+                         "code": _med_reason_pickup},
                         status=status.HTTP_409_CONFLICT,
                     )
                 from accounts.delivery_config import (

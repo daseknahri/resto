@@ -62,6 +62,31 @@ export function closedLabelKey(businessType) {
     : 'mktMenu.restaurantClosed';
 }
 
+/**
+ * Heavy43 C: shop contact labels. Customer/driver surfaces read
+ * "WhatsApp/Call/Contact the restaurant" for shop orders even
+ * though the payload already carries business_type. Shops reuse
+ * existing neutral copy (no new strings to translate); restaurant,
+ * cafe and blank/legacy keep the caller's restaurant key.
+ */
+export function whatsappLabelKey(businessType, restaurantKey) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'ownerCustomers.whatsappLabel'
+    : restaurantKey;
+}
+
+export function contactLabelKey(businessType, restaurantKey) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'common.contact'
+    : restaurantKey;
+}
+
+export function callLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'common.call'
+    : 'driver.callRestaurant';
+}
+
 export function ownerOrderLabelKey(businessType, variant) {
   const shop = isShopBusinessType((businessType || '').toLowerCase());
   if (variant === 'start') {
