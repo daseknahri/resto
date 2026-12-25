@@ -39,26 +39,57 @@ def _items_fingerprint(items) -> tuple:
 
     ``items`` entries may be request dicts ({slug, qty, option_ids}) or
     stored OrderItem-like objects/dicts ({dish_slug, qty, options:[{id}]}).
+
+    Next59 B fresh: int() coerced raw qty/option ids (True/1.9/"2"
+    collapsed onto a clean cart, garbage crashed the guard) and
+    str() coerced the slug. Only a clean lane value (real string
+    slug, positive int qty/id) canonicalises; anything else keys
+    as a distinct garbage lane and never crashes, so a garbage
+    replay never reads as the clean stored order.
     """
+    def _slug_key(value):
+        return (0, value) if isinstance(value, str) else \
+            (1, type(value).__name__, repr(value))
+
+    def _int_key(value):
+        if isinstance(value, int) and not isinstance(value, bool) \
+                and 1 <= value <= 2 ** 63 - 1:
+            return (0, value)
+        return (1, type(value).__name__, repr(value))
+
     out = []
     for it in items or []:
         if isinstance(it, dict):
-            slug = it.get("slug") or it.get("dish_slug") or ""
-            qty = it.get("qty") or 1
+            slug = it.get("slug")
+            if slug is None:
+                slug = it.get("dish_slug")
+            qty = it.get("qty", 1)
             option_ids = it.get("option_ids")
             if option_ids is None:
+                options = it.get("options") or []
                 option_ids = [
-                    o.get("id") for o in (it.get("options") or [])
+                    o.get("id") for o in options
                     if isinstance(o, dict) and o.get("id") is not None
-                ]
-        else:
-            slug = getattr(it, "dish_slug", "") or ""
-            qty = getattr(it, "qty", 1) or 1
+                ] if isinstance(options, (list, tuple)) else options
+        elif hasattr(it, "dish_slug") or hasattr(it, "qty"):
+            slug = getattr(it, "dish_slug", None)
+            qty = getattr(it, "qty", 1)
+            options = getattr(it, "options", None) or []
             option_ids = [
-                o.get("id") for o in (getattr(it, "options", None) or [])
+                o.get("id") for o in options
                 if isinstance(o, dict) and o.get("id") is not None
-            ]
-        out.append((str(slug), int(qty), tuple(sorted(int(o) for o in option_ids if o is not None))))
+            ] if isinstance(options, (list, tuple)) else options
+        else:
+            out.append(((1, type(it).__name__, repr(it)),
+                        (1, "missing", ""), ()))
+            continue
+        if isinstance(option_ids, (list, tuple)):
+            opt_key = tuple(sorted(
+                _int_key(o) for o in option_ids if o is not None))
+        else:
+            opt_key = ((1, type(option_ids).__name__,
+                        repr(option_ids)),)
+        out.append((_slug_key(slug), _int_key(qty), opt_key))
     return tuple(sorted(out))
 
 

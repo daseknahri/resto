@@ -12372,13 +12372,16 @@ def _strict_promo_max_uses(raw):
     UNLIMITED uses."""
     if raw is None or raw == "":
         return None, True
+    # Next59 B fresh: a >4300-digit string crashed int() and a
+    # >int32 value overflowed the PositiveIntegerField column.
     if isinstance(raw, bool):
         return None, False
     if isinstance(raw, int):
-        return (raw, True) if raw >= 1 else (None, False)
+        return (raw, True) if 1 <= raw <= 2 ** 31 - 1 else (None, False)
     if isinstance(raw, str):
         text = raw.strip()
-        if text.isascii() and text.isdigit() and int(text) >= 1:
+        if text and len(text) <= 10 and text.isascii() \
+                and text.isdigit() and 1 <= int(text) <= 2 ** 31 - 1:
             return int(text), True
     return None, False
 
