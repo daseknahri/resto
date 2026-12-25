@@ -811,6 +811,18 @@ def _idem_norm_money(value) -> str:
     if isinstance(value, bool) or not isinstance(
             value, (int, float, str, Decimal)):
         return f"bad:{_idem_bad_repr(value)}"
+    # Next71 B fresh: Decimal(str(...)) collapsed respelled string
+    # money -- underscore (1_0), exponent (1e1), Arabic-Indic/
+    # fullwidth digits -- onto the clean amount, so a same-key
+    # replay with a refusable respelled tip returned the first
+    # order. Respelled text fingerprints distinctly; plain
+    # spellings and JSON numbers still match.
+    if isinstance(value, str):
+        _text = value.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return f"bad:{_idem_bad_repr(value)}"
     try:
         amount = Decimal(str(value).strip())
         if not amount.is_finite() or amount != amount.quantize(
