@@ -222,7 +222,7 @@ class DriverAcceptMedicineTests(SimpleTestCase):
                       return_value={"id": 9, "status": "assigned"}), \
                 patch("accounts.views._notify_customer_milestone"), \
                 patch("accounts.dispatch.order_medicine_block_reason",
-                      return_value=block_reason, create=True), \
+                      return_value=block_reason), \
                 patch("django.db.transaction.atomic") as mock_atomic:
             mock_atomic.return_value.__enter__ = lambda s: None
             mock_atomic.return_value.__exit__ = lambda s, *a: None
