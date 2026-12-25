@@ -127,6 +127,15 @@ def _parse_coord(value, lo: float, hi: float) -> float | None:
     non-finite inputs (inf, NaN) to prevent corrupt coordinates reaching the DB."""
     if value is None or isinstance(value, bool):
         return None
+    # Heavy47 B: float() parsed respelled/underscore/exponent
+    # text onto a coordinate (delivery-fee distance, zone centre,
+    # driver destination) never typed in plain form. Plain
+    # decimal text only for strings; JSON numbers unchanged.
+    if isinstance(value, str):
+        import re as _re_coord
+
+        if not _re_coord.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return None
     try:
         f = float(value)
     except (TypeError, ValueError):
@@ -9622,10 +9631,16 @@ def _parse_flash_sale_discount(raw):
     # never typed in ASCII, bool/list/dict str()-coerced, and a
     # sub-cent percent (12.345) was silently rounded by the
     # decimal_places=2 column. Refuse all three shapes.
-    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)) \
-            or (isinstance(raw, str)
-                and (not raw.isascii() or "_" in raw)):
+    # Heavy47 B: exponent/shorthand spellings ("1e1" -> 10%,
+    # ".5", "10.") still parsed -- plain decimal text only for
+    # strings; JSON numbers unchanged.
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
         return None
+    if isinstance(raw, str):
+        import re as _re_flash
+
+        if not _re_flash.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", raw.strip()):
+            return None
     try:
         discount = Decimal(str(raw))
         if discount.is_finite() and 0 < discount <= 100 \
@@ -10880,6 +10895,13 @@ def _validate_radius(value):
     """
     if isinstance(value, bool):
         return None, "approx_radius_km must be a number."
+    # Heavy47 B: respelled/exponent radius text float()-parsed
+    # onto a delivery-zone radius never typed in plain form.
+    if isinstance(value, str):
+        import re as _re_radius
+
+        if not _re_radius.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return None, "approx_radius_km must be a number."
     try:
         radius = float(value)
     except (TypeError, ValueError):
@@ -10904,6 +10926,13 @@ def _valid_polygon(polygon) -> bool:
         lat, lng = pt.get("lat"), pt.get("lng")
         if isinstance(lat, bool) or isinstance(lng, bool):
             return False
+        # Heavy47 B: respelled/exponent polygon coords float()-
+        # parsed onto a delivery-zone boundary never typed plain.
+        import re as _re_poly
+
+        for _coord in (lat, lng):
+            if isinstance(_coord, str) and not _re_poly.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", _coord.strip()):
+                return False
         try:
             lat = float(lat)
             lng = float(lng)
@@ -12869,7 +12898,15 @@ class DriverDestinationView(APIView):
                 try:
                     if isinstance(data.get("radius_km"), bool):
                         raise ValueError("bool radius")
-                    radius = float(data.get("radius_km"))
+                    # Heavy47 B: respelled/exponent radius text
+                    # float()-parsed (see _validate_radius).
+                    _radius_raw = data.get("radius_km")
+                    if isinstance(_radius_raw, str):
+                        import re as _re_dradius
+
+                        if not _re_dradius.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", _radius_raw.strip()):
+                            raise ValueError("respelled radius")
+                    radius = float(_radius_raw)
                 except (TypeError, ValueError):
                     return Response(
                         {"detail": "radius_km must be a number.",
