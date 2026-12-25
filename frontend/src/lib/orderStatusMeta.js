@@ -1,4 +1,5 @@
 import { getDateTimeFormat } from "./intlFormatters";
+import { isShopBusinessType } from "./verticals";
 
 /**
  * Single source of truth for order-status chip and dot colors (staff surfaces) and
@@ -69,8 +70,18 @@ export const CUSTOMER_STATUS_I18N = {
   cancelled: "orderStatus.statusCancelled",
 };
 
-/** i18n key for a customer-facing order status (unknown → "Pending", as before). */
-export function customerStatusKey(status) {
+/**
+ * i18n key for a customer-facing order status (unknown → "Pending",
+ * as before). Heavy40 C: shops pack orders, kitchens prepare them --
+ * a shop customer reads the existing ownerOrders.statusPacking key
+ * (en/fr/ar already translated; ary falls back to FR) instead of
+ * "Preparing". Blank/restaurant/cafe wording is unchanged, and
+ * callers without a business_type keep the legacy label.
+ */
+export function customerStatusKey(status, businessType) {
+  if (status === "preparing" && isShopBusinessType(businessType)) {
+    return "ownerOrders.statusPacking";
+  }
   return CUSTOMER_STATUS_I18N[status] || "orderStatus.statusPending";
 }
 

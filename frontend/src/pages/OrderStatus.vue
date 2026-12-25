@@ -829,6 +829,9 @@ import { useToastStore } from "../stores/toast";
 import api from "../lib/api";
 import { getNumberFormat } from "../lib/intlFormatters";
 import { readTrackingToken, storeTrackingToken } from "../lib/trackingToken";
+import { customerStatusKey } from "../lib/orderStatusMeta";
+import { pickupLabelKey } from "../lib/deliveryVocab";
+import { isShopBusinessType } from "../lib/verticals";
 
 const props = defineProps({
   orderNumber: { type: String, required: true },
@@ -1057,7 +1060,7 @@ const statusSteps = computed(() => {
       : []),
     { value: "pending", label: t("orderStatus.statusPending") },
     { value: "confirmed", label: t("orderStatus.statusConfirmed") },
-    { value: "preparing", label: t("orderStatus.statusPreparing") },
+    { value: "preparing", label: t(customerStatusKey("preparing", orderData.value?.business_type)) },
   ];
   if (ft === "delivery") {
     return [
@@ -1103,7 +1106,13 @@ const statusHint = computed(() => {
   const s = orderData.value?.status;
   if (s === 'pending') return t('orderStatus.hintPending');
   if (s === 'confirmed') return t('orderStatus.hintConfirmed');
-  if (s === 'preparing') return t('orderStatus.hintPreparing');
+  if (s === 'preparing') {
+    // Heavy40 C: shop hint reuses deliveryVocab store/pharmacy
+    // wording; kitchens keep the existing hint.
+    return isShopBusinessType(orderData.value?.business_type)
+      ? t(pickupLabelKey(orderData.value?.business_type, "preparing"))
+      : t('orderStatus.hintPreparing');
+  }
   if (s === 'out_for_delivery') return t('orderStatus.hintOutForDelivery');
   return null;
 });
@@ -1245,6 +1254,9 @@ const statusLabel = (s) => {
   // "Ready" is fulfillment-specific: a delivery order that's ready is waiting to
   // be dispatched (not "Ready for pickup"), and a served dine-in bill reads
   // "Served" — keep the pill/aria in step with the timeline node labels.
+  if (s === "preparing") {
+    return t(customerStatusKey(s, orderData.value?.business_type));
+  }
   if (s === "ready") {
     const ft = orderData.value?.fulfillment_type;
     if (ft === "delivery") return t("orderStatus.stepReadyDispatch");
@@ -1255,7 +1267,7 @@ const statusLabel = (s) => {
     scheduled: t("orderStatus.statusScheduled"),
     pending: t("orderStatus.statusPending"),
     confirmed: t("orderStatus.statusConfirmed"),
-    preparing: t("orderStatus.statusPreparing"),
+    preparing: t(customerStatusKey("preparing", orderData.value?.business_type)),
     out_for_delivery: t("orderStatus.stepOutForDelivery"),
     completed: t("orderStatus.statusCompleted"),
     cancelled: t("orderStatus.statusCancelled"),
@@ -1408,6 +1420,7 @@ const fetchStatus = async () => {
         );
         orderData.value = {
           order_number: props.orderNumber, status: track.data.status,
+          business_type: track.data.business_type,
           fulfillment_type: "delivery", delivery: track.data,
         };
         notFound.value = false;

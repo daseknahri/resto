@@ -573,6 +573,23 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
     if group_err:
         return None, None, group_err
 
+    # Heavy40 C: a medicine named only as the selected variant
+    # under a generic product must never be priced into an order
+    # (law 17-04). This helper is the shared selected-option lane
+    # for direct / marketplace / WhatsApp / intent / staff-append,
+    # so the refusal covers every priced path at once.
+    from menu.pharmacy_guard import (
+        BLOCK_DETAILS as _MED_DETAILS,
+        selected_options_block_reason as _selected_block,
+    )
+    _med_block = _selected_block(bound_options)
+    if _med_block:
+        return None, None, {
+            "detail": _MED_DETAILS[_med_block],
+            "code": _med_block,
+            "dish_slug": dish.slug,
+        }
+
     # Heavy24 A variant stock/availability: a sold-out or disabled variant
     # (size/colour) blocks the line even when the parent product has stock.
     for opt in bound_options:

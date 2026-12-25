@@ -203,6 +203,37 @@ def medicine_block_reason(dish):
     return None
 
 
+def selected_options_block_reason(options):
+    """MEDICINE_CODE when a SELECTED variant/option is a medicine.
+
+    Heavy40 C: the dish-level guard judged only the product, so a
+    medicine named as the chosen variant under a generic product
+    ("Boite 30", variant "Doliprane 1000", or brand-only) sold on
+    every path. Options may be DishOption rows or snapshot dicts;
+    name, name_i18n and brand are judged with the same lexicon.
+    Unselected variants are not judged -- they are not transacted.
+    """
+    try:
+        for opt in options or []:
+            if isinstance(opt, dict):
+                name = opt.get("name")
+                name_i18n = opt.get("name_i18n")
+                brand = opt.get("brand")
+            else:
+                name = getattr(opt, "name", "")
+                name_i18n = getattr(opt, "name_i18n", None)
+                brand = getattr(opt, "brand", "")
+            if _text_is_medicine(name) or _text_is_medicine(brand):
+                return MEDICINE_CODE
+            if isinstance(name_i18n, dict):
+                for value in name_i18n.values():
+                    if _text_is_medicine(value):
+                        return MEDICINE_CODE
+    except Exception:
+        return None
+    return None
+
+
 def product_block_reason(dish, *, today=None):
     """First online-sale block code for this product, or None.
 

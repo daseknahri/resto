@@ -3342,6 +3342,18 @@ class OrderHandoffView(APIView):
                 dish, unique_option_ids, options_by_id, base_unit_price,
             )
             if line_err:
+                # Heavy40 C: a medicine selected as a variant gets
+                # the same information-only WhatsApp line as a
+                # dish-level medicine (no qty/price/total), not a
+                # failed quote for the whole cart.
+                if line_err.get("code") == "medicine_not_sold_online":
+                    quote_lines += 1
+                    if currency is None:
+                        currency = dish.currency or "USD"
+                    _info = L.get("medicine_info")
+                    lines.append(
+                        f"- {dish.name} ({_info or 'information only'})")
+                    continue
                 return Response(line_err, status=status.HTTP_400_BAD_REQUEST)
             # Heavy35 C Magic R1: pack minimum/step on the WhatsApp
             # path too -- direct checkout refuses below-pack/off-step
@@ -6151,8 +6163,15 @@ class CustomerOrderStatusView(APIView):
         receipt_message = ""
         vat_fields = {}
         tenant_phone = ""
+        # Heavy40 C: customer shop vocabulary -- the status page
+        # reads "Packing" for shops, "Preparing" for kitchens.
+        # business_type is the tenant's public type (like
+        # tenant_phone), safe on this AllowAny endpoint.
+        business_type = "restaurant"
         try:
             _profile = request.tenant.profile
+            business_type = (
+                getattr(_profile, "business_type", "") or "restaurant")
             receipt_message = getattr(_profile, "receipt_message", "") or ""
             # The contact phone lives on Profile, NOT on the django-tenants Tenant model
             # (Tenant has no `phone` field), so read it from the profile just loaded.
@@ -6276,6 +6295,7 @@ class CustomerOrderStatusView(APIView):
         resp = {
             "order_number": order.order_number,
             "status": order.status,
+            "business_type": business_type,
             "delivery_proof_photo_url": _proof_url,
             "confirmation_state": getattr(order, "confirmation_state", "none"),
             "is_guest_cod": bool(getattr(order, "is_guest_cod", False)),
@@ -6368,7 +6388,8 @@ class CustomerOrderStatusView(APIView):
             # address, rating, owner note, loyalty/promo financials,
             # wallet balance or delivery data.
             _p_allowed = {
-                "order_number", "status", "fulfillment_type",
+                "order_number", "status", "business_type",
+                "fulfillment_type",
                 "confirmation_state", "is_guest_cod", "confirm_state",
                 "table_slug", "table_label", "total", "currency",
                 "payment_status", "requires_prepayment",
@@ -6382,7 +6403,8 @@ class CustomerOrderStatusView(APIView):
             # strip PII, items, and financials — leave only status, timing, and the
             # restaurant's own public contact info so a "track my order" link still works.
             _allowed = {
-                "order_number", "status", "fulfillment_type", "requires_prepayment",
+                "order_number", "status", "business_type",
+                "fulfillment_type", "requires_prepayment",
                 "estimated_ready_minutes", "estimated_ready_at",
                 "status_updated_at", "created_at",
                 "receipt_message", "tenant_phone",
@@ -6636,10 +6658,18 @@ class CustomerOrdersByPhoneView(APIView):
             .order_by("-created_at")[:20]
         )
 
+        # Heavy40 C: per-row shop vocabulary on FindMyOrder.
+        try:
+            _by_phone_bt = (
+                getattr(request.tenant.profile, "business_type", "")
+                or "restaurant")
+        except Exception:
+            _by_phone_bt = "restaurant"
         results = []
         for order in orders:
             row = {
                 "status": order.status,
+                "business_type": _by_phone_bt,
                 "fulfillment_type": order.fulfillment_type,
                 "items_count": sum(i.qty for i in order.items.all() if not i.is_voided),
                 "created_at": order.created_at.isoformat(),
@@ -6709,9 +6739,23 @@ def _send_order_status_email(order, tenant, new_status: str) -> None:
         if order.customer and not getattr(order.customer, "notify_order_updates", True):
             return
 
+        # Heavy40 C: shops pack, kitchens prepare (same split as
+        # the owner/customer status labels).
+        try:
+            from accounts.verticals import (
+                FOOD as _FOOD_VERTICAL,
+                vertical_for_business_type as _vertical_for,
+            )
+            _is_shop_tenant = _vertical_for(
+                getattr(getattr(tenant, "profile", None),
+                        "business_type", "")) != _FOOD_VERTICAL
+        except Exception:
+            _is_shop_tenant = False
         status_labels = {
             Order.Status.CONFIRMED: "confirmed",
-            Order.Status.PREPARING: "being prepared",
+            Order.Status.PREPARING: (
+                "being packed" if _is_shop_tenant
+                else "being prepared"),
             Order.Status.READY: "ready",
             Order.Status.OUT_FOR_DELIVERY: "out for delivery",
             Order.Status.COMPLETED: "completed",
@@ -6745,13 +6789,19 @@ def _send_order_status_email(order, tenant, new_status: str) -> None:
         if new_status == Order.Status.CANCELLED and getattr(order, "cancel_reason", ""):
             _CANCEL_REASON_PHRASES = {
                 Order.CancelReason.OUT_OF_STOCK: "an item was out of stock",
-                Order.CancelReason.TOO_BUSY: "the restaurant was too busy to take it",
+                Order.CancelReason.TOO_BUSY: (
+                    "the business was too busy to take it"
+                    if _is_shop_tenant
+                    else "the restaurant was too busy to take it"),
                 Order.CancelReason.CLOSING_SOON: "the restaurant was closing soon",
                 Order.CancelReason.ITEM_UNAVAILABLE: "an item was unavailable",
                 Order.CancelReason.ADDRESS_ISSUE: "there was an issue with the delivery address",
                 Order.CancelReason.CUSTOMER_REQUEST: "it was cancelled at the customer's request",
                 Order.CancelReason.CONFIRMATION_FAILED: "we could not reach you to confirm it",
-                Order.CancelReason.NO_RESPONSE: "the restaurant did not confirm it in time",
+                Order.CancelReason.NO_RESPONSE: (
+                    "the business did not confirm it in time"
+                    if _is_shop_tenant
+                    else "the restaurant did not confirm it in time"),
                 Order.CancelReason.OTHER: "of an issue on our end",
             }
             _reason_phrase = _CANCEL_REASON_PHRASES.get(order.cancel_reason)
