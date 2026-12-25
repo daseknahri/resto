@@ -69,6 +69,19 @@ def _finite_positive_expr(field):
 def _row_money(value) -> Decimal:
     if isinstance(value, bool):
         return _ZERO
+    # Next73 C fresh (next72 residual): Decimal(str(...)) coerced
+    # respelled stored cash text (underscore 1_0, exponent 1e1,
+    # Arabic-Indic/fullwidth digits), so drifted cash counted in
+    # the FIFO oldest-outstanding read behind the overdue block
+    # while driver_service (next72) already reads respelled
+    # stored money as 0. Plain decimal text only for string
+    # values; numbers/Decimal unchanged.
+    if isinstance(value, str):
+        _text = value.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return _ZERO
     try:
         amount = Decimal(str(value if value is not None else "0"))
     except Exception:
