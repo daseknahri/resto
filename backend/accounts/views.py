@@ -10053,8 +10053,19 @@ def _validate_fee_tiers(tiers):
         if isinstance(value, (int, float)):
             number = float(value)
         elif isinstance(value, str):
+            # Next68 C fresh (next67 residual): float() coerced
+            # respelled text -- underscore (1_0), exponent (1e1),
+            # Arabic-Indic/fullwidth digits -- setting the tier
+            # customers are charged / drivers auto-paid from at a
+            # number never typed in plain form. Plain decimal
+            # text only for string numbers; JSON numbers unchanged.
+            _text = value.strip()
+            _body = _text[1:] if _text[:1] in "+-" else _text
+            if not _text.isascii() or _body.count(".") > 1 \
+                    or not _body.replace(".", "", 1).isdigit():
+                return None
             try:
-                number = float(value.strip())
+                number = float(_text)
             except ValueError:
                 return None
         else:
@@ -10076,6 +10087,16 @@ def _validate_fee_tiers(tiers):
             return None, f"fee_tiers[{i}].fee is required."
         fee = _num(tier["fee"])
         if fee is None:
+            return None, f"fee_tiers[{i}].fee must be a number."
+        # Next68 C fresh: a sub-cent fee (10.005) was stored as a
+        # float for the auto-fee lane to round -- exact 2dp money
+        # only, like explicit admin fee/payout (next67).
+        from decimal import Decimal as _Dec, InvalidOperation as _Inv
+        try:
+            _fee_dec = _Dec(str(tier["fee"]).strip())
+            if _fee_dec != _fee_dec.quantize(_Dec("0.01")):
+                return None, f"fee_tiers[{i}].fee must be a number."
+        except (_Inv, ValueError, TypeError):
             return None, f"fee_tiers[{i}].fee must be a number."
         if fee < 0:
             return None, f"fee_tiers[{i}].fee must be 0 or more."
