@@ -4571,6 +4571,12 @@ class PlaceOrderView(APIView):
     throttle_classes = [PlaceOrderThrottle]
 
     def post(self, request, *args, **kwargs):
+        # Heavy49 B: a non-text idempotency_key str()-coerced onto
+        # the typed key's dedup lane (123 aliased "123", ["k"]
+        # stored "['k']"); refuse like mark-paid (heavy43 B).
+        _bad = _bad_text_field(request, "idempotency_key")
+        if _bad is not None:
+            return _bad
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved.", "code": "tenant_missing"}, status=status.HTTP_400_BAD_REQUEST)
@@ -8354,6 +8360,12 @@ class StaffAppendOrderItemsView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # Heavy49 B: non-text key aliased the typed dedup lane
+        # (see PlaceOrderView); refuse before the order lookup.
+        _bad = _bad_text_field(request, "idempotency_key")
+        if _bad is not None:
+            return _bad
+
         order = Order.objects.prefetch_related("items").filter(pk=order_id).first()
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
@@ -10966,10 +10978,13 @@ class StaffOrderPaymentView(APIView):
                 # card tenders elsewhere refuse sub-cent (next8).
                 if isinstance(raw_amount, bool) or (
                         isinstance(raw_amount, str)
-                        and (not raw_amount.isascii()
-                             or "_" in raw_amount)):
+                        and not re.fullmatch(
+                            r"[+-]?[0-9]+(\.[0-9]+)?",
+                            raw_amount.strip())):
                     # Heavy37 B: respelled tender recorded cash/card
                     # never typed in ASCII (heavy36 B shape).
+                    # Heavy49 B: exponent/shorthand too -- plain
+                    # decimal text only (house regex).
                     raise ValueError("bool amount")
                 _parsed_amount = Decimal(str(raw_amount))
                 if not _parsed_amount.is_finite() or \
@@ -13504,16 +13519,17 @@ def _strict_promo_decimal(raw):
     from decimal import Decimal as _Dec, InvalidOperation
 
     # Heavy36 B: unicode/underscore digit spellings refuse.
-    if isinstance(raw, bool) or isinstance(raw, (list, dict)) or (
-            isinstance(raw, str)
-            and (not raw.isascii() or "_" in raw)):
-        return None
     # Next60 B fresh: quantize() silently repriced sub-cent promo
     # money (10.005 -> 10.00, 999999.991 -> 999999.99 inside the
     # bound check) -- the sub-cent family closed at other money
     # doors, missed here. Decimal() also accepted underscore /
     # non-ASCII digit text as money. Refuse, never round/coerce.
-    if isinstance(raw, str) and ("_" in raw or not raw.isascii()):
+    # Heavy49 B: exponent/shorthand promo money too -- plain
+    # decimal text only (house regex); JSON numbers unchanged.
+    if isinstance(raw, bool) or isinstance(raw, (list, dict)) or (
+            isinstance(raw, str)
+            and not re.fullmatch(
+                r"[+-]?[0-9]+(\.[0-9]+)?", raw.strip())):
         return None
     try:
         parsed = _Dec(str(raw))
@@ -15101,6 +15117,12 @@ class OwnerOrderStatusUpdateView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # Heavy49 B: non-text key aliased the typed dedup lane
+        # (see PlaceOrderView); refuse before any order lookup.
+        _bad = _bad_text_field(request, "idempotency_key")
+        if _bad is not None:
+            return _bad
+
         # R10-05: staff actors may not advance an order from another branch
         # (the waiter store drives this endpoint as staff). Checked up front
         # so the idempotency fast path below cannot leak a foreign branch's state.
@@ -16361,8 +16383,10 @@ class OwnerOrderMarkPaidView(APIView):
                 # sibling lanes refuse; this parser was missed).
                 if isinstance(_cash_raw, bool) or (
                         isinstance(_cash_raw, str)
-                        and (not _cash_raw.isascii()
-                             or "_" in _cash_raw)):
+                        and not re.fullmatch(
+                            r"[+-]?[0-9]+(\.[0-9]+)?",
+                            _cash_raw.strip())):
+                    # Heavy49 B: exponent/shorthand tender too.
                     raise ValueError("bool amount")
                 _cash_amount = Decimal(str(_cash_raw))
                 if not _cash_amount.is_finite():
@@ -16397,8 +16421,10 @@ class OwnerOrderMarkPaidView(APIView):
                 # Heavy43 B: same respelling refusal as cash leg.
                 if isinstance(_card_raw, bool) or (
                         isinstance(_card_raw, str)
-                        and (not _card_raw.isascii()
-                             or "_" in _card_raw)):
+                        and not re.fullmatch(
+                            r"[+-]?[0-9]+(\.[0-9]+)?",
+                            _card_raw.strip())):
+                    # Heavy49 B: exponent/shorthand tender too.
                     raise ValueError("bool amount")
                 _card_amount = Decimal(str(_card_raw))
                 if not _card_amount.is_finite():
@@ -18510,9 +18536,12 @@ class DishBulkPriceUpdateView(APIView):
         if isinstance(_raw_value, bool) or isinstance(
                 _raw_value, (list, tuple, dict)) or (
                 isinstance(_raw_value, str)
-                and (not _raw_value.isascii() or "_" in _raw_value)):
+                and not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", _raw_value.strip())):
             # Heavy37 B: unicode/underscore value repriced the menu
             # by a percent/flat amount never typed in ASCII.
+            # Heavy49 B: exponent/shorthand too -- plain decimal
+            # text only (house regex).
             return Response({"detail": "value must be a number."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             _parsed_value = Decimal(str(_raw_value).strip())
@@ -21073,10 +21102,13 @@ class OwnerLoyaltyView(APIView):
 
         def _strict_dec(raw, low, high, quantum):
             # Heavy36 B: unicode/underscore digit spellings refuse.
+            # Heavy49 B: exponent/shorthand points_value /
+            # multiplier too -- plain decimal text only.
             if isinstance(raw, bool) or not isinstance(
                     raw, (int, float, str)) or (
                     isinstance(raw, str)
-                    and (not raw.isascii() or "_" in raw)):
+                    and not re.fullmatch(
+                        r"[+-]?[0-9]+(\.[0-9]+)?", raw.strip())):
                 return None
             try:
                 parsed = _Dec(str(raw).strip())
@@ -21773,7 +21805,10 @@ def _import_menu_rows(reader, default_super_cat, published=True):
             # onto a price never typed in ASCII (photo-import
             # sibling refuses both, heavy37/next34 B). The row
             # skips with the existing invalid-price error.
-            if not price_raw.isascii() or "_" in price_raw:
+            # Heavy49 B: exponent/shorthand CSV price too --
+            # plain decimal text only (house regex).
+            if not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", price_raw):
                 raise ValueError("respelled price")
             parsed_price = _Dec(price_raw)
             if not parsed_price.is_finite() or \
@@ -23050,7 +23085,10 @@ class OwnerWalletChargeView(APIView):
             # refuse; wallet OFF incl. legacy, no lane enabled).
             if isinstance(_raw_amt, bool) or (
                     isinstance(_raw_amt, str)
-                    and (not _raw_amt.isascii() or "_" in _raw_amt)):
+                    and not re.fullmatch(
+                        r"[+-]?[0-9]+(\.[0-9]+)?",
+                        _raw_amt.strip())):
+                # Heavy49 B: exponent/shorthand charge too.
                 raise InvalidOperation("bool amount")
             _parsed_amt = _Dec(str(_raw_amt))
             if not _parsed_amt.is_finite() or \
@@ -23873,8 +23911,10 @@ class OwnerWalletTopupView(APIView):
             # Heavy43 B: same respelling refusal as charge lane.
             if isinstance(raw_amount, bool) or (
                     isinstance(raw_amount, str)
-                    and (not raw_amount.isascii()
-                         or "_" in raw_amount)):
+                    and not re.fullmatch(
+                        r"[+-]?[0-9]+(\.[0-9]+)?",
+                        raw_amount.strip())):
+                # Heavy49 B: exponent/shorthand topup too.
                 raise InvalidOperation("bool amount")
             _parsed_topup = _Dec(str(raw_amount))
             if not _parsed_topup.is_finite() or \
@@ -24765,8 +24805,10 @@ class OwnerIngredientAdjustView(APIView):
         _raw_delta = request.data.get("delta", 0)
         if isinstance(_raw_delta, bool) or (
                 isinstance(_raw_delta, str)
-                and (not _raw_delta.isascii() or "_" in _raw_delta)):
+                and not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", _raw_delta.strip())):
             # Heavy37 B: True moved 1 unit of stock; respellings too.
+            # Heavy49 B: exponent/shorthand delta too.
             return Response({"detail": "Invalid delta value."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             delta = Decimal(str(_raw_delta))
@@ -24830,7 +24872,9 @@ class OwnerDishRecipeView(APIView):
         _raw_qty = request.data.get("quantity", 0)
         if isinstance(_raw_qty, bool) or (
                 isinstance(_raw_qty, str)
-                and (not _raw_qty.isascii() or "_" in _raw_qty)):
+                and not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", _raw_qty.strip())):
+            # Heavy49 B: exponent/shorthand quantity too.
             return Response({"detail": "Invalid quantity."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             quantity = Decimal(str(_raw_qty))
@@ -25121,8 +25165,10 @@ class DrawerOpenView(APIView):
             if isinstance(opening_float_raw, bool) or not isinstance(
                     opening_float_raw, (int, float, str)) or (
                     isinstance(opening_float_raw, str)
-                    and (not opening_float_raw.isascii()
-                         or "_" in opening_float_raw)):
+                    and not re.fullmatch(
+                        r"[+-]?[0-9]+(\.[0-9]+)?",
+                        opening_float_raw.strip())):
+                # Heavy49 B: exponent/shorthand float too.
                 raise ValueError("bad type")
             opening_float = Decimal(str(opening_float_raw).strip())
             if (not opening_float.is_finite()
@@ -25467,8 +25513,10 @@ class DrawerCloseView(APIView):
             if isinstance(counted_raw, bool) or not isinstance(
                     counted_raw, (int, float, str)) or (
                     isinstance(counted_raw, str)
-                    and (not counted_raw.isascii()
-                         or "_" in counted_raw)):
+                    and not re.fullmatch(
+                        r"[+-]?[0-9]+(\.[0-9]+)?",
+                        counted_raw.strip())):
+                # Heavy49 B: exponent/shorthand counted total too.
                 raise ValueError("bad type")
             counted_total = Decimal(str(counted_raw).strip())
             if (not counted_total.is_finite()

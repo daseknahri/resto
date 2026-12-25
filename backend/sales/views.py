@@ -520,9 +520,13 @@ def _settings_shop_dish_values(raw_dish, where):
         if value is None:
             return None
         # Heavy36 B: unicode/underscore digit spellings refuse.
+        # Heavy49 B: exponent/shorthand too (cost_price / weight
+        # knobs) -- plain decimal text only (house regex, the
+        # _money sibling shape); JSON numbers unchanged.
         if isinstance(value, bool) or not isinstance(value, (int, float, str)) or (
                 isinstance(value, str)
-                and (not value.isascii() or "_" in value)):
+                and not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", value.strip())):
             raise ValueError(f"{where}.{field} must be a number.")
         try:
             amount = Decimal(str(value).strip())
@@ -714,10 +718,13 @@ def _settings_shop_option_values(raw_option, where, group_count):
         # sweep missed -- Decimal() parsed Arabic-Indic digits and
         # "1_2.50" onto a variant price never typed in ASCII
         # (dish price / price_delta already refused via _money).
+        # Heavy49 B: exponent/shorthand variant price too --
+        # plain decimal text only (house regex).
         if isinstance(absolute, bool) or not isinstance(
                 absolute, (int, float, str)) or (
                 isinstance(absolute, str)
-                and (not absolute.isascii() or "_" in absolute)):
+                and not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", absolute.strip())):
             raise ValueError(f"{where}.price_absolute must be a number.")
         try:
             absolute = Decimal(str(absolute).strip())

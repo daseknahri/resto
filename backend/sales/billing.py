@@ -1855,10 +1855,11 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
         # at a tender never typed in plain form. Plain decimal
         # text only for string tenders; JSON numbers unchanged.
         if isinstance(amount, str):
-            _text = amount.strip()
-            _body = _text[1:] if _text[:1] in "+-" else _text
-            if not _text.isascii() or _body.count(".") > 1 \
-                    or not _body.replace(".", "", 1).isdigit():
+            # Heavy49 B: the next68 guard still accepted the
+            # ".5" / "10." shorthand -- plain decimal text only
+            # (house regex, heal-invoice sibling shape).
+            if not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", amount.strip()):
                 raise ValueError("Payment amount must be a number.")
         try:
             amount_dec = Decimal(str(amount))
