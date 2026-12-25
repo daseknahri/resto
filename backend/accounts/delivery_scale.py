@@ -27,10 +27,27 @@ _ZERO = Decimal("0.00")
 
 
 def _money(value) -> Decimal:
+    # Next71 C fresh (next70 residual): bare Decimal(str(...))
+    # counted respelled stored cash text (1_0, 1e1, Arabic-Indic/
+    # fullwidth digits) toward the driver cash cap, a negative
+    # expected-cash row reduced the projected sum (widening the
+    # hard cap), and NaN made candidate_cash > 0 false so the cap
+    # check was skipped. Mirror cash_service._row_money plus
+    # plain-text: only finite positive plain money counts.
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return _ZERO
+    if isinstance(value, str):
+        _text = value.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return _ZERO
     try:
-        return Decimal(str(value or "0"))
+        amount = Decimal(str(value or "0"))
     except Exception:
         return _ZERO
+    return amount if amount.is_finite() and amount > 0 else _ZERO
 
 
 def _haversine(lat1, lng1, lat2, lng2):
