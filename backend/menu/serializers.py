@@ -656,7 +656,8 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
                 # Category judged only when loaded (probe above).
                 from .visibility import combo_component_unorderable
                 if combo_component_unorderable(
-                        probe, now_local=self._schedule_now_local()):
+                        probe, now_local=self._schedule_now_local(),
+                        qty=qty):
                     return True
                 if product_block_reason(probe):
                     return True

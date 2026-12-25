@@ -416,7 +416,9 @@ def _combo_component_unavailable(dish, now_local=None) -> bool:
         from menu.visibility import combo_component_unorderable
         for cc in comps:
             comp = cc.component
-            if combo_component_unorderable(comp, now_local=now_local):
+            if combo_component_unorderable(
+                    comp, now_local=now_local,
+                    qty=getattr(cc, "qty", 1) or 1):
                 return True
             if comp.stock_qty is not None and comp.stock_qty <= 0:
                 return True

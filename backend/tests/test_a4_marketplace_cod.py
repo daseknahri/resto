@@ -10,7 +10,8 @@ Covered:
   * a NON-eligible customer choosing cash still hits the wallet requirement
     (402 wallet_insufficient when the balance is short);
   * a scheduled order ignores cash and stays prepaid (402 when wallet short);
-  * the marketplace menu payload exposes cod_enabled / cod_eligible.
+  * the marketplace menu payload exposes cod_eligible (heavy53 C:
+    the owner cod_enabled toggle no longer ships publicly).
 
 All tests are unit-level (SimpleTestCase + mocks — no real DB or schema switch).
 The view imports its models at function scope INSIDE schema_context, so we inject
@@ -742,13 +743,13 @@ class MarketplaceMenuCodExposureTests(SimpleTestCase):
     def test_menu_payload_includes_cod_fields_eligible(self):
         resp = self._run(cod_enabled=True, cod_eligible=True, customer_id=7)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertIn("cod_enabled", resp.data)
+        # Heavy53 C: owner cod_enabled toggle no longer ships.
+        self.assertNotIn("cod_enabled", resp.data)
         self.assertIn("cod_eligible", resp.data)
-        self.assertTrue(resp.data["cod_enabled"])
         self.assertTrue(resp.data["cod_eligible"])
 
     def test_menu_payload_cod_fields_false_when_disabled(self):
         resp = self._run(cod_enabled=False, cod_eligible=False, customer_id=None)
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertFalse(resp.data["cod_enabled"])
+        self.assertNotIn("cod_enabled", resp.data)
         self.assertFalse(resp.data["cod_eligible"])

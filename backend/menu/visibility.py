@@ -28,7 +28,7 @@ CUSTOMER_VISIBLE_DISH_FILTER = {
 }
 
 
-def combo_component_unorderable(comp, now_local=None) -> bool:
+def combo_component_unorderable(comp, now_local=None, qty=1) -> bool:
     """Heavy52 C: True when a combo component is not orderable online
     as itself, so the combo must not transact at its fixed price.
 
@@ -39,7 +39,11 @@ def combo_component_unorderable(comp, now_local=None) -> bool:
     category stays unjudged rather than querying), quote/service/
     on-request request-only selling modes, and a schedule-closed
     component at ``now_local`` (None = schedule lane off, matching
-    resolve_available_dishes' opt-in). Stock quantity and medicine/
+    resolve_available_dishes' opt-in). Heavy53 C: a pack-min/step
+    component below its pack rule at the per-combo ``qty`` (B2B
+    pack 12 inside a combo at qty 1 bypassed the pack rule the
+    component itself enforces; weight components stay the design
+    residual). Stock quantity and medicine/
     expiry/age stay with the callers (qty / product_block_reason).
     Defensive: malformed rows degrade to orderable.
     """
@@ -63,9 +67,17 @@ def combo_component_unorderable(comp, now_local=None) -> bool:
                 if getattr(section, "is_temporarily_disabled", False):
                     return True
         from menu.shop_pricing import (
-            is_price_on_request, is_quote_mode)
+            is_price_on_request, is_quote_mode, is_weight_mode,
+            validate_pack_qty)
         if is_quote_mode(comp) or is_price_on_request(comp):
             return True
+        if not is_weight_mode(comp) and (
+                getattr(comp, "pack_min_qty", None) is not None
+                or getattr(comp, "pack_step_qty", None) is not None):
+            try:
+                validate_pack_qty(comp, qty)
+            except Exception:
+                return True
         if now_local is not None:
             schedule = getattr(comp, "availability_schedule", None)
             if isinstance(schedule, dict) and schedule:

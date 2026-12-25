@@ -1041,7 +1041,7 @@ import { pickBestAutoPromo, promoDiscountAmount, promoMeetsMinimum } from '../li
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { storeTrackingToken, trackingQuery } from '../lib/trackingToken';
 import { isQuoteLine } from '../lib/shopCatalog';
-import { catalogUnavailableLabelKey, contactMissingLabelKey, guestCodBodyKey, unpublishedCatalogLabelKey, walletUnavailableLabelKey, whatsappConfirmNoteKey, whatsappContactKey } from '../lib/deliveryVocab';
+import { catalogUnavailableLabelKey, checkoutErrorLabelKey, contactMissingLabelKey, deliveryOutOfRangeLabelKey, guestCodBodyKey, orderingPausedLabelKey, unpublishedCatalogLabelKey, walletUnavailableLabelKey, whatsappConfirmNoteKey, whatsappContactKey } from '../lib/deliveryVocab';
 import { useVocabulary } from '../composables/useVocabulary';
 
 const router = useRouter();
@@ -2575,10 +2575,10 @@ const mapOrderApiError = (err, fallback) => {
     const minimum = data?.minimum ? formatPrice(Number(data.minimum)) : '';
     return minimum
       ? t('cartPage.deliveryMinOrderNotMet', { amount: minimum })
-      : t('cartPage.genericCheckoutError');
+      : t(checkoutErrorLabelKey(tenant.businessType));
   }
   if (code === 'delivery_out_of_range') {
-    return t('cartPage.deliveryOutOfRangeError');
+    return t(deliveryOutOfRangeLabelKey(tenant.businessType));
   }
   // Store B pharmacy guardrails: medicines / expired / age-restricted
   // products are refused server-side on every online channel.
@@ -2600,7 +2600,7 @@ const mapOrderApiError = (err, fallback) => {
     const resumeAt = typeof data?.resume_at === 'string' ? formatDateTime(data.resume_at, { dateStyle: undefined, timeStyle: 'short' }) : '';
     return resumeAt
       ? t('cartPage.orderingPausedUntil', { time: resumeAt })
-      : t('cartPage.orderingPaused');
+      : t(orderingPausedLabelKey(tenant.businessType));
   }
   if (code === 'dine_in_unavailable') {
     return t('cartPage.dineInUnavailable');
@@ -2608,7 +2608,7 @@ const mapOrderApiError = (err, fallback) => {
   // C-07: the call sites pass a contextual fallback (unable to start checkout /
   // prepare the WhatsApp order / place the order) — it wins over the internal
   // generic when provided.
-  return fallback || t('cartPage.genericCheckoutError');
+  return fallback || t(checkoutErrorLabelKey(tenant.businessType));
 };
 
 const removeUnavailable = () => {

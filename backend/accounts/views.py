@@ -7183,7 +7183,7 @@ def _mkt_apply_live_dish_flags(body: dict, profile) -> None:
             # quote/on-request component lanes (shared predicate).
             if comp is None \
                     or combo_component_unorderable(
-                        comp, now_local=now_local) \
+                        comp, now_local=now_local, qty=qty) \
                     or (comp.stock_qty is not None
                         and comp.stock_qty < qty) \
                     or product_block_reason(comp):
@@ -7507,9 +7507,12 @@ class MarketplaceMenuView(APIView):
                     from menu.prep_eta import prep_eta_range as _mkt_prep_eta_range
                     _mkt_prep_min, _mkt_prep_max = _mkt_prep_eta_range(profile)
 
-                    # cod_enabled is the OWNER's toggle (same for every shopper) → cacheable.
+                    # Heavy53 C: cod_enabled is the OWNER's toggle --
+                    # heavy52 removed it from public meta and no FE
+                    # surface reads it here either (cod_eligible /
+                    # guest_cod_enabled are authoritative), so it
+                    # no longer ships to anonymous callers.
                     # cod_eligible is PER-CUSTOMER → defaulted False here, set live per request.
-                    cod_enabled = bool(getattr(profile, "cod_enabled", False))
 
                     return {
                         "slug": tenant.slug,
@@ -7542,7 +7545,6 @@ class MarketplaceMenuView(APIView):
                         "is_open": _compute_is_open_now(profile),
                         "business_hours_schedule": profile.business_hours_schedule or {},
                         "is_menu_temporarily_disabled": bool(getattr(profile, "is_menu_temporarily_disabled", False)),
-                        "cod_enabled": cod_enabled,
                         # cod_eligible: anonymous default (never a per-customer value in the
                         # {slug}-keyed cache) — set per request below.
                         "cod_eligible": False,

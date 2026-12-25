@@ -280,6 +280,38 @@ export function guestCodBodyKey(businessType) {
     : 'cartPage.guestCodBody';
 }
 
+/**
+ * Heavy53 C: shop vocab round 8. Cart checkout errors read
+ * "contact the restaurant" / "outside the restaurant's delivery
+ * area" / "This restaurant isn't accepting new orders" and the
+ * marketplace cancel failure read "call the restaurant" for
+ * shops. Shops reuse existing neutral copy; restaurant, cafe and
+ * blank/legacy keep theirs.
+ */
+export function checkoutErrorLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'mktMenu.orderError'
+    : 'cartPage.genericCheckoutError';
+}
+
+export function deliveryOutOfRangeLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'apiClient.deliveryOutOfRange'
+    : 'cartPage.deliveryOutOfRangeError';
+}
+
+export function orderingPausedLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'apiClient.orderingPaused'
+    : 'cartPage.orderingPaused';
+}
+
+export function cancelFailedLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'orderStatus.cancelFailed'
+    : 'mktOrderStatus.cancelFailed';
+}
+
 export function ownerOrderLabelKey(businessType, variant) {
   const shop = isShopBusinessType((businessType || '').toLowerCase());
   if (variant === 'start') {

@@ -664,6 +664,14 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
             self._refuse_medicine_copy(text, "Business hours")
         return cleaned
 
+    def validate_winback_message(self, value):
+        # Heavy53 C: winback copy is owner broadcast copy (push +
+        # email to past customers); heavy50 scrubbed it at send
+        # time only, so a medicine winback stored silently and
+        # never shipped as written. Refuse at write like the
+        # other profile copy; parapharmacy copy passes.
+        return self._refuse_medicine_copy(value, "Winback message")
+
     def validate_tags(self, value):
         # `tags` feeds the public marketplace filter (a list comprehension over it), so a
         # non-list scalar would 500 the listing. Reject non-lists at the write and normalize
