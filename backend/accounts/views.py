@@ -31,6 +31,8 @@ from sales.permissions import IsPlatformAdmin, IsTenantOwner, IsTenantOwnerStaff
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from menu.pharmacy_guard import (
+    public_profile_tags as _public_profile_tags)
 from tenancy.cache_utils import get_or_build_single_flight
 from tenancy.openstate import closure_check_date, schedule_open_now, tenant_local_now
 
@@ -6957,7 +6959,8 @@ class MarketplaceView(APIView):
                     "delivery_free_over": str(profile.delivery_free_over or "0"),
                     "delivery_minimum_order": str(profile.delivery_minimum_order) if profile.delivery_minimum_order else "0",
                     "price_tier": profile.price_tier,
-                    "tags": profile.tags or [],
+                    # Heavy51 C: medicine profile tags dropped.
+                    "tags": _public_profile_tags(profile.tags),
                     "lat": profile.lat,
                     "lng": profile.lng,
                     "rating_average": rating_avg,
@@ -7524,7 +7527,8 @@ class MarketplaceMenuView(APIView):
                         "lat": profile.lat,
                         "lng": profile.lng,
                         "price_tier": profile.price_tier,
-                        "tags": profile.tags or [],
+                        # Heavy51 C: medicine profile tags dropped.
+                        "tags": _public_profile_tags(profile.tags),
                         # ── Per-request fields — SAFE defaults; OVERWRITTEN live below. ──
                         # is_open: build-time snapshot, overwritten with the live verdict.
                         "is_open": _compute_is_open_now(profile),
@@ -9312,7 +9316,11 @@ class MarketplaceOrderStatusView(APIView):
         try:
             _tenant_profile = getattr(tenant, "profile", None)
             tenant_phone = getattr(_tenant_profile, "phone", "") or ""
-            receipt_message = getattr(_tenant_profile, "receipt_message", "") or ""
+            # Heavy51 C: legacy medicine receipt copy scrubbed.
+            from menu.pharmacy_guard import (
+                public_profile_copy as _public_profile_copy)
+            receipt_message = _public_profile_copy(
+                getattr(_tenant_profile, "receipt_message", "") or "")
             business_type = (
                 getattr(_tenant_profile, "business_type", "")
                 or "restaurant")

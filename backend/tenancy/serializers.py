@@ -622,8 +622,35 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
     def validate_address_i18n(self, value):
         return self._validate_i18n_map(value, field_label="Address", max_length=255)
 
+    def _refuse_medicine_copy(self, value, label):
+        # Heavy51 C: owner profile copy ships publicly and was never
+        # judged -- a medicine named there advertised it online.
+        # Parapharmacy copy passes; name/tagline stay unjudged.
+        from menu.pharmacy_guard import broadcast_block_reason
+        if broadcast_block_reason(value):
+            raise serializers.ValidationError(
+                f"{label} must not advertise medicines: medicines "
+                "are not sold or delivered online.",
+                code="medicine_not_sold_online")
+        return value
+
+    def validate_description(self, value):
+        return self._refuse_medicine_copy(value, "Description")
+
+    def validate_menu_disabled_note(self, value):
+        return self._refuse_medicine_copy(
+            value, "Menu disabled note")
+
+    def validate_delivery_zone_description(self, value):
+        return self._refuse_medicine_copy(
+            value, "Delivery zone description")
+
     def validate_description_i18n(self, value):
-        return self._validate_i18n_map(value, field_label="Description", max_length=2000)
+        cleaned = self._validate_i18n_map(
+            value, field_label="Description", max_length=2000)
+        for text in (cleaned or {}).values():
+            self._refuse_medicine_copy(text, "Description")
+        return cleaned
 
     def validate_business_hours_i18n(self, value):
         return self._validate_i18n_map(value, field_label="Business hours", max_length=1000)
@@ -657,6 +684,10 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
                     "Each tag must be 50 characters or fewer.",
                     code="tags_invalid")
             cleaned.append(entry)
+        # Heavy51 C: profile tags feed the public marketplace
+        # filter/facets -- a medicine tag advertised it online.
+        for entry in cleaned:
+            self._refuse_medicine_copy(entry, "Tags")
         return cleaned
 
     def _validate_fiscal_text(self, value, max_length, label):
@@ -687,7 +718,10 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
         return text
 
     def validate_receipt_message(self, value):
-        return self._validate_fiscal_text(value, 300, "Receipt message")
+        # Heavy51 C: the receipt message ships to the customer.
+        return self._refuse_medicine_copy(
+            self._validate_fiscal_text(value, 300, "Receipt message"),
+            "Receipt message")
 
     def validate_vat_label(self, value):
         return self._validate_fiscal_text(value, 20, "VAT label")

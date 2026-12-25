@@ -364,20 +364,26 @@ _PUBLIC_PROFILE_FIELDS = frozenset({
     "delivery_free_over", "delivery_radius_km",
     "delivery_minimum_order", "delivery_zone_description",
     "platform_delivery_enabled", "cod_enabled", "guest_cod_enabled",
-    "timezone", "receipt_message", "vat_rate", "vat_label",
+    "timezone", "receipt_message",
     "menu_theme", "menu_card_layout",
-    "directory_opt_in", "cuisine_type", "city", "lat", "lng",
+    "cuisine_type", "city", "lat", "lng",
     "price_tier", "tags",
     "max_covers_per_slot", "slot_duration_minutes",
     "is_open", "is_open_now", "is_menu_temporarily_disabled",
-    "menu_disabled_note", "is_menu_published", "published_at",
+    "menu_disabled_note", "is_menu_published",
+    # Heavy51 C: vat_rate/vat_label are owner fiscal setup,
+    # directory_opt_in/published_at are owner listing state --
+    # none is read by a public surface; they shipped to anonymous
+    # /api/meta/ callers. Owner/staff tiers keep the full profile.
     # Heavy48 C: auto_accept_orders / pending_sla_minutes /
     # default_prep_minutes / auto_reset_availability are owner
     # order-handling ops state (only owner surfaces read them);
     # they shipped to anonymous /api/meta/ callers. Staff/owner
     # tiers keep the full profile. prep_eta_* stays public.
     "referral_enabled", "referral_reward_points",
-    "orders_paused_until", "busy_extra_minutes", "busy_extra_until",
+    # Heavy51 C: orders_paused_until / busy_extra_* are owner
+    # busy-mode ops state (only owner surfaces read them; the
+    # public open/closed + prep-ETA verdicts already ship).
     "prep_eta_min", "prep_eta_max",
 })
 
@@ -427,10 +433,28 @@ def _redact_meta_payload(payload, tier: str):
         return payload
     profile = payload.get("profile")
     if isinstance(profile, dict):
-        payload["profile"] = {
+        profile = {
             k: v for k, v in profile.items()
             if k in _PUBLIC_PROFILE_FIELDS
         }
+        # Heavy51 C: legacy owner profile copy naming a medicine
+        # must not ship publicly (new copy refused at write).
+        from menu.pharmacy_guard import (
+            public_profile_copy, public_profile_tags)
+        for _field in ("description", "menu_disabled_note",
+                       "receipt_message",
+                       "delivery_zone_description"):
+            if _field in profile:
+                profile[_field] = public_profile_copy(
+                    profile.get(_field))
+        _desc_i18n = profile.get("description_i18n")
+        if isinstance(_desc_i18n, dict):
+            profile["description_i18n"] = {
+                k: public_profile_copy(v)
+                for k, v in _desc_i18n.items()}
+        if "tags" in profile:
+            profile["tags"] = public_profile_tags(profile.get("tags"))
+        payload["profile"] = profile
     return payload
 
 

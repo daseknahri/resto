@@ -18,6 +18,9 @@ import re
 from urllib.parse import quote_plus, urlparse
 import zipfile
 
+from menu.pharmacy_guard import (
+    public_profile_copy as _public_profile_copy)
+
 
 # ── CSV injection protection ──────────────────────────────────────────────────
 # Formula-injection (CSV injection): a value starting with =, +, -, @, tab, or
@@ -808,7 +811,10 @@ class PublishAccessMixin:
                 {
                     "detail": "This menu is temporarily unavailable. Please try again later.",
                     "code": "menu_temporarily_disabled",
-                    "note": (profile.menu_disabled_note if profile else "") or "",
+                    # Heavy51 C: legacy medicine note scrubbed.
+                    "note": _public_profile_copy(
+                        (profile.menu_disabled_note
+                         if profile else "") or ""),
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
@@ -3107,6 +3113,8 @@ _WA_LABELS = {
         "map": "Map", "scheduled": "Scheduled for", "options": "options",
         "note": "note", "subtotal": "Subtotal", "fee": "Delivery fee",
         "fee_pending": "Delivery fee: to be confirmed by the restaurant",
+        # Heavy51 C: shop tenants are not restaurants.
+        "fee_pending_shop": "Delivery fee: to be confirmed",
         "total": "Total", "customer_note": "Customer note",
         "confirm": "Please confirm availability and the total. Thank you!",
         "medicine_info": "information only - medicines are not sold or delivered online, please ask in store",
@@ -3122,6 +3130,7 @@ _WA_LABELS = {
         "map": "Carte", "scheduled": "Prevu pour", "options": "options",
         "note": "note", "subtotal": "Sous-total", "fee": "Frais de livraison",
         "fee_pending": "Frais de livraison : a confirmer par le restaurant",
+        "fee_pending_shop": "Frais de livraison : a confirmer",
         "total": "Total", "customer_note": "Note du client",
         "confirm": "Merci de confirmer la disponibilite et le total. Merci !",
         "medicine_info": "information uniquement - les medicaments ne sont ni vendus ni livres en ligne, demandez en pharmacie",
@@ -3137,6 +3146,7 @@ _WA_LABELS = {
         "map": "الخريطة", "scheduled": "الوقت المطلوب", "options": "الخيارات",
         "note": "ملاحظة", "subtotal": "المجموع الفرعي", "fee": "رسوم التوصيل",
         "fee_pending": "رسوم التوصيل: يؤكدها المطعم",
+        "fee_pending_shop": "رسوم التوصيل: سيتم تأكيدها",
         "total": "المجموع", "customer_note": "ملاحظة الزبون",
         "confirm": "المرجو تأكيد التوفر والمجموع. شكرا!",
         "medicine_info": "معلومات فقط - الأدوية لا تباع ولا توصّل عبر الإنترنت، اسأل داخل الصيدلية",
@@ -3267,7 +3277,9 @@ class OrderHandoffView(APIView):
                 {
                     "detail": "This menu is temporarily unavailable. Please try again later.",
                     "code": "menu_temporarily_disabled",
-                    "note": profile.menu_disabled_note or "",
+                    # Heavy51 C: legacy medicine note scrubbed.
+                    "note": _public_profile_copy(
+                        profile.menu_disabled_note or ""),
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
@@ -3746,7 +3758,16 @@ class OrderHandoffView(APIView):
             pass  # quote-only: lines already say "quote request", no Total: 0
         elif _wa_delivery_fee is None:
             lines.append(f"{L['subtotal']}: {total} {_cur}")
-            lines.append(L["fee_pending"])
+            # Heavy51 C: shop vocab -- a grocery/retail/pharmacy
+            # tenant's fee is not confirmed "by the restaurant".
+            # Restaurant/cafe/blank keep the restaurant wording
+            # (mirrors FE isShopBusinessType).
+            _bt = str(getattr(profile, "business_type", "")
+                      or "").strip().lower()
+            lines.append(
+                L["fee_pending_shop"]
+                if _bt not in ("", "restaurant", "cafe")
+                else L["fee_pending"])
         elif _wa_delivery_fee > 0:
             lines.append(f"{L['subtotal']}: {total} {_cur}")
             lines.append(f"{L['fee']}: {_wa_delivery_fee} {_cur}")
@@ -3812,7 +3833,9 @@ class CheckoutIntentView(OrderHandoffView):
                 {
                     "detail": "This menu is temporarily unavailable. Please try again later.",
                     "code": "menu_temporarily_disabled",
-                    "note": profile.menu_disabled_note or "",
+                    # Heavy51 C: legacy medicine note scrubbed.
+                    "note": _public_profile_copy(
+                        profile.menu_disabled_note or ""),
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
@@ -6461,7 +6484,9 @@ class CustomerOrderStatusView(APIView):
             _profile = request.tenant.profile
             business_type = (
                 getattr(_profile, "business_type", "") or "restaurant")
-            receipt_message = getattr(_profile, "receipt_message", "") or ""
+            # Heavy51 C: legacy medicine receipt copy scrubbed.
+            receipt_message = _public_profile_copy(
+                getattr(_profile, "receipt_message", "") or "")
             # The contact phone lives on Profile, NOT on the django-tenants Tenant model
             # (Tenant has no `phone` field), so read it from the profile just loaded.
             # Reading `request.tenant.phone` always fell through to the getattr default ""
