@@ -43,14 +43,14 @@
               v-if="incident.status === 'open'"
               type="button"
               class="ui-press px-2 py-1 text-xs font-semibold text-amber-300"
-              :disabled="busyId === incident.id"
+              :disabled="busyId !== null"
               @click="act(incident.id, 'acknowledge')"
             >{{ t('adminDrivers.incidentAcknowledge') }}</button>
             <button
               v-if="incident.status !== 'resolved'"
               type="button"
               class="ui-press px-2 py-1 text-xs font-semibold text-emerald-300"
-              :disabled="busyId === incident.id"
+              :disabled="busyId !== null"
               @click="act(incident.id, 'resolve')"
             >{{ t('adminDrivers.incidentResolve') }}</button>
             <span v-else class="text-xs text-slate-500">{{ t('adminDrivers.incidentResolved') }}</span>
@@ -76,7 +76,7 @@
           <button
             type="button"
             class="ui-press px-2 py-1 text-xs font-semibold text-red-300"
-            :disabled="busyId === `shift-${shift.id}`"
+            :disabled="busyId !== null"
             @click="deleteShift(shift.id)"
           >{{ t('adminDrivers.shiftDelete') }}</button>
         </li>
@@ -108,7 +108,7 @@
         <button
           type="button"
           class="ui-btn-primary ui-press px-4 py-2 text-sm font-bold"
-          :disabled="busyId === 'new-shift' || !newShift.driver_id"
+          :disabled="busyId !== null || !newShift.driver_id"
           @click="addShift"
         >{{ t('adminDrivers.shiftAdd') }}</button>
       </div>
@@ -133,22 +133,31 @@ const newShift = ref({ driver_id: null, weekday: 0, start_time: '08:00', end_tim
 
 const openIncidents = computed(() => incidents.value.filter((i) => i.status === 'open'));
 
+// Heavy49-A: fetch sequence guard — a refresh started before an
+// incident resolve / shift delete landed after the action's own
+// refetch and resurrected the resolved incident (or deleted shift);
+// a stale refresh error cleared the newer board. Only the latest
+// fetch may apply.
+let _fetchSeq = 0;
 const fetchAll = async () => {
+  const seq = ++_fetchSeq;
   loading.value = true;
   try {
     const [inc, sh] = await Promise.all([
       api.get('/admin/driver-incidents/'),
       api.get('/admin/driver-shifts/'),
     ]);
+    if (seq !== _fetchSeq) return;
     // API returns DRF pagination ({results}); older shape kept as fallback.
     incidents.value = inc.data.results || inc.data.incidents || [];
     shifts.value = sh.data.results || sh.data.shifts || [];
   } catch {
+    if (seq !== _fetchSeq) return;
     // Board is auxiliary; the drivers list itself stays usable.
     incidents.value = [];
     shifts.value = [];
   } finally {
-    loading.value = false;
+    if (seq === _fetchSeq) loading.value = false;
   }
 };
 

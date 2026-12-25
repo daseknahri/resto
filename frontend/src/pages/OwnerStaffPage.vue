@@ -267,7 +267,7 @@
               <button
                 type="button"
                 class="rounded-xl border border-amber-500/40 px-3 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/10 disabled:opacity-40 ui-touch-target ui-press"
-                :disabled="forceClockOutId === member.id"
+                :disabled="forceClockOutId !== null || removingId !== null"
                 @click="forceClockOut(member)"
               >{{ forceClockOutId === member.id ? t("ownerStaff.forceClockOutWorking") : t("ownerStaff.forceClockOut") }}</button>
             </div>
@@ -288,7 +288,7 @@
                   <button
                     class="staff-toggle shrink-0"
                     :class="member.permissions[perm.key] ? 'staff-toggle-on' : 'staff-toggle-off'"
-                    :disabled="savingId === member.id"
+                    :disabled="savingId !== null || pinSavingId !== null || removingId !== null"
                     :aria-label="t(perm.labelKey, perm.params)"
                     role="switch"
                     :aria-checked="member.permissions[perm.key]"
@@ -337,14 +337,14 @@
                 <button
                   type="button"
                   class="ui-btn-outline ui-touch-target px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
-                  :disabled="pinSavingId === member.id || !(pinDrafts[member.id] || '').trim()"
+                  :disabled="pinSavingId !== null || savingId !== null || removingId !== null || !(pinDrafts[member.id] || '').trim()"
                   @click="savePin(member)"
                 >{{ t("ownerStaff.pinSave") }}</button>
                 <button
                   v-if="member.has_pin"
                   type="button"
                   class="rounded-xl border border-red-500/30 px-3 py-1.5 text-xs font-medium text-red-400 ui-touch-target disabled:opacity-40"
-                  :disabled="pinSavingId === member.id"
+                  :disabled="pinSavingId !== null || savingId !== null || removingId !== null"
                   @click="clearPin(member)"
                 >{{ t("ownerStaff.pinClear") }}</button>
               </div>
@@ -354,7 +354,7 @@
             <div class="flex items-center justify-end gap-2 border-t border-slate-800/60 pt-3">
               <button
                 class="rounded-xl border border-red-500/30 bg-red-500/8 px-4 py-1.5 text-xs font-medium text-red-400 hover:border-red-500/60 hover:text-red-300 transition-colors disabled:opacity-50 ui-touch-target ui-press"
-                :disabled="removingId === member.id"
+                :disabled="removingId !== null || forceClockOutId !== null"
                 @click="removeStaff(member)"
               >{{ removingId === member.id ? t("ownerStaff.removing") : t("ownerStaff.remove") }}</button>
             </div>
@@ -492,30 +492,51 @@ const mapStaff = (s) => ({
   permissions: { kitchen: false, ...(s.permissions ?? { manage_orders: true, view_revenue: false, edit_menu: false, void_orders: true }) },
 });
 
+// Heavy49-A: fetch sequence + period identity guard — period /
+// revalidate fetches raced with no ordering: a slow fetch landing
+// after a removal resurrected the member, and selectedDays read
+// after the await could write a 30-day payload into the 7-day
+// cache. Only the latest fetch for its captured period may apply;
+// mutations invalidate fetches in flight.
+let _fetchSeq = 0;
+const _invalidateFetch = () => {
+  _fetchSeq += 1;
+  loadingStaff.value = false;
+  updatingStaff.value = false;
+};
 const fetchStaff = async (force = false) => {
+  const seq = ++_fetchSeq;
+  const days = selectedDays.value;
   // Cache only the default 7-day view; other periods always fetch fresh.
-  const useCache = !force && selectedDays.value === 7;
+  const useCache = !force && days === 7;
   const cached = useCache ? readCache(STAFF_CACHE_KEY) : null;
   if (cached) {
     staffList.value = cached.map(mapStaff);
-    if (isFresh(STAFF_CACHE_KEY, STAFF_TTL_MS)) return;
+    if (isFresh(STAFF_CACHE_KEY, STAFF_TTL_MS)) {
+      loadingStaff.value = false;
+      updatingStaff.value = false;
+      return;
+    }
     updatingStaff.value = true;
   } else {
     loadingStaff.value = true;
   }
   staffError.value = false;
   try {
-    const { data } = await api.get("/owner/staff/", { params: { stats_days: selectedDays.value } });
+    const { data } = await api.get("/owner/staff/", { params: { stats_days: days } });
+    if (seq !== _fetchSeq) return;
     const list = (data.results ?? []).map(mapStaff);
     staffList.value = list;
     if (typeof data.stats_days === "number") statsDays.value = data.stats_days;
     if (data.currency) statsCurrency.value = data.currency;
-    if (selectedDays.value === 7) writeCache(STAFF_CACHE_KEY, data.results ?? []);
+    if (days === 7) writeCache(STAFF_CACHE_KEY, data.results ?? []);
   } catch {
-    if (!cached) staffError.value = true;
+    if (seq === _fetchSeq && !cached) staffError.value = true;
   } finally {
-    loadingStaff.value = false;
-    updatingStaff.value = false;
+    if (seq === _fetchSeq) {
+      loadingStaff.value = false;
+      updatingStaff.value = false;
+    }
   }
 };
 
@@ -538,7 +559,11 @@ const toggleExpanded = (id) => {
 
 // ── Toggle permission ─────────────────────────────────────────────────────────
 const togglePerm = async (member, permKey) => {
-  if (savingId.value === member.id) return;
+  // Heavy49-A: serialize member actions — the single savingId was
+  // overwritten by a second member's toggle and cleared by the
+  // first finally, re-enabling toggles mid-PATCH (optimistic value
+  // flipped again from stale state). PIN/remove share the lock.
+  if (savingId.value !== null || pinSavingId.value !== null || removingId.value !== null) return;
   const newVal = !member.permissions[permKey];
   // Optimistic update
   member.permissions[permKey] = newVal;
@@ -548,6 +573,7 @@ const togglePerm = async (member, permKey) => {
     await api.patch(`/owner/staff/${member.id}/`, {
       permissions: { [permKey]: newVal },
     });
+    _invalidateFetch();
     writeCache(STAFF_CACHE_KEY, staffList.value);
     toast.show(t("ownerStaff.permissionSaved"), "success");
   } catch {
@@ -556,7 +582,7 @@ const togglePerm = async (member, permKey) => {
     saveError[member.id] = t("ownerStaff.savePermFailed");
     toast.show(t("ownerStaff.savePermFailed"), "error");
   } finally {
-    savingId.value = null;
+    if (savingId.value === member.id) savingId.value = null;
   }
 };
 
@@ -564,29 +590,33 @@ const togglePerm = async (member, permKey) => {
 const pinDrafts = reactive({});
 const pinSavingId = ref(null);
 const savePin = async (member) => {
+  if (pinSavingId.value !== null || savingId.value !== null || removingId.value !== null) return;
   const pin = String(pinDrafts[member.id] || "").trim();
   if (!/^\d{4,6}$/.test(pin)) { toast.show(t("ownerStaff.pinError"), "error"); return; }
   pinSavingId.value = member.id;
   try {
     const { data } = await api.patch(`/owner/staff/${member.id}/`, { pin });
+    _invalidateFetch();
     member.has_pin = Boolean(data.has_pin);
     pinDrafts[member.id] = "";
     writeCache(STAFF_CACHE_KEY, staffList.value);
     toast.show(t("ownerStaff.pinSaved"), "success");
   } catch {
     toast.show(t("ownerStaff.pinError"), "error");
-  } finally { pinSavingId.value = null; }
+  } finally { if (pinSavingId.value === member.id) pinSavingId.value = null; }
 };
 const clearPin = async (member) => {
+  if (pinSavingId.value !== null || savingId.value !== null || removingId.value !== null) return;
   pinSavingId.value = member.id;
   try {
     const { data } = await api.patch(`/owner/staff/${member.id}/`, { pin: null });
+    _invalidateFetch();
     member.has_pin = Boolean(data.has_pin);
     writeCache(STAFF_CACHE_KEY, staffList.value);
     toast.show(t("ownerStaff.pinCleared"), "success");
   } catch {
     toast.show(t("ownerStaff.pinError"), "error");
-  } finally { pinSavingId.value = null; }
+  } finally { if (pinSavingId.value === member.id) pinSavingId.value = null; }
 };
 
 // ── Create staff ───────────────────────────────────────────────────────────────
@@ -618,6 +648,7 @@ const createStaff = async () => {
       username: data.username,
       permissions: { manage_orders: true, view_revenue: false, edit_menu: false, void_orders: true },
     };
+    _invalidateFetch();
     staffList.value = [...staffList.value, newMember];
     writeCache(STAFF_CACHE_KEY, staffList.value);
     form.value = { name: "", email: "" };
@@ -644,16 +675,22 @@ const createStaff = async () => {
 
 // ── Remove staff ───────────────────────────────────────────────────────────────
 const removeStaff = async (member) => {
+  // Heavy49-A: arm the lock BEFORE the confirm await and serialize
+  // against force-clock-out — both confirms were unarmed, so a
+  // second tap (or force clock-out) opened a second confirm and
+  // both actions raced the same member.
+  if (removingId.value !== null || forceClockOutId.value !== null) return;
+  removingId.value = member.id;
   const ok = await confirm({
     title: t("ownerStaff.confirmRemove"),
     body: t("ownerStaff.confirmRemoveBody", { name: member.name }),
     confirmLabel: t("ownerStaff.remove"),
     danger: true,
   });
-  if (!ok) return;
-  removingId.value = member.id;
+  if (!ok) { if (removingId.value === member.id) removingId.value = null; return; }
   try {
     await api.delete(`/owner/staff/${member.id}/`);
+    _invalidateFetch();
     staffList.value = staffList.value.filter((s) => s.id !== member.id);
     writeCache(STAFF_CACHE_KEY, staffList.value);
     const next = new Set(expandedIds.value);
@@ -663,21 +700,23 @@ const removeStaff = async (member) => {
   } catch {
     toast.show(t("ownerStaff.removeFailed"), "error");
   } finally {
-    removingId.value = null;
+    if (removingId.value === member.id) removingId.value = null;
   }
 };
 
 // ── Force clock-out (forgotten shift, carried P2 16 Dec) ──────────────────
 const forceClockOut = async (member) => {
+  if (forceClockOutId.value !== null || removingId.value !== null) return;
+  forceClockOutId.value = member.id;
   const ok = await confirm({
     title: t("ownerStaff.forceClockOutTitle"),
     body: t("ownerStaff.forceClockOutBody", { name: member.name }),
     confirmLabel: t("ownerStaff.forceClockOut"),
   });
-  if (!ok) return;
-  forceClockOutId.value = member.id;
+  if (!ok) { if (forceClockOutId.value === member.id) forceClockOutId.value = null; return; }
   try {
     await api.post(`/owner/staff/${member.id}/force-clock-out/`, {});
+    _invalidateFetch();
     member.shift = { is_clocked_in: false, clock_in: null };
     writeCache(STAFF_CACHE_KEY, staffList.value);
     toast.show(t("ownerStaff.forceClockOutDone"), "success");
@@ -685,7 +724,7 @@ const forceClockOut = async (member) => {
     toast.show(extractApiErrorMessage(err, t("ownerStaff.forceClockOutFailed")), "error");
     fetchStaff(true);
   } finally {
-    forceClockOutId.value = null;
+    if (forceClockOutId.value === member.id) forceClockOutId.value = null;
   }
 };
 

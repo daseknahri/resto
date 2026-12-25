@@ -104,7 +104,7 @@
             </span>
             <button
               class="ui-btn-outline ui-press ui-touch-target p-2 shrink-0 hover:border-red-500/50 hover:text-red-400 disabled:opacity-60"
-              :disabled="deletingId === closure.id"
+              :disabled="deletingId !== null"
               :aria-label="`${t('common.remove')} ${formatDate(closure.date)}`"
               @click="removeDate(closure.id, closure.date)"
             >
@@ -165,17 +165,26 @@ const formatDate = (dateStr) => {
   }
 }
 
+// Heavy49-A: fetch sequence guard — a slow initial/retry fetch
+// landing after an add or delete overwrote the mutated list (added
+// date wiped, deleted date resurrected). Only the latest fetch may
+// apply, and a successful mutation invalidates fetches in flight.
+let _fetchSeq = 0
+const _invalidateFetch = () => { _fetchSeq += 1; loading.value = false }
 const fetchDates = async () => {
+  const seq = ++_fetchSeq
   loading.value = true
   loadError.value = false
   try {
     const { data } = await api.get('/owner/closure-dates/')
+    if (seq !== _fetchSeq) return
     dates.value = Array.isArray(data) ? data : []
   } catch {
+    if (seq !== _fetchSeq) return
     loadError.value = true
     toast.show(t('closureDates.loadFailed'), 'error')
   } finally {
-    loading.value = false
+    if (seq === _fetchSeq) loading.value = false
   }
 }
 
@@ -188,6 +197,7 @@ const addDate = async () => {
       date: newDate.value,
       label: newLabel.value.trim(),
     })
+    _invalidateFetch()
     dates.value.push(data)
     newDate.value = ''
     newLabel.value = ''
@@ -203,7 +213,11 @@ const addDate = async () => {
 
 const deletingId = ref(null)
 const removeDate = async (id, dateStr) => {
-  if (deletingId.value === id) return // in-flight guard: a double-tap must not fire two DELETEs (the 2nd 404s → spurious toast)
+  // Heavy49-A: serialize deletes — the single deletingId was
+  // overwritten by a second row (two confirms/DELETEs racing) and
+  // cleared by the first action's finally, re-enabling the second
+  // row mid-DELETE. Any in-flight delete blocks the next.
+  if (deletingId.value !== null) return
   // Arm the guard BEFORE the first await: the confirm promise only settles
   // after user input, so a second tap landing meanwhile would otherwise pass
   // the guard (deletingId still null) and fire a second confirm + DELETE.
@@ -215,15 +229,16 @@ const removeDate = async (id, dateStr) => {
     confirmLabel: t('common.remove'),
     danger: true,
   })
-  if (!ok) { deletingId.value = null; return } // cancel releases the guard so a later retry works
+  if (!ok) { if (deletingId.value === id) deletingId.value = null; return } // cancel releases the guard so a later retry works
   try {
     await api.delete(`/owner/closure-dates/${id}/`)
+    _invalidateFetch()
     dates.value = dates.value.filter((d) => d.id !== id)
     toast.show(t('closureDates.removed'), 'success')
   } catch {
     toast.show(t('closureDates.removeFailed'), 'error')
   } finally {
-    deletingId.value = null
+    if (deletingId.value === id) deletingId.value = null
   }
 }
 
