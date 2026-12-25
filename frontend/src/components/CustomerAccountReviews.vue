@@ -49,11 +49,15 @@
         <span class="rounded-full border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-amber-400">{{ pendingReviews.length }}</span>
       </div>
       <div class="p-4 space-y-4">
-        <div
+        <!-- Heavy39 A: fieldset locks stars/comment while this review submits;
+             payload is snapshotted in the parent, mid-flight edits would be lost. -->
+        <fieldset
           v-for="(order, idx) in pendingReviews"
           :key="order.order_number"
-          class="ui-reveal rounded-2xl border border-slate-700/60 bg-slate-900/40 p-3.5 space-y-3"
+          class="ui-reveal rounded-2xl border border-slate-700/60 bg-slate-900/40 p-3.5 space-y-3 m-0 min-w-0"
           :style="{ '--ui-delay': `${Math.min(idx, 9) * 40}ms` }"
+          :disabled="submittingReview.has(order.order_number)"
+          :aria-busy="submittingReview.has(order.order_number)"
         >
           <!-- Order info -->
           <div class="flex items-center gap-2 text-[11px]">
@@ -124,7 +128,7 @@
             />
             {{ submittingReview.has(order.order_number) ? t('customerAccount.reviewsSubmitting') : t('customerAccount.reviewsSubmit') }}
           </button>
-        </div>
+        </fieldset>
       </div>
     </div>
 

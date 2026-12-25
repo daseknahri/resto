@@ -1,5 +1,8 @@
 ﻿<template>
   <div class="space-y-4">
+    <!-- Heavy39 A: fieldset locks colours/presets/uploads/back while saving;
+         snapshotTheme() after save would mark mid-flight edits as saved. -->
+    <fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="saving" :aria-busy="saving">
     <section v-if="!standalone" class="ui-panel space-y-3 p-5 ui-reveal">
       <h2 class="text-xl font-semibold text-white">{{ t("stepTheme.title") }}</h2>
       <p class="ui-subtle">{{ t("stepTheme.description") }}</p>
@@ -299,6 +302,7 @@
     </section>
 
     <TemplatePickerModal :open="showTemplatePicker" @close="showTemplatePicker = false" @applied="onTemplateApplied" />
+    </fieldset>
   </div>
 </template>
 
@@ -483,7 +487,7 @@ const saveAndNext = async () => {
   // A3-01: never save the untouched default form — the profile GET must have
   // succeeded first (the button is disabled until then; this guards programmatic
   // calls too).
-  if (!profileLoaded.value) return;
+  if (saving.value || !profileLoaded.value) return;
   saving.value = true;
   status.value = "";
   Object.keys(errors).forEach((k) => delete errors[k]);
