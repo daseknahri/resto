@@ -8875,6 +8875,35 @@ def _parse_flash_sale_discount(raw):
     return quantized
 
 
+def _strict_flash_sale_datetime(raw):
+    """Aware ISO datetime for a flash-sale window, or None.
+
+    Next63 B fresh (next62 residual): parse_datetime accepts
+    naive datetimes and bare dates, which Django interprets in
+    the server timezone -- a window typed as local time silently
+    shifted -- and truncates >6 fractional digits. A platform
+    discount window must carry its offset: full ISO text with
+    T, seconds, <=6 fractional digits and Z/offset only.
+    """
+    import re
+    from django.utils.dateparse import parse_datetime
+
+    if not isinstance(raw, str) or not raw.isascii():
+        return None
+    text = raw.strip()
+    if not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+            r"(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})", text):
+        return None
+    try:
+        parsed = parse_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if parsed is None or parsed.tzinfo is None:
+        return None
+    return parsed
+
+
 class AdminFlashSaleListCreateView(APIView):
     """
     GET /api/admin/flash-sales/          — list all flash sales (platform admin only)
@@ -8935,9 +8964,8 @@ class AdminFlashSaleListCreateView(APIView):
         if discount is None:
             return Response({"detail": _FLASH_SALE_DISCOUNT_ERROR}, status=400)
 
-        from django.utils.dateparse import parse_datetime
-        active_from = parse_datetime(data["active_from"])
-        active_until = parse_datetime(data["active_until"])
+        active_from = _strict_flash_sale_datetime(data["active_from"])
+        active_until = _strict_flash_sale_datetime(data["active_until"])
         if not active_from or not active_until:
             return Response({"detail": "active_from and active_until must be valid ISO datetimes."}, status=400)
         if active_from >= active_until:
@@ -9014,7 +9042,6 @@ class AdminFlashSaleDetailView(APIView):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
         from .models import PlatformFlashSale
         from django_tenants.utils import schema_context
-        from django.utils.dateparse import parse_datetime
 
         with schema_context("public"):
             try:
@@ -9073,12 +9100,12 @@ class AdminFlashSaleDetailView(APIView):
             new_from = fs.active_from
             new_until = fs.active_until
             if "active_from" in data:
-                dt = parse_datetime(data["active_from"])
+                dt = _strict_flash_sale_datetime(data["active_from"])
                 if not dt:
                     return Response({"detail": "Invalid active_from."}, status=400)
                 new_from = dt
             if "active_until" in data:
-                dt = parse_datetime(data["active_until"])
+                dt = _strict_flash_sale_datetime(data["active_until"])
                 if not dt:
                     return Response({"detail": "Invalid active_until."}, status=400)
                 new_until = dt
