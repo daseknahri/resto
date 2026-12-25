@@ -1818,6 +1818,18 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
                 f"Payment amount is required and must equal the invoice amount "
                 f"({collectable} {invoice.currency})."
             )
+        # Next68 A fresh (next67 residual): Decimal(str(...))
+        # coerced respelled text -- underscore (9_9), exponent
+        # (9.9e1), Arabic-Indic/fullwidth digits -- equalling the
+        # collectable amount and paying/extending the subscription
+        # at a tender never typed in plain form. Plain decimal
+        # text only for string tenders; JSON numbers unchanged.
+        if isinstance(amount, str):
+            _text = amount.strip()
+            _body = _text[1:] if _text[:1] in "+-" else _text
+            if not _text.isascii() or _body.count(".") > 1 \
+                    or not _body.replace(".", "", 1).isdigit():
+                raise ValueError("Payment amount must be a number.")
         try:
             amount_dec = Decimal(str(amount))
         except Exception:
