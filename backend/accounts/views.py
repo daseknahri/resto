@@ -1630,9 +1630,11 @@ class CustomerPhoneRequestView(APIView):
             return _err
         if not phone:
             return Response({"detail": "Phone number is required."}, status=status.HTTP_400_BAD_REQUEST)
-        # Heavy53 integrate union: heavy45-D _is_e164_phone is
-        # the strict superset of next74-B ASCII regex (7-15
-        # digits, first non-zero); kept, no guard weakened.
+        # Heavy54 integrate union: heavy45-D _is_e164_phone
+        # (ASCII, 7-15 digits, first non-zero) is the strict
+        # superset of next74/75-B ^\+[0-9]{6,15}$ + 30-char cap;
+        # kept, no guard weakened. Next75/76-B 6-digit accept
+        # pins flipped to 7-digit (see those test files).
         # Heavy45-D: \d also matches Arabic-Indic digits, which
         # minted a fresh guard/identity bucket for the same number
         # and a dead Twilio recipient; E.164 is ASCII, 7-15 digits,
@@ -1697,6 +1699,9 @@ class CustomerPhoneVerifyView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Next76-B verify re-check is subsumed by the heavy45-D
+        # _is_e164_phone check above (strict superset, before
+        # cache lookup); heavy54 integrate union.
         conflict = _staff_session_conflict(request)
         if conflict is not None:
             return conflict

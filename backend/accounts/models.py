@@ -1571,6 +1571,67 @@ class DeliveryZone(models.Model):
     def __str__(self) -> str:
         return f"{self.name} ({self.city})"
 
+    def has_usable_shape(self) -> bool:
+        """True iff the stored shape can judge a point at all.
+
+        Next76 C fresh (next75 residual): checkout failed open
+        only on <3 STORED polygon points / a missing radius
+        centre, so >=3 stored points of which <3 are usable
+        (respelled/malformed, skipped by contains_point), a
+        non-list polygon, an unknown shape_type, or a
+        negative/non-finite radius judged contains=False and
+        rejected EVERY checkout. Callers that must not
+        false-reject (checkout) fail open when this is False;
+        a usable shape still judges genuinely outside points.
+        Plain decimal text only for string values, mirroring
+        contains_point.
+        """
+        def _plain(value):
+            if isinstance(value, bool) or value is None:
+                return None
+            if isinstance(value, str):
+                text = value.strip()
+                if not text or not text.isascii():
+                    return None
+                body = text[1:] if text[:1] in "+-" else text
+                if body.count(".") > 1 \
+                        or not body.replace(".", "", 1).isdigit():
+                    return None
+                value = text
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if parsed != parsed or parsed in (
+                    float("inf"), float("-inf")):
+                return None
+            return parsed
+
+        if self.shape_type == self.ShapeType.RADIUS:
+            center_lat = _plain(self.center_lat)
+            center_lng = _plain(self.center_lng)
+            radius = _plain(self.approx_radius_km or 0)
+            return (
+                center_lat is not None and center_lng is not None
+                and radius is not None and radius >= 0
+                and -90 <= center_lat <= 90
+                and -180 <= center_lng <= 180)
+        if self.shape_type != self.ShapeType.POLYGON:
+            return False
+        if not isinstance(self.polygon, (list, tuple)):
+            return False
+        usable = 0
+        for pt in self.polygon:
+            if not isinstance(pt, dict):
+                continue
+            pt_lat = _plain(pt.get("lat"))
+            pt_lng = _plain(pt.get("lng"))
+            if pt_lat is None or pt_lng is None:
+                continue
+            if -90 <= pt_lat <= 90 and -180 <= pt_lng <= 180:
+                usable += 1
+        return usable >= 3
+
     def contains_point(self, lat, lng) -> bool:
         """Wave D-D point-in-zone check.
 
@@ -1580,28 +1641,74 @@ class DeliveryZone(models.Model):
         usable points return False — callers that must not false-reject
         (checkout) check usability first and fail open.
         """
-        try:
-            lat = float(lat)
-            lng = float(lng)
-        except (TypeError, ValueError):
+        # Next75 C fresh (next74 residual): float() coerced
+        # respelled text (underscore 33.6_0, exponent 3.36e1,
+        # Arabic-Indic/fullwidth digits) in the point, stored
+        # polygon points and approx_radius_km into coordinates
+        # never typed in plain form, a bool point/centre read
+        # as 1.0, and an infinite radius contained every point
+        # -- while valid_coord/haversine_km (next74 A) refuse
+        # respelled text (a respelled centre even made
+        # haversine_km return 0.0, containing ANY point).
+        # Plain decimal text only for string values;
+        # respelled/bool/non-finite point or centre/radius is
+        # unusable, respelled polygon points are skipped like
+        # malformed points. Non-string values keep float()
+        # semantics (Decimal/Fraction/other numerics).
+        def _plain(value):
+            if isinstance(value, bool) or value is None:
+                return None
+            if isinstance(value, str):
+                text = value.strip()
+                if not text or not text.isascii():
+                    return None
+                body = text[1:] if text[:1] in "+-" else text
+                if body.count(".") > 1 \
+                        or not body.replace(".", "", 1).isdigit():
+                    return None
+                value = text
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if parsed != parsed or parsed in (
+                    float("inf"), float("-inf")):
+                return None
+            return parsed
+
+        lat = _plain(lat)
+        lng = _plain(lng)
+        if lat is None or lng is None:
             return False
         if not (-90 <= lat <= 90 and -180 <= lng <= 180):
             return False
         if self.shape_type == self.ShapeType.RADIUS:
             if self.center_lat is None or self.center_lng is None:
                 return False
+            center_lat = _plain(self.center_lat)
+            center_lng = _plain(self.center_lng)
+            radius = _plain(self.approx_radius_km or 0)
+            if center_lat is None or center_lng is None \
+                    or radius is None or radius < 0 \
+                    or not (-90 <= center_lat <= 90
+                            and -180 <= center_lng <= 180):
+                return False
             from tenancy.delivery_pricing import haversine_km
 
-            return haversine_km(self.center_lat, self.center_lng, lat, lng) <= float(
-                self.approx_radius_km or 0)
+            return haversine_km(
+                center_lat, center_lng, lat, lng) <= radius
         pts = []
         for pt in self.polygon or []:
             if not isinstance(pt, dict):
                 continue
-            try:
-                pts.append((float(pt["lat"]), float(pt["lng"])))
-            except (KeyError, TypeError, ValueError):
+            pt_lat = _plain(pt.get("lat"))
+            pt_lng = _plain(pt.get("lng"))
+            if pt_lat is None or pt_lng is None:
                 continue
+            if not (-90 <= pt_lat <= 90
+                    and -180 <= pt_lng <= 180):
+                continue
+            pts.append((pt_lat, pt_lng))
         if len(pts) < 3:
             return False
         # Boundary counts as inside (a drop-off exactly on the drawn
