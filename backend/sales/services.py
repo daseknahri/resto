@@ -1078,6 +1078,50 @@ def _strict_upgrade_text(value, field, max_length=None):
             f"{field} must be {max_length} characters or fewer.")
     return text
 
+def _strict_invoice_amount(value):
+    """Exact-2dp invoice amount as Decimal, None if missing.
+
+    Next63 A fresh (next62 residual): decide parsed the amount
+    with Decimal(str(...)).quantize(0.01), so sub-cent text
+    (50.004) rounded onto the exact prorated due and approved,
+    and underscore/non-ASCII/exponent text coerced. The
+    serializer pre-quantizes upstream; the service is the money
+    boundary. Plain decimal text / int / Decimal within the
+    DecimalField(10, 2) bound only; refuse, never round.
+    """
+    from decimal import Decimal, InvalidOperation
+
+    if value is None:
+        return None
+    if isinstance(value, bool) or isinstance(value, float) \
+            or isinstance(value, (list, dict)):
+        raise ValueError("Invoice amount must be a number.")
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if not text.isascii() or "_" in text:
+            raise ValueError("Invoice amount must be a number.")
+        body = text[1:] if text[:1] in "+-" else text
+        if body.count(".") > 1 \
+                or not body.replace(".", "", 1).isdigit():
+            raise ValueError("Invoice amount must be a number.")
+        value = text
+    elif not isinstance(value, (int, Decimal)):
+        raise ValueError("Invoice amount must be a number.")
+    try:
+        amount = Decimal(str(value))
+        quantized = amount.quantize(Decimal("0.01"))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Invoice amount must be a number.") from None
+    if not amount.is_finite() or amount != quantized \
+            or abs(quantized) > Decimal("99999999.99"):
+        raise ValueError(
+            "Invoice amount must be an amount with at most "
+            "2 decimals.")
+    return quantized
+
+
 def create_tier_upgrade_request(
     *,
     tenant: Tenant,
@@ -1186,6 +1230,11 @@ def decide_tier_upgrade_request(
         decision, "decision").lower()
     if normalized_decision not in {"approve", "reject"}:
         raise ValueError("Decision must be 'approve' or 'reject'.")
+    # Next63 A: judge the money text before any lookup/mutation
+    # (reject ignores the amount, as before).
+    _parsed_invoice_amount = (
+        _strict_invoice_amount(invoice_amount)
+        if normalized_decision == "approve" else None)
 
     with schema_context(get_public_schema_name()):
         with transaction.atomic():
@@ -1295,7 +1344,7 @@ def decide_tier_upgrade_request(
                 tenant_obj, effective_current_plan, target_plan, today=today
             )
             due = quote["amount"]
-            if invoice_amount is None or str(invoice_amount).strip() == "":
+            if _parsed_invoice_amount is None:
                 if due > 0:
                     _base = quote.get("base_amount_due") or 0
                     _base_note = (
@@ -1312,11 +1361,7 @@ def decide_tier_upgrade_request(
                     )
                 paid = due
             else:
-                from decimal import Decimal as _Dec, InvalidOperation
-                try:
-                    paid = _Dec(str(invoice_amount)).quantize(_Dec("0.01"))
-                except (InvalidOperation, TypeError, ValueError):
-                    raise ValueError("Invoice amount must be a number.") from None
+                paid = _parsed_invoice_amount
                 if paid != due:
                     raise ValueError(
                         f"Upgrade payment must equal {due} {quote['currency']} "
