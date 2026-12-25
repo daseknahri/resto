@@ -1,7 +1,13 @@
 from django.utils import timezone
 from rest_framework import serializers
 
-from config.drf_fields import QuantizedMoneyField, StrictModelSerializer
+from config.drf_fields import (
+    QuantizedMoneyField,
+    StrictBooleanField,
+    StrictCharField,
+    StrictDateTimeField,
+    StrictModelSerializer,
+)
 from tenancy.models import Plan, Tenant
 from tenancy.tiering import (
     canonical_plan_code,
@@ -265,7 +271,7 @@ class OwnerReservationUpdateSerializer(serializers.Serializer):
 class OwnerReservationRescheduleSerializer(serializers.Serializer):
     # A reschedule always targets a concrete time — allow_null=False rejects a stray
     # null that would silently un-schedule the reservation (the frontend never sends one).
-    booked_for = serializers.DateTimeField(required=True, allow_null=False)
+    booked_for = StrictDateTimeField(required=True, allow_null=False)
 
     def validate_booked_for(self, value):
         return validate_reservation_booked_for(value)
@@ -283,8 +289,8 @@ class OwnerReservationPatchSerializer(serializers.Serializer):
     advisory here (the slot capacity guard still runs at booking time).
     """
 
-    booked_for = serializers.DateTimeField(required=False, allow_null=False)
-    table_slug = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=55)
+    booked_for = StrictDateTimeField(required=False, allow_null=False)
+    table_slug = StrictCharField(required=False, allow_blank=True, allow_null=True, max_length=55)
 
     def validate_booked_for(self, value):
         return validate_reservation_booked_for(value)
@@ -324,7 +330,7 @@ class OwnerReservationBulkUpdateSerializer(serializers.Serializer):
 
 class OwnerReservationBulkReminderSerializer(serializers.Serializer):
     ids = serializers.ListField(child=_StrictIdField(), allow_empty=False, max_length=200)
-    require_failed_last_reminder = serializers.BooleanField(required=False, default=False)
+    require_failed_last_reminder = StrictBooleanField(required=False, default=False)
 
     def validate_ids(self, value):
         deduped = []
@@ -515,7 +521,7 @@ class TenantLifecycleUpdateSerializer(serializers.Serializer):
 
 class AdminPlanFeatureFlagItemSerializer(serializers.Serializer):
     key = serializers.CharField(max_length=100)
-    enabled = serializers.BooleanField()
+    enabled = StrictBooleanField()
     config = serializers.JSONField(required=False, allow_null=True)
 
     def validate_key(self, value):
