@@ -12365,11 +12365,21 @@ def _strict_promo_decimal(raw):
 
     if isinstance(raw, bool) or isinstance(raw, (list, dict)):
         return None
+    # Next60 B fresh: quantize() silently repriced sub-cent promo
+    # money (10.005 -> 10.00, 999999.991 -> 999999.99 inside the
+    # bound check) -- the sub-cent family closed at other money
+    # doors, missed here. Decimal() also accepted underscore /
+    # non-ASCII digit text as money. Refuse, never round/coerce.
+    if isinstance(raw, str) and ("_" in raw or not raw.isascii()):
+        return None
     try:
-        val = _Dec(str(raw)).quantize(_Dec("0.01"))
+        parsed = _Dec(str(raw))
+        val = parsed.quantize(_Dec("0.01"))
     except (InvalidOperation, TypeError, ValueError):
         return None
-    return val if val.is_finite() else None
+    if not val.is_finite() or parsed != val:
+        return None
+    return val
 
 
 def _strict_promo_max_uses(raw):
