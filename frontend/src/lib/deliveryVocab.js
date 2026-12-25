@@ -50,6 +50,18 @@ export function pickupLabelKey(businessType, variant) {
  * parapharmacy only, medicines stay blocked). Status VALUES are
  * unchanged, only the words the owner reads.
  */
+/**
+ * Heavy42 C: marketplace checkout closed banner/error read
+ * "Restaurant closed" for shops/pharmacies. Shop types reuse the
+ * existing neutral cart copy ("Currently closed"); restaurant,
+ * cafe and blank/legacy keep the marketplace wording.
+ */
+export function closedLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'cartPage.restaurantClosed'
+    : 'mktMenu.restaurantClosed';
+}
+
 export function ownerOrderLabelKey(businessType, variant) {
   const shop = isShopBusinessType((businessType || '').toLowerCase());
   if (variant === 'start') {

@@ -105,6 +105,11 @@ _HOMOGLYPHS = str.maketrans({
 })
 
 
+# Heavy42 C: symbol leetspeak inside a word ("Dolipr@ne") -- fold
+# before tokenising, the tokenizer would split on the symbol.
+_SYMBOL_LEET = str.maketrans({"@": "a", "$": "s"})
+
+
 def _normalise(text) -> str:
     if not isinstance(text, str):
         return ""
@@ -112,7 +117,8 @@ def _normalise(text) -> str:
     stripped = "".join(
         c for c in decomposed
         if not unicodedata.combining(c) and c not in _FORMAT_CHARS)
-    return stripped.lower().translate(_HOMOGLYPHS)
+    return stripped.lower().translate(_HOMOGLYPHS).translate(
+        _SYMBOL_LEET)
 
 
 def _tokens(text):
@@ -126,6 +132,20 @@ _DOSAGE_TAIL = re.compile(
     r"^(.+?)(\d+(?:[.,]\d+)?(?:mg|mcg|ug|ml|g|iu|%)?)$")
 
 
+# Heavy42 C: digit leetspeak ("D0liprane", "P4r4cetamol",
+# "1buprofene") -- judged as an extra variant of every token, so
+# joined separator-split windows fold too. Ordinary catalogue
+# numbers stay safe: "B12"->"biz", "SPF50"->"spfso", "Omega3"->
+# "omegae" match no lexicon token or INN suffix.
+_LEET_DIGITS = str.maketrans(
+    {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t",
+     "8": "b"})
+
+
+def _leet_fold(token):
+    return token.translate(_LEET_DIGITS)
+
+
 def _token_variants(token):
     """Token plus its Arabic definite-article / dosage stems."""
     variants = {token}
@@ -135,14 +155,23 @@ def _token_variants(token):
     match = _DOSAGE_TAIL.match(token)
     if match:
         variants.add(match.group(1))
+    variants |= {_leet_fold(v) for v in list(variants)}
     return variants
 
 
 def _text_is_medicine(text, *, category=False) -> bool:
     normalised = _normalise(text)
-    if any(phrase in normalised for phrase in _MEDICINE_PHRASES):
-        return True
     tokens = _tokens(text)
+    # Heavy42 C: hyphenated phrases ("Anti-inflammatoire",
+    # "Sirop-antitussif") never contain the spaced phrase in the
+    # raw normalised text -- judge the joined-token form (and its
+    # leet fold, "4nti inflammatoire") as well.
+    _joined = " ".join(tokens)
+    _joined_leet = " ".join(_leet_fold(t) for t in tokens)
+    if any(phrase in normalised or phrase in _joined
+           or phrase in _joined_leet
+           for phrase in _MEDICINE_PHRASES):
+        return True
     lexicon = _CATEGORY_TOKENS if category else _MEDICINE_TOKENS
     for token in tokens:
         for variant in _token_variants(token):
@@ -299,6 +328,46 @@ def product_block_reason(dish, *, today=None):
             return "age_restricted_online"
         if min_age >= 18:
             return "age_restricted_online"
+    return None
+
+
+def order_items_block_reason(items, dishes_by_slug=None):
+    """First online-sale block code for an existing order's lines.
+
+    Heavy42 C (dispatch-time re-check, store-B residual): placement
+    guards judge the catalogue at order time, but a row renamed or
+    flagged as a medicine afterwards -- or a legacy/import line
+    whose snapshot names one -- still confirmed, dispatched and
+    completed. Judge BOTH the placement snapshots (dish name,
+    selected-variant snapshots, combo component snapshots) and the
+    current catalogue row per slug. Voided lines are not handed
+    over and are skipped. Pure/defensive: malformed rows never
+    raise and never block on their own.
+    """
+    try:
+        for item in items or []:
+            if getattr(item, "is_voided", False) is True:
+                continue
+            if _text_is_medicine(getattr(item, "dish_name", "")):
+                return MEDICINE_CODE
+            reason = selected_options_block_reason(
+                getattr(item, "options", None))
+            if reason:
+                return reason
+            for comp in getattr(item, "combo_components", None) or []:
+                name = comp.get("name") if isinstance(comp, dict) \
+                    else getattr(comp, "name", "")
+                if _text_is_medicine(name):
+                    return MEDICINE_CODE
+            slug = getattr(item, "dish_slug", "")
+            dish = (dishes_by_slug or {}).get(slug) \
+                if isinstance(slug, str) else None
+            if dish is not None:
+                reason = product_block_reason(dish)
+                if reason:
+                    return reason
+    except Exception:
+        return None
     return None
 
 
