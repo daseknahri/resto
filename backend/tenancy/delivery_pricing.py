@@ -138,6 +138,20 @@ def _dec(value) -> Decimal:
     """
     if isinstance(value, bool):
         return Decimal("0")
+    # Next73 A fresh (next72 residual): Decimal(str(...)) coerced
+    # respelled stored pricing text (underscore 1_0, exponent
+    # 1e1, Arabic-Indic/fullwidth digits), so drifted profile
+    # delivery settings counted as configured and charged /
+    # freed / commissioned at a rate never typed in plain form,
+    # while tiering (next72) reads respelled stored price as
+    # unpriced. Plain decimal text only for string values;
+    # numbers/Decimal unchanged.
+    if isinstance(value, str):
+        _text = value.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return Decimal("0")
     try:
         if value in (None, ""):
             return Decimal("0")

@@ -71,6 +71,9 @@ def _row_money(value) -> Decimal:
     if isinstance(value, bool):
         return _ZERO
     # Heavy51 B fresh (next72 C residual): Decimal(str(...))
+    # Union heavy52 integrate: heavy51-B plain cent-exact text is a
+    # strict superset of next73-C (also refuses .5/10. shorthand and
+    # sub-cent); next73 respelled-text pins hold under it.
     # coerced respelled stored text -- Arabic-Indic/fullwidth,
     # underscore, exponent, ".5"/"10." shorthand, sub-cent --
     # into held COD cash at an amount never typed in plain form.

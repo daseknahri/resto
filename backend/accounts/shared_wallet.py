@@ -56,6 +56,9 @@ def disabled_code():
 
 def _cfg(name, default):
     # Heavy51 B fresh (next72 B residual): Decimal(str(...))
+    # Union heavy52 integrate: heavy51-B plain cent-exact text +
+    # type whitelist is a strict superset of next73-B (also refuses
+    # .5/10. shorthand and sub-cent); next73 pins hold under it.
     # coerced respelled env/settings text -- Arabic-Indic/
     # fullwidth, underscore, exponent, ".5"/"10." shorthand,
     # sub-cent -- into the top-up/balance limits, and NaN/
