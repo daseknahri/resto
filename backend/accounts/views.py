@@ -119,9 +119,23 @@ def _parse_coord(value, lo: float, hi: float) -> float | None:
     non-finite inputs (inf, NaN) to prevent corrupt coordinates reaching the DB."""
     if value is None or isinstance(value, bool):
         return None
+    # Next77 C fresh (next76 residual): float() coerced respelled
+    # text -- underscore (33.6_0), exponent (3.36e1), Arabic-Indic
+    # / fullwidth digits -- setting a driver GPS / checkout /
+    # address / zone-centre coordinate never typed in plain form,
+    # while the polygon/radius doors (next69/70) refuse the same
+    # spellings. Plain decimal text only for string coordinates;
+    # JSON numbers unchanged.
+    if isinstance(value, str):
+        _text = value.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return None
+        value = _text
     try:
         f = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return f if (math.isfinite(f) and lo <= f <= hi) else None
 
