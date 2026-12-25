@@ -19986,12 +19986,32 @@ class WaitlistJoinView(APIView):
         # previously 500'd on Postgres varchar/smallint overflow for a
         # long name/phone/email or party_size > 32767, and accepted
         # past/absurd-horizon bookings the reservation path refuses.
-        name = str(request.data.get("name") or "").strip()[:150]
-        phone = str(request.data.get("phone") or "").strip()[:50]
-        email = str(request.data.get("email") or "").strip()[:254]
-        booked_for_raw = str(request.data.get("booked_for") or "").strip()
-        party_size_raw = request.data.get("party_size") or 1
-        notes = str(request.data.get("notes") or "").strip()[:1000]
+        # Heavy45-D: list/dict fields str()-coerced into stored
+        # PII ("['Alice']"), hp=0 read as an empty honeypot, and
+        # a non-object body crashed .get. Text, bounded, refused
+        # before any store.
+        if not isinstance(getattr(request, "data", None), dict):
+            return Response(
+                {"detail": "Request body must be a JSON object.",
+                 "code": "invalid_body"},
+                status=status.HTTP_400_BAD_REQUEST)
+        for _field, _bound in (("name", 150), ("phone", 50),
+                               ("email", 254), ("booked_for", 64),
+                               ("notes", 1000), ("hp", 200)):
+            _raw = request.data.get(_field)
+            if _raw is not None and not isinstance(_raw, str):
+                return Response(
+                    {"detail": f"{_field} must be text.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        name = (request.data.get("name") or "").strip()[:150]
+        phone = (request.data.get("phone") or "").strip()[:50]
+        email = (request.data.get("email") or "").strip()[:254]
+        booked_for_raw = (request.data.get("booked_for") or "").strip()
+        party_size_raw = request.data.get("party_size")
+        if party_size_raw is None or party_size_raw == "":
+            party_size_raw = 1
+        notes = (request.data.get("notes") or "").strip()[:1000]
 
         if not name or len(name) < 2:
             return Response({"detail": "name is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -20007,10 +20027,21 @@ class WaitlistJoinView(APIView):
                 booked_for = make_aware(booked_for)
         except (ValueError, TypeError):
             return Response({"detail": "Invalid booked_for datetime."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            party_size = min(100, max(1, int(party_size_raw)))
-        except (TypeError, ValueError, OverflowError):
-            party_size = 1
+        # Heavy45-D: int() mapped True->1, 1.9->1 and Arabic/
+        # underscore spellings onto a party size. Bool/float/
+        # container refuse; a non-digit string keeps the pinned
+        # default-1 (never the respelled value); int clamps.
+        if isinstance(party_size_raw, bool) or not isinstance(
+                party_size_raw, (int, str)):
+            return Response(
+                {"detail": "party_size must be a whole number.",
+                 "code": "bad_party_size"},
+                status=status.HTTP_400_BAD_REQUEST)
+        if isinstance(party_size_raw, str):
+            _ps = party_size_raw.strip()
+            party_size_raw = int(_ps) if (
+                _ps.isascii() and _ps.isdigit()) else 1
+        party_size = min(100, max(1, party_size_raw))
         if email:
             from django.core.exceptions import ValidationError as _VE
             from django.core.validators import validate_email as _validate_email
@@ -20019,8 +20050,8 @@ class WaitlistJoinView(APIView):
             except _VE:
                 return Response({"detail": "Invalid email."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Honeypot check
-        if str(request.data.get("hp") or "").strip():
+        # Honeypot check (text-only, enforced above)
+        if (request.data.get("hp") or "").strip():
             return Response({"status": "ok"})
 
         # Same horizon rule as reservations (sales validate_reservation_booked_for):

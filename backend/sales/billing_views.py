@@ -458,8 +458,20 @@ class PublicSignupView(APIView):
         # Key the phone counter on the NORMALIZED number: 06... and
         # +212... are the same WhatsApp number and must share one
         # bucket, or rotating formats multiplies the allowance.
+        # Heavy45-D: plus-tag / gmail-dot respellings minted fresh
+        # per-identity counters for one inbox (heavy44 OTP parity;
+        # phone already keys on the normalized number).
+        _counter_email = email
+        if "@" in _counter_email:
+            _local, _, _domain = _counter_email.rpartition("@")
+            _local = _local.split("+", 1)[0]
+            if _domain in ("gmail.com", "googlemail.com"):
+                _local = _local.replace(".", "")
+                _domain = "gmail.com"
+            _counter_email = f"{_local}@{_domain}"
         _counter_keys = []
-        for label, value in (("email", email), ("phone", phone_e164)):
+        for label, value in (("email", _counter_email),
+                             ("phone", phone_e164)):
             key = "signup:" + label + ":" + hashlib.sha256(value.encode()).hexdigest()
             _counter_keys.append(key)
             try:

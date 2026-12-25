@@ -613,8 +613,14 @@ class RepairTenantLinkView(APIView):
 
         from .models import User as _User
 
-        user_id = request.data.get("user_id")
-        tenant_id = request.data.get("tenant_id")
+        # Heavy45-D: True mapped to user 1, 1.9 to tenant 1,
+        # Arabic/huge ids crashed the pk lookup, and a non-object
+        # body crashed .get -- on an admin identity-link door.
+        _bad_body = _invalid_body_response(request)
+        if _bad_body is not None:
+            return _bad_body
+        user_id = _strict_positive_id(request.data.get("user_id"))
+        tenant_id = _strict_positive_id(request.data.get("tenant_id"))
         if not user_id or not tenant_id:
             return Response(
                 {"detail": "user_id and tenant_id are required.", "code": "missing_fields"},
@@ -836,6 +842,21 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # email and take it over.
     if str(data.get("email_verified")).lower() != "true":
         return None
+    # Heavy45-D: defence in depth beside tokeninfo -- a payload
+    # naming another issuer or already expired is not a Google
+    # login, whatever endpoint produced it. Absent claims keep
+    # the tokeninfo behaviour (it only mints for Google tokens).
+    iss = data.get("iss")
+    if iss and iss not in ("accounts.google.com",
+                           "https://accounts.google.com"):
+        return None
+    exp = data.get("exp")
+    if exp is not None:
+        try:
+            if float(exp) <= time.time():
+                return None
+        except (TypeError, ValueError):
+            return None
     return data
 
 
@@ -925,6 +946,29 @@ def _send_otp(phone: str, code: str) -> None:
 
     from accounts.tasks import enqueue, customer_otp_sms
     enqueue(customer_otp_sms, phone, code)
+
+
+def _is_valid_otp_email(email: str) -> bool:
+    """Heavy45-D: real email shape for customer OTP doors."""
+    from django.core.exceptions import ValidationError as _VE
+    from django.core.validators import validate_email as _validate
+    try:
+        _validate(email)
+    except _VE:
+        return False
+    return True
+
+
+def _is_e164_phone(phone: str) -> bool:
+    """Heavy45-D: strict ASCII E.164 shape for customer OTP."""
+    return (
+        isinstance(phone, str)
+        and 8 <= len(phone) <= 16
+        and phone.startswith("+")
+        and phone[1] != "0"
+        and phone[1:].isascii()
+        and phone[1:].isdigit()
+    )
 
 
 def _otp_recipient_key(prefix: str, recipient: str) -> str:
@@ -1573,10 +1617,11 @@ class CustomerPhoneRequestView(APIView):
             return _err
         if not phone:
             return Response({"detail": "Phone number is required."}, status=status.HTTP_400_BAD_REQUEST)
-        if len(phone) > 30:
-            return Response({"detail": "Phone number too long."}, status=status.HTTP_400_BAD_REQUEST)
-        import re as _re
-        if not _re.match(r'^\+\d{6,}$', phone):
+        # Heavy45-D: \d also matches Arabic-Indic digits, which
+        # minted a fresh guard/identity bucket for the same number
+        # and a dead Twilio recipient; E.164 is ASCII, 7-15 digits,
+        # first digit non-zero.
+        if not _is_e164_phone(phone):
             return Response(
                 {"detail": "Phone number must be in E.164 format (e.g. +212612345678).", "code": "invalid_phone"},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -1626,6 +1671,13 @@ class CustomerPhoneVerifyView(APIView):
         if not phone or not code:
             return Response(
                 {"detail": "Phone and code are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # Heavy45-D: same E.164 shape as the request door -- a
+        # respelled number must not probe a different OTP bucket.
+        if not _is_e164_phone(phone):
+            return Response(
+                {"detail": "Phone number must be in E.164 format (e.g. +212612345678).", "code": "invalid_phone"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -1739,7 +1791,10 @@ class CustomerGoogleAuthView(APIView):
             )
 
         google_sub = payload["sub"]
-        email = payload.get("email", "").strip()
+        # Heavy45-D: email identity is lowercase everywhere else
+        # (email OTP lowercases); a mixed-case Google email stored
+        # verbatim split the identity into two rows.
+        email = payload.get("email", "").strip().lower()
         name = payload.get("name", "").strip()[:80]
 
         # 1. Find by google_sub (returning user)
@@ -2055,10 +2110,25 @@ class CustomerClaimOrderView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        # Heavy45-D: list restaurant crashed .strip(); list
+        # order_number str()-coerced and overlong silently
+        # truncated onto a real order prefix. Text, bounded.
+        _bad_body = _invalid_body_response(request)
+        if _bad_body is not None:
+            return _bad_body
+        _bad = _bad_text_field(
+            request, "restaurant", "tenant_slug", "order_number")
+        if _bad is not None:
+            return _bad
         restaurant_slug = (
             request.data.get("restaurant") or request.data.get("tenant_slug") or ""
         ).strip().lower()
-        order_number = str(request.data.get("order_number") or "").strip()[:20]
+        order_number = (request.data.get("order_number") or "").strip()
+        if len(order_number) > 20:
+            return Response(
+                {"detail": "order_number is too long.", "code": "bad_order_number"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if not restaurant_slug or not order_number:
             return Response(
                 {"detail": "restaurant and order_number are required.", "code": "missing_fields"},
@@ -2324,10 +2394,11 @@ class CustomerEmailRequestView(APIView):
         if _err is not None:
             return _err
         email = email.lower()
-        if not email or "@" not in email:
+        # Heavy45-D: "@" in email accepted "a b@x", "a@@x", "a@x"
+        # -- dead recipients that still burned guard/send lanes
+        # and could be stored as a login identity at verify.
+        if len(email) > 254 or not _is_valid_otp_email(email):
             return Response({"detail": "A valid email address is required."}, status=status.HTTP_400_BAD_REQUEST)
-        if len(email) > 254:
-            return Response({"detail": "Email too long."}, status=status.HTTP_400_BAD_REQUEST)
 
         # OPS-5h: per-recipient toll-fraud guard (cooldown + hourly cap), independent of
         # the IP throttle. Refuse BEFORE generating/storing a code so a cooled-down or
@@ -2372,6 +2443,8 @@ class CustomerEmailVerifyView(APIView):
 
         if not email or not code:
             return Response({"detail": "Email and code are required."}, status=status.HTTP_400_BAD_REQUEST)
+        if len(email) > 254 or not _is_valid_otp_email(email):
+            return Response({"detail": "A valid email address is required."}, status=status.HTTP_400_BAD_REQUEST)
 
         conflict = _staff_session_conflict(request)
         if conflict is not None:
@@ -2385,6 +2458,38 @@ class CustomerEmailVerifyView(APIView):
         )
         if not ok:
             return err
+
+        # Heavy45-D: a signed-in customer verifying an email links
+        # it to THEIR row (phone-verify parity). The old path found
+        # or created a different row and switched the session to
+        # it, splitting the account (orders/wallet stayed behind).
+        existing_id = request.session.get("customer_id")
+        if isinstance(existing_id, int)                 and not isinstance(existing_id, bool):
+            try:
+                existing = Customer.objects.get(pk=existing_id)
+            except Customer.DoesNotExist:
+                request.session.pop("customer_id", None)
+            else:
+                if existing.is_suspended:
+                    return Response(
+                        {"detail": "Account suspended.", "code": "account_suspended"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+                conflict_row = Customer.objects.filter(
+                    email=email).exclude(pk=existing_id).first()
+                if conflict_row:
+                    return Response(
+                        {"detail": "This email is already linked to another account.", "code": "email_taken"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                update_fields = ["email", "email_verified", "updated_at"]
+                existing.email = email
+                existing.email_verified = True
+                if not existing.name and name:
+                    existing.name = name
+                    update_fields.append("name")
+                existing.save(update_fields=update_fields)
+                return Response({"customer": _serialize_customer(existing)})
 
         # Find by email, or create. Do NOT match google_sub rows (those are already linked).
         # M-17: if several rows share the email, refuse instead of picking

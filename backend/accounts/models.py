@@ -2753,15 +2753,40 @@ class UserTOTPDevice(models.Model):
 
         Single-use: the matching hash is deleted on success so the code can never
         be replayed.  The instance is saved in-place; callers must not re-save.
+
+        Heavy45-D: consume under the row lock against the FRESH
+        hash list. The old read-modify-write let a stale instance
+        (concurrent twin submission) replay a spent code and
+        resurrect the spent list on save. Unsaved instances
+        (unit doubles, no pk) keep the in-memory behaviour.
         """
-        for i, stored_hash in enumerate(list(self.backup_codes)):
-            if check_password(plaintext, stored_hash):
-                new_codes = list(self.backup_codes)
-                new_codes.pop(i)
-                self.backup_codes = new_codes
-                self.save(update_fields=["backup_codes"])
-                return True
-        return False
+        if not self.pk:
+            for i, stored_hash in enumerate(list(self.backup_codes)):
+                if check_password(plaintext, stored_hash):
+                    new_codes = list(self.backup_codes)
+                    new_codes.pop(i)
+                    self.backup_codes = new_codes
+                    self.save(update_fields=["backup_codes"])
+                    return True
+            return False
+        from django.db import transaction as _tx
+        with _tx.atomic():
+            fresh = (
+                type(self).objects.select_for_update()
+                .filter(pk=self.pk).first()
+            )
+            if fresh is None:
+                return False
+            for i, stored_hash in enumerate(list(fresh.backup_codes)):
+                if check_password(plaintext, stored_hash):
+                    new_codes = list(fresh.backup_codes)
+                    new_codes.pop(i)
+                    fresh.backup_codes = new_codes
+                    fresh.save(update_fields=["backup_codes"])
+                    self.backup_codes = new_codes
+                    return True
+            self.backup_codes = list(fresh.backup_codes)
+            return False
 
 
 class CustomerNotification(models.Model):
