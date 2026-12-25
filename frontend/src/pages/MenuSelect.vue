@@ -28,7 +28,7 @@
               @error="$event.target.style.display='none'"
             />
             <div class="min-w-0 space-y-1">
-              <p class="ui-kicker">{{ t('menu.kicker') }}</p>
+              <p class="ui-kicker">{{ t(catalogKickerKey(tenant.businessType)) }}</p>
               <h1 class="ui-display text-2xl font-semibold tracking-tight text-white sm:text-3xl">{{ tenantName }}</h1>
               <p v-if="tenantDescription" class="line-clamp-1 ui-subtle" :title="tenantDescription">{{ tenantDescription }}</p>
             </div>
@@ -189,6 +189,7 @@ import { withImageFallback } from '../lib/images';
 import { useMenuStore } from '../stores/menu';
 import { useTenantStore } from '../stores/tenant';
 import {
+  catalogKickerKey,
   emptyCatalogBodyKey,
   emptyCatalogTitleKey,
   menuSelectKickerKey,

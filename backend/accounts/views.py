@@ -1937,6 +1937,8 @@ class CustomerOrdersView(APIView):
                 or "restaurant")
         except Exception:
             _orders_bt = "restaurant"
+        # Heavy50 C: scrub legacy medicine-named owner replies.
+        from menu.pharmacy_guard import public_owner_reply
         result = []
         for order in orders:
             items = [
@@ -1973,7 +1975,8 @@ class CustomerOrdersView(APIView):
                     "score": rating.score,
                     "comment": rating.comment,
                     "created_at": rating.created_at,
-                    "owner_reply": rating.owner_reply or "",
+                    "owner_reply": public_owner_reply(
+                        rating.owner_reply),
                     "owner_reply_at": rating.owner_reply_at.isoformat() if rating.owner_reply_at else None,
                 } if rating else None,
                 "items": items,
@@ -7431,8 +7434,10 @@ class MarketplaceMenuView(APIView):
                                 else None),
                             "pack_min_qty": getattr(dish, "pack_min_qty", None),
                             "pack_step_qty": getattr(dish, "pack_step_qty", None),
-                            "stock_on_confirmation": bool(
-                                getattr(dish, "stock_on_confirmation", False)),
+                            # Heavy50 C: owner stock-timing ops
+                            # state -- heavy47 C nulled it on the
+                            # direct catalogue; marketplace shipped it.
+                            "stock_on_confirmation": False,
                             "stock_qty": getattr(dish, "stock_qty", None),
                             # Heavy45 C: owner-internal attributes
                             # never ship in the public marketplace
@@ -9401,10 +9406,14 @@ class MarketplaceOrderStatusView(APIView):
 
         rating_data = None
         if existing_rating is not None:
+            # Heavy50 C: legacy medicine-named owner replies never
+            # ship to the customer (new ones refused at write).
+            from menu.pharmacy_guard import public_owner_reply
             rating_data = {
                 "score": existing_rating.score,
                 "comment": existing_rating.comment or "",
-                "owner_reply": existing_rating.owner_reply or "",
+                "owner_reply": public_owner_reply(
+                    existing_rating.owner_reply),
             }
 
         return Response({

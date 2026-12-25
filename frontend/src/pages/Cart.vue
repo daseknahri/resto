@@ -803,7 +803,7 @@
             class="flex items-start gap-2 rounded-xl border border-slate-700/50 bg-slate-900/40 px-3 py-2.5 text-[11px] text-slate-400 leading-relaxed"
           >
             <AppIcon name="info" class="h-3.5 w-3.5 mt-0.5 shrink-0 text-slate-500" />
-            <span v-if="isMenuOnlyMode">{{ t('cartPage.menuOnlyNote') }}</span>
+            <span v-if="isMenuOnlyMode">{{ t(whatsappConfirmNoteKey(tenant.businessType)) }}</span>
             <span v-else-if="isTableContextOrder">{{ t('cartPage.payAtEndNote') }}</span>
             <span v-else>{{ t('cartPage.payNowNote') }}</span>
           </p>
@@ -1041,7 +1041,7 @@ import { pickBestAutoPromo, promoDiscountAmount, promoMeetsMinimum } from '../li
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { storeTrackingToken, trackingQuery } from '../lib/trackingToken';
 import { isQuoteLine } from '../lib/shopCatalog';
-import { catalogUnavailableLabelKey, contactMissingLabelKey, unpublishedCatalogLabelKey } from '../lib/deliveryVocab';
+import { catalogUnavailableLabelKey, contactMissingLabelKey, unpublishedCatalogLabelKey, whatsappConfirmNoteKey, whatsappContactKey } from '../lib/deliveryVocab';
 import { useVocabulary } from '../composables/useVocabulary';
 
 const router = useRouter();
@@ -2238,7 +2238,7 @@ const validateForm = () => {
   if (guestMode.value || whatsappGuestMode.value) {
     const digits = String(cart.customerPhone || '').replace(/\D/g, '');
     const contactError = isMenuOnlyMode.value
-      ? t('cartPage.menuOnlyContactRequired')
+      ? t(whatsappContactKey(tenant.businessType))
       : t('cartPage.guestCodContactRequired');
     if (!String(cart.customerName || '').trim()) {
       errors.customer_name = contactError;

@@ -204,6 +204,44 @@ export function callLabelKey(businessType) {
     : 'driver.callRestaurant';
 }
 
+/**
+ * Heavy50 C: shop vocab round 5. Cart menu-only (WhatsApp) note +
+ * contact error read "confirmed by the restaurant", the marketplace
+ * share aria-label read "Share dish", the order-status back link
+ * read "Back to menu" and the MenuSelect hero kicker read "Menu
+ * browsing" for shops. Shops reuse existing neutral copy;
+ * restaurant, cafe and blank/legacy keep theirs.
+ */
+export function whatsappConfirmNoteKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'cartPage.menuOnlyBody'
+    : 'cartPage.menuOnlyNote';
+}
+
+export function whatsappContactKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'cartPage.guestCodContactRequired'
+    : 'cartPage.menuOnlyContactRequired';
+}
+
+export function shareItemLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'mktMenu.share'
+    : 'mktMenu.shareDish';
+}
+
+export function backToCatalogLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'vocabulary.shop.catalog'
+    : 'orderStatus.backToMenu';
+}
+
+export function catalogKickerKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'vocabulary.shop.catalog'
+    : 'menu.kicker';
+}
+
 export function ownerOrderLabelKey(businessType, variant) {
   const shop = isShopBusinessType((businessType || '').toLowerCase());
   if (variant === 'start') {

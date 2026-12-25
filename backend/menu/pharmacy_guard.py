@@ -444,6 +444,51 @@ def flash_sale_block_reason(sale):
     return None
 
 
+def broadcast_block_reason(*texts):
+    """MEDICINE_CODE when owner broadcast copy names a medicine.
+
+    Heavy50 C: the owner campaign broadcast (push + email to past
+    customers) and the winback custom message were never judged --
+    "Doliprane -20% today" advertised a medicine online even though
+    the catalogue/checkout lanes refuse it. Same lexicon as
+    promo/flash-sale copy; parapharmacy broadcasts pass.
+    """
+    try:
+        for value in texts:
+            if _text_is_medicine(value):
+                return MEDICINE_CODE
+    except Exception:
+        return None
+    return None
+
+
+def safe_broadcast_text(custom, fallback):
+    """Owner custom broadcast body, or the neutral fallback.
+
+    Heavy50 C: a medicine-named winback message falls back to the
+    generic body instead of advertising the medicine (blank custom
+    copy already fell back). Parapharmacy copy passes through.
+    """
+    text = custom.strip() if isinstance(custom, str) else ""
+    if not text or broadcast_block_reason(text):
+        return fallback
+    return text
+
+
+def public_owner_reply(text):
+    """Customer-visible owner rating reply, scrubbed of medicines.
+
+    Heavy50 C: the owner reply is owner marketing copy shipped to
+    the customer (order status / account) -- a legacy reply naming
+    a medicine ("back in stock, order online") advertised it.
+    New medicine replies are refused at write; this scrubs stored
+    ones at the customer emitters. Owner surfaces keep the text.
+    """
+    if not isinstance(text, str) or not text:
+        return ""
+    return "" if broadcast_block_reason(text) else text
+
+
 def option_group_block_reason(name, name_i18n=None):
     """MEDICINE_CODE when an option GROUP name is a medicine.
 

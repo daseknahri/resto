@@ -224,7 +224,7 @@
                     <!-- Share dish icon -->
                     <button
                       class="ui-press ms-auto me-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-slate-500 transition hover:text-slate-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-500/50"
-                      :aria-label="`${t('mktMenu.shareDish')} ${dish.name}`"
+                      :aria-label="`${t(shareItemLabelKey(restaurant.value?.business_type))} ${dish.name}`"
                       @click.stop="shareDish(dish)"
                     >
                       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5 shrink-0" aria-hidden="true"><circle cx="12" cy="3" r="1.5"/><circle cx="4" cy="8" r="1.5"/><circle cx="12" cy="13" r="1.5"/><path d="M5.5 8.9l5 2.7M10.5 4.1l-5 2.7"/></svg>
@@ -458,7 +458,7 @@
                       <!-- Share dish icon -->
                       <button
                         class="ui-press me-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-slate-500 transition hover:text-slate-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-500/50"
-                        :aria-label="`${t('mktMenu.shareDish')} ${dish.name}`"
+                        :aria-label="`${t(shareItemLabelKey(restaurant.value?.business_type))} ${dish.name}`"
                         @click.stop="shareDish(dish)"
                       >
                         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5 shrink-0" aria-hidden="true"><circle cx="12" cy="3" r="1.5"/><circle cx="4" cy="8" r="1.5"/><circle cx="12" cy="13" r="1.5"/><path d="M5.5 8.9l5 2.7M10.5 4.1l-5 2.7"/></svg>
@@ -871,7 +871,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '../composables/useI18n';
 import { useVocabulary } from '../composables/useVocabulary';
 import { showsAllergens } from '../lib/verticals';
-import { closedLabelKey, soldOutToastKey } from '../lib/deliveryVocab';
+import { closedLabelKey, shareItemLabelKey, soldOutToastKey } from '../lib/deliveryVocab';
 import { useCustomerStore } from '../stores/customer';
 import CustomerAuthModal from '../components/CustomerAuthModal.vue';
 import MarketplaceOptionGroupSheet from '../components/MarketplaceOptionGroupSheet.vue';

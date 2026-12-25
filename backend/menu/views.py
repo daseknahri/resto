@@ -6385,10 +6385,14 @@ class CustomerOrderStatusView(APIView):
         existing_rating = getattr(order, "rating", None)
         rating_data = None
         if existing_rating is not None:
+            # Heavy50 C: legacy medicine-named owner replies never
+            # ship to the customer (new ones refused at write).
+            from menu.pharmacy_guard import public_owner_reply
             rating_data = {
                 "score": existing_rating.score,
                 "comment": existing_rating.comment,
-                "owner_reply": existing_rating.owner_reply or "",
+                "owner_reply": public_owner_reply(
+                    existing_rating.owner_reply),
                 "owner_reply_at": existing_rating.owner_reply_at.isoformat() if existing_rating.owner_reply_at else None,
             }
 
@@ -19175,6 +19179,18 @@ class OwnerRatingReplyView(APIView):
             return Response({"detail": "Reply text is required."}, status=status.HTTP_400_BAD_REQUEST)
         if len(reply) > 1000:
             return Response({"detail": "Reply must be 1000 characters or fewer."}, status=status.HTTP_400_BAD_REQUEST)
+        # Heavy50 C: the reply ships to the customer -- a medicine
+        # named there ("back in stock, order online") advertised it.
+        from menu.pharmacy_guard import (
+            MEDICINE_CODE as _MED_CODE_REPLY,
+            broadcast_block_reason as _reply_block,
+        )
+        if _reply_block(reply):
+            return Response(
+                {"detail": "Medicines are not sold or delivered online.",
+                 "code": _MED_CODE_REPLY},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         from django.utils import timezone as _tz
         rating.owner_reply = reply
         rating.owner_reply_at = _tz.now()
@@ -24629,6 +24645,19 @@ class OwnerCampaignView(APIView):
         if not message or len(message) > 200:
             return Response(
                 {"detail": "message is required and must be <= 200 characters.", "code": "invalid_message"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # Heavy50 C: a medicine-named broadcast (push + email to past
+        # customers) advertised a medicine online; refuse before the
+        # cap/audience work. Parapharmacy campaigns pass.
+        from menu.pharmacy_guard import (
+            MEDICINE_CODE as _MED_CODE_CAMPAIGN,
+            broadcast_block_reason as _campaign_block,
+        )
+        if _campaign_block(title, message):
+            return Response(
+                {"detail": "Medicines are not sold or delivered online.",
+                 "code": _MED_CODE_CAMPAIGN},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
