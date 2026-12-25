@@ -22,7 +22,9 @@
         </div>
 
         <!-- Form body -->
-        <div class="space-y-5 px-5 py-5">
+        <!-- Heavy38 A: fieldset locks fields + toggles while submitting
+             (success closes directly; mid-POST edits were lost). -->
+        <fieldset class="space-y-5 px-5 py-5 m-0 min-w-0 border-0" :disabled="submitting" :aria-busy="submitting">
 
           <!-- Section: Basic info -->
           <div class="space-y-4">
@@ -210,7 +212,7 @@
               : (isEdit ? t('ownerPromotions.save') : t('ownerPromotions.create'))
             }}
           </button>
-        </div>
+        </fieldset>
       </div>
     </div>
   </Teleport>

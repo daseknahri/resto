@@ -28,14 +28,17 @@
               <p class="mt-0.5 text-xs text-slate-400">{{ t("adminConsole.delivery.subtitle") }}</p>
             </div>
             <button
-              class="ui-btn-outline ui-press px-3 py-1.5 text-xs"
+              class="ui-btn-outline ui-press px-3 py-1.5 text-xs disabled:opacity-50"
+              :disabled="saving"
               @click="emit('close')"
             >{{ t("adminConsole.delivery.close") }}</button>
           </div>
           <div v-if="loading" class="space-y-3 px-5 py-4">
             <div v-for="n in 6" :key="`dl-sk-${n}`" class="ui-skeleton h-8 rounded-lg"></div>
           </div>
-          <div v-else class="max-h-[70dvh] space-y-4 overflow-y-auto px-5 py-4">
+          <!-- Heavy38 A: fieldset locks fields while saving (payload is
+               snapshotted; mid-POST edits were lost on success-close). -->
+          <fieldset v-else class="max-h-[70dvh] space-y-4 overflow-y-auto px-5 py-4 m-0 min-w-0 border-0" :disabled="saving" :aria-busy="saving">
             <div v-if="error" id="admin-delivery-error" role="alert" class="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/8 px-3 py-2.5">
               <svg aria-hidden="true" viewBox="0 0 20 20" class="mt-0.5 h-4 w-4 shrink-0 text-red-400" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/></svg>
               <p class="flex-1 text-sm text-red-300">{{ error }}</p>
@@ -161,10 +164,11 @@
                 <span class="block text-xs text-slate-500">{{ t("adminConsole.delivery.platformDeliveryHint") }}</span>
               </span>
             </label>
-          </div>
+          </fieldset>
           <div class="flex items-center justify-end gap-3 border-t border-slate-800 px-5 py-4">
             <button
-              class="ui-btn-outline ui-press px-4 py-2 text-sm"
+              class="ui-btn-outline ui-press px-4 py-2 text-sm disabled:opacity-50"
+              :disabled="saving"
               @click="emit('close')"
             >{{ t("adminConsole.delivery.close") }}</button>
             <button

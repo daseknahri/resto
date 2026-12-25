@@ -437,8 +437,11 @@
             :aria-label="t('ownerHome.goalTitle')"
             step="100"
             :placeholder="t('ownerHome.goalPlaceholder')"
-            class="ui-input flex-1 text-sm"
+            class="ui-input flex-1 min-w-0 text-sm"
             :disabled="savingGoal"
+            :aria-invalid="goalError ? 'true' : undefined"
+            :aria-describedby="goalError ? 'owner-home-goal-error' : undefined"
+            @input="goalError = ''"
             @keyup.enter="saveGoal"
           />
           <button class="ui-btn-primary shrink-0 px-3 py-2 text-xs" :disabled="savingGoal" @click="saveGoal">
@@ -447,6 +450,7 @@
           </button>
           <button v-if="goalValue > 0" class="shrink-0 text-[11px] text-red-400/80 hover:text-red-400 transition-colors disabled:opacity-50" :disabled="savingGoal" @click="clearGoal">{{ t('ownerHome.goalClear') }}</button>
         </div>
+        <p v-if="editingGoal && goalError" id="owner-home-goal-error" class="text-xs text-red-300" role="alert">{{ goalError }}</p>
       </div>
       <button
         v-else
@@ -948,7 +952,8 @@ const goalFormattedTarget = computed(() => {
   }
 });
 
-const startGoalEdit = () => { if (!savingGoal.value) { goalInput.value = goalValue.value || 0; editingGoal.value = true; } };
+const goalError = ref("");
+const startGoalEdit = () => { if (!savingGoal.value) { goalInput.value = goalValue.value || 0; goalError.value = ""; editingGoal.value = true; } };
 // Heavy37 A: cancel/clear/Escape while saving closed or raced a
 // second POST; Escape was input-subtree only.
 const cancelGoalEdit = () => { if (!savingGoal.value) editingGoal.value = false; };
@@ -956,7 +961,10 @@ useEscapeDismiss(() => editingGoal.value, () => cancelGoalEdit());
 const saveGoal = async () => {
   if (savingGoal.value) return;
   const val = Number(goalInput.value) || null;
-  if (val !== null && val < 0) return;
+  // Heavy38 A: negative goal silently no-oped; name the field error
+  // (existing generic amount copy, no new strings).
+  if (val !== null && val < 0) { goalError.value = t("walletCharge.invalidAmount"); return; }
+  goalError.value = "";
   savingGoal.value = true;
   try {
     await api.patch("/profile/", { daily_revenue_goal: val });
