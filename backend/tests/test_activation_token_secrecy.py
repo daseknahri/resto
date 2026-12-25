@@ -126,7 +126,11 @@ class RedactionHelperTests(SimpleTestCase):
         meta = {"refresh_token": True, "activation_url": _activation_url(), "nested": [{"u": _activation_url()}]}
         redacted = redact_tokens_in(meta)
         self.assertNotIn(TOKEN, repr(redacted))
-        self.assertIs(redacted["refresh_token"], True)
+        # Heavy46-D pin flip (integrator): non-string values under a
+        # sensitive key (bool/container/numeric) now mask fail-closed
+        # instead of storing verbatim; a bool flag named like a
+        # secret is not preserved.
+        self.assertEqual(redacted["refresh_token"], "***")
 
 
 # ── 1. Raw tokens never persisted ─────────────────────────────────────────────
