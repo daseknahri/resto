@@ -872,6 +872,19 @@ class RideTipView(APIView):
             # which previously escaped as a 500 on a money endpoint.
             if isinstance(request.data.get("amount"), bool):
                 raise ValueError("bool amount")
+            # Next66 B carried (next65 residual): Decimal(str(...))
+            # coerced respelled text -- underscore (1_0), exponent
+            # (1e1), Arabic-Indic/fullwidth digits -- debiting the
+            # rider an amount never typed in plain form. Plain
+            # decimal text only for string amounts; JSON numbers
+            # unchanged.
+            _raw_amount = request.data.get("amount", "")
+            if isinstance(_raw_amount, str):
+                _text = _raw_amount.strip()
+                _body = _text[1:] if _text[:1] in "+-" else _text
+                if not _text.isascii() or _body.count(".") > 1 \
+                        or not _body.replace(".", "", 1).isdigit():
+                    raise ValueError("respelled amount")
             # Next34 B carried: HALF_UP quantize rounded a sub-cent
             # tip (10.015 -> 10.02 wallet debit/credit, 0.005 ->
             # 0.01) at the view before the wallet boundary refused
