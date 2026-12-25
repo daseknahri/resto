@@ -253,14 +253,18 @@ class TestMfaReplayCache:
 
         from accounts.mfa_views import (
             _is_totp_replay,
-            _mfa_last_code_cache_key,
+            _mfa_used_code_cache_key,
             _record_totp_used,
         )
 
-        cache.delete(_mfa_last_code_cache_key(987654))
-        _record_totp_used(987654, "123456")
-        stored = cache.get(_mfa_last_code_cache_key(987654))
+        # Heavy44-D: per-code HMAC claim key (was last-code key);
+        # the code itself is in neither key nor stored value.
+        key = _mfa_used_code_cache_key(987654, "123456")
+        assert "123456" not in key
+        cache.delete(key)
+        assert _record_totp_used(987654, "123456") is True
+        stored = cache.get(key)
         assert stored != "123456"
         assert _is_totp_replay(987654, "123456") is True
         assert _is_totp_replay(987654, "654321") is False
-        cache.delete(_mfa_last_code_cache_key(987654))
+        cache.delete(key)
