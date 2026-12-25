@@ -1440,7 +1440,13 @@ class CustomerPhoneRequestView(APIView):
         if len(phone) > 30:
             return Response({"detail": "Phone number too long."}, status=status.HTTP_400_BAD_REQUEST)
         import re as _re
-        if not _re.match(r'^\+\d{6,}$', phone):
+        # Next74 B fresh (next73 residual): \d matches every
+        # Unicode decimal digit, so an Arabic-Indic/fullwidth/
+        # mixed-digit "phone" passed the E.164 door, keyed its
+        # own OTP cache lane (a distinct identity from the
+        # plain-digit number) and reached the SMS sender as-is.
+        # E.164 digits are ASCII only; hard 400, never coerce.
+        if not _re.match(r'^\+[0-9]{6,}$', phone):
             return Response(
                 {"detail": "Phone number must be in E.164 format (e.g. +212612345678).", "code": "invalid_phone"},
                 status=status.HTTP_400_BAD_REQUEST,
