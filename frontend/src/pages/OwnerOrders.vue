@@ -1627,7 +1627,10 @@ const orders86Fetch = async () => {
 };
 
 const orders86Toggle = async (dish) => {
-  if (orders86TogglingId.value === dish.id) return;
+  // Heavy42-A: serialize — a second toggle overwrote the single lock
+  // and the first finally cleared it, allowing a mid-PATCH re-toggle
+  // from stale is_available; bulk actions must not race a toggle.
+  if (orders86TogglingId.value !== null || orders86Resetting.value || orders86MarkingUnavailable.value) return;
   orders86TogglingId.value = dish.id;
   const newVal = !dish.is_available;
   try {
@@ -1638,12 +1641,12 @@ const orders86Toggle = async (dish) => {
     const status = err?.response?.status;
     toast.show(status === 403 ? t("kitchen.eightySixToggleFailed403") : t("kitchen.eightySixToggleFailed"), "error");
   } finally {
-    orders86TogglingId.value = null;
+    if (orders86TogglingId.value === dish.id) orders86TogglingId.value = null;
   }
 };
 
 const orders86ResetAll = async () => {
-  if (orders86Resetting.value) return;
+  if (orders86Resetting.value || orders86MarkingUnavailable.value || orders86TogglingId.value !== null) return;
   // Count pre-check: only the sold-out dishes actually loaded in this board are
   // in scope — nothing to do (and nothing to confirm) when the count is zero.
   const affected = orders86Dishes.value.filter((d) => d.is_published && !d.is_available);
@@ -1685,7 +1688,7 @@ const orders86ResetAll = async () => {
 };
 
 const orders86MarkAllUnavailable = async () => {
-  if (orders86MarkingUnavailable.value) return;
+  if (orders86MarkingUnavailable.value || orders86Resetting.value || orders86TogglingId.value !== null) return;
   // 86-ing the whole menu is a bulk, customer-visible action — gate it behind a confirm
   // like the sibling bulk actions (bulkMarkPreparingReady, deliveryAction no-show).
   const affected = orders86Dishes.value.filter((d) => d.is_published && d.is_available).length;

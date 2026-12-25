@@ -129,7 +129,7 @@
                   ? 'border-emerald-500/40 text-emerald-300 hover:border-red-400/50 hover:bg-red-500/10 hover:text-red-300'
                   : 'border-red-500/40 bg-red-500/10 text-red-300 hover:border-emerald-400/50 hover:bg-emerald-500/10 hover:text-emerald-300'
               "
-              :disabled="togglingId === dish.id"
+              :disabled="togglingId !== null"
               :aria-checked="dish.is_available"
               :aria-busy="togglingId === dish.id"
               :aria-label="
@@ -251,7 +251,8 @@ const toggle = () => {
 
 // ── Dish operations ───────────────────────────────────────────────────────────
 const toggleAvailability = async (dish) => {
-  if (togglingId.value === dish.id) return;
+  // Heavy42-A: serialize (single lock overwritten/cleared cross-toggle).
+  if (togglingId.value !== null) return;
   togglingId.value = dish.id;
   const newValue = !dish.is_available;
   try {
@@ -267,7 +268,7 @@ const toggleAvailability = async (dish) => {
   } catch {
     toast.show(t("ownerHome.dish86Failed"), "error");
   } finally {
-    togglingId.value = null;
+    if (togglingId.value === dish.id) togglingId.value = null;
   }
 };
 

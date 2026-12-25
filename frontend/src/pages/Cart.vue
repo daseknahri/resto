@@ -242,10 +242,12 @@
                   type="datetime-local"
                   :min="minScheduleDatetime"
                   :aria-label="t('cartPage.scheduleLater')"
+                  :aria-invalid="fieldErrors.scheduled_for ? 'true' : undefined"
+                  :aria-describedby="fieldErrors.scheduled_for ? 'cart-scheduled-for-error' : undefined"
                   class="w-full rounded-xl border border-slate-700/60 bg-slate-900/40 px-3 py-2 text-sm text-slate-100 focus:border-[var(--color-secondary)]/55 focus:outline-none"
                 />
                 <p class="text-[11px] text-slate-500">{{ t('cartPage.scheduleHint') }}</p>
-                <p v-if="fieldErrors.scheduled_for" class="text-xs text-red-300">{{ fieldErrors.scheduled_for }}</p>
+                <p v-if="fieldErrors.scheduled_for" id="cart-scheduled-for-error" class="text-xs text-red-300">{{ fieldErrors.scheduled_for }}</p>
               </div>
             </div>
 

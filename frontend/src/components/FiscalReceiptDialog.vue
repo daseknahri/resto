@@ -162,12 +162,17 @@ watch(
     loading.value = true;
     try {
       const { data } = await api.post(`/owner/orders/${order.id}/fiscal-receipt/`);
+      // Heavy42-A: dialog may have closed / switched order mid-flight —
+      // a stale receipt must not land under the new order (print/PDF
+      // would carry the wrong facture). Same guard as fetchTrack.
+      if (props.order?.id !== order.id) return;
       receipt.value = data;
     } catch (e) {
+      if (props.order?.id !== order.id) return;
       error.value =
         e?.response?.data?.detail || t("thermal.issueFailed");
     } finally {
-      loading.value = false;
+      if (props.order?.id === order.id) loading.value = false;
     }
   },
   { immediate: true }
@@ -175,6 +180,7 @@ watch(
 
 const downloadPdf = async () => {
   if (!props.order || pdfBusy.value) return;
+  const orderId = props.order.id;
   pdfBusy.value = true;
   try {
     const res = await api.get(
@@ -188,7 +194,8 @@ const downloadPdf = async () => {
     a.click();
     URL.revokeObjectURL(url);
   } catch {
-    error.value = t("thermal.issueFailed");
+    // Heavy42-A: don't paint this order's PDF error over a new order.
+    if (props.order?.id === orderId) error.value = t("thermal.issueFailed");
   } finally {
     pdfBusy.value = false;
   }
