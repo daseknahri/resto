@@ -1307,6 +1307,12 @@ let jobsFetchSeq = 0;
 let planFlagsFetchSeq = 0;
 let liveOrdersFetchSeq = 0;
 let deliveryFetchSeq = 0;
+// heavy53-a: discard-confirm single-flight, onboarding-package sequence
+// (only the latest-started provision/resend/package writes the package on
+// screen), preview generation (suffix change / leads refetch drops stale).
+let deliveryCloseConfirming = false;
+let lastProvisionSeq = 0;
+let previewGeneration = 0;
 let tenantsRequestController = null;
 const tenantTimelineControllers = new Map();
 const parseApiError = extractApiErrorMessage;  // shared canonical extractor (lib/api)
@@ -1530,6 +1536,10 @@ const savePlanFeatureFlag = async (plan, flag) => {
         },
       ],
     });
+    // heavy53-a: supersede any flags fetch already in flight — its stale
+    // rows would overwrite the row this save just wrote.
+    planFlagsFetchSeq++;
+    planFlagsLoading.value = false;
     const updatedPlan = res?.data?.plan;
     if (updatedPlan && typeof updatedPlan === "object") {
       planFeatureRows.value = planFeatureRows.value.map((row) =>
@@ -1667,6 +1677,7 @@ const fetchLeads = async () => {
     const res = await adminApi.get("/leads/", { params: leadParams });
     if (seq !== leadsFetchSeq) return;
     leads.value = Array.isArray(res.data) ? res.data : [];
+    previewGeneration++;
     previews.value = {};
     previewLoading.value = {};
     loadedAdminViews.value = { ...loadedAdminViews.value, operations: true };
@@ -1896,7 +1907,7 @@ const saveJsonFile = (filename, payload) => {
 const MAX_TENANT_IMPORT_FILE_BYTES = 2 * 1024 * 1024; // 2 MB — JSON.parse runs synchronously on the main thread (A2-51)
 
 const exportTenantSettings = async (tenant) => {
-  if (!tenant?.id) return;
+  if (!tenant?.id || tenantExportLoading.value[tenant.id]) return;
   tenantExportLoading.value = { ...tenantExportLoading.value, [tenant.id]: true };
   try {
     const res = await adminApi.get(`/admin-tenants/${tenant.id}/settings-export/`);
@@ -1918,6 +1929,10 @@ const handleTenantImportFile = async (tenant, event) => {
   const input = event?.target;
   const file = input?.files?.[0];
   if (!file || !tenant?.id) return;
+  // heavy53-a: serialize the import flow — a second dry-run landing after
+  // the first overwrote the review modal (apply would import the wrong
+  // tenant's payload), and a pick during review/apply raced it too.
+  if (dryRunReview.value || applyingImport.value || Object.values(tenantImportLoading.value).some(Boolean)) return;
   tenantImportLoading.value = { ...tenantImportLoading.value, [tenant.id]: true };
   try {
     if (file.size > MAX_TENANT_IMPORT_FILE_BYTES) {
@@ -2117,6 +2132,8 @@ const setAlertState = async (state) => {
 const previewFor = (leadId) => previews.value[leadId] || null;
 
 const checkPreview = async (lead, showToast = true) => {
+  if (previewLoading.value[lead.id]) return;
+  const generation = previewGeneration;
   previewLoading.value = { ...previewLoading.value, [lead.id]: true };
   try {
     const resolvedSuffix = normalizeSuffix(domainSuffix.value);
@@ -2125,6 +2142,7 @@ const checkPreview = async (lead, showToast = true) => {
       params.domain_suffix = resolvedSuffix;
     }
     const res = await adminApi.get(`/lead-provision-preview/${lead.id}/`, { params });
+    if (generation !== previewGeneration) return; // suffix/refetch moved on
     previews.value = { ...previews.value, [lead.id]: res.data };
     if (showToast) {
       if (res.data?.collision) {
@@ -2134,11 +2152,13 @@ const checkPreview = async (lead, showToast = true) => {
       }
     }
   } catch (err) {
-    if (showToast) {
+    if (showToast && generation === previewGeneration) {
       toast.show(parseApiError(err, t("adminConsole.previewCheckFailed")), "error");
     }
   } finally {
-    previewLoading.value = { ...previewLoading.value, [lead.id]: false };
+    if (generation === previewGeneration) {
+      previewLoading.value = { ...previewLoading.value, [lead.id]: false };
+    }
   }
 };
 
@@ -2147,7 +2167,14 @@ const provision = async (lead) => {
   // click — every sibling destructive action confirms first, so this does too.
   // The confirm names the lead and the resolved domain (falling back to the
   // lead name/email when no preview was run yet).
+  // heavy53-a: arm before the confirm — a double click opened two dialogs
+  // and both PUT; preview/suffix captured so the payload matches the
+  // domain the confirm named.
+  if (provLoading.value[lead.id]) return;
   const preview = previewFor(lead.id);
+  const resolvedSuffix = normalizeSuffix(domainSuffix.value);
+  provLoading.value = { ...provLoading.value, [lead.id]: true };
+  try {
   const okProvision = await confirm({
     title: t("adminConsole.provisionConfirmTitle"),
     body: t("adminConsole.provisionConfirmBody", {
@@ -2158,19 +2185,19 @@ const provision = async (lead) => {
     danger: true,
   });
   if (!okProvision) return;
-  provLoading.value = { ...provLoading.value, [lead.id]: true };
-  try {
-    const resolvedSuffix = normalizeSuffix(domainSuffix.value);
     const payload = {
       requested_slug: preview?.input_slug || undefined,
     };
     if (resolvedSuffix) {
       payload.domain_suffix = resolvedSuffix;
     }
+    const provisionSeq = ++lastProvisionSeq;
     const res = await adminApi.put(`/lead-provision/${lead.id}/`, payload);
     const data = res.data || {};
     toast.show(t("adminConsole.provisionedLead", { lead: lead.name || lead.email }), "success");
-    // display quick info for copy/paste
+    // display quick info for copy/paste (heavy53-a: only the latest-started
+    // provision/resend/package may write the package on screen)
+    if (provisionSeq === lastProvisionSeq) {
     lastProvision.value = {
       tenant_url: data.tenant_url,
       workspace_url: data.workspace_url,
@@ -2187,6 +2214,7 @@ const provision = async (lead) => {
       whatsapp_message_template: data.whatsapp_message_template,
     };
     stampLastProvision();
+    }
     await fetchLeads(); // A2-38: the card keeps its old status/buttons until the list refetches
   } catch (err) {
     const msg = parseApiError(err, t("adminConsole.provisionFailed"));
@@ -2198,11 +2226,14 @@ const provision = async (lead) => {
 };
 
 const resendActivation = async (lead) => {
+  if (resendLoading.value[lead.id]) return;
   resendLoading.value = { ...resendLoading.value, [lead.id]: true };
   try {
+    const resendSeq = ++lastProvisionSeq;
     const res = await adminApi.post(`/lead-resend-activation/${lead.id}/`);
     const data = res.data || {};
     toast.show(t("adminConsole.activationResent", { lead: lead.name || lead.email }), "success");
+    if (resendSeq === lastProvisionSeq) {
     lastProvision.value = {
       tenant_url: data.tenant_url,
       workspace_url: data.workspace_url,
@@ -2219,6 +2250,7 @@ const resendActivation = async (lead) => {
       whatsapp_message_template: data.whatsapp_message_template,
     };
     stampLastProvision();
+    }
     await fetchLeads(); // A2-38: same staleness as provision — refresh the row
   } catch (err) {
     const msg = parseApiError(err, t("adminConsole.resendFailed"));
@@ -2230,12 +2262,15 @@ const resendActivation = async (lead) => {
 };
 
 const loadOnboardingPackage = async (lead, refreshToken = false) => {
+  if (packageLoading.value[lead.id]) return;
   packageLoading.value = { ...packageLoading.value, [lead.id]: true };
   try {
+    const packageSeq = ++lastProvisionSeq;
     const res = await adminApi.get(`/lead-onboarding-package/${lead.id}/`, {
       params: { refresh_token: refreshToken ? "1" : "0" },
     });
     const data = res.data || {};
+    if (packageSeq === lastProvisionSeq) {
     lastProvision.value = {
       tenant: data.tenant,
       tenant_url: data.tenant_url,
@@ -2252,6 +2287,7 @@ const loadOnboardingPackage = async (lead, refreshToken = false) => {
       whatsapp_message_template: data.whatsapp_message_template,
     };
     stampLastProvision();
+    }
     toast.show(t("adminConsole.packageLoaded", { lead: lead.name || lead.email }), "success");
   } catch (err) {
     const msg = parseApiError(err, t("adminConsole.loadOnboardingPackageFailed"));
@@ -2263,15 +2299,22 @@ const loadOnboardingPackage = async (lead, refreshToken = false) => {
 };
 
 const removeLead = async (lead) => {
+  // heavy53-a: arm before the confirm — a double click opened two dialogs
+  // and both DELETE.
+  if (removeLoading.value[lead.id]) return;
+  removeLoading.value = { ...removeLoading.value, [lead.id]: true };
+  try {
   const ok = await confirm({
     title: t("adminConsole.archiveLeadConfirm", { name: lead.name || lead.email }),
     body: t("confirmModal.defaultBody"),
     confirmLabel: t("adminConsole.archive"),
   });
   if (!ok) return;
-  removeLoading.value = { ...removeLoading.value, [lead.id]: true };
-  try {
     await adminApi.delete(`/leads/${lead.id}/`);
+    // heavy53-a: supersede any leads fetch already in flight — its stale
+    // list would resurrect the archived lead.
+    leadsFetchSeq++;
+    leadsLoading.value = false;
     leads.value = leads.value.filter((l) => l.id !== lead.id);
     const nextPreviews = { ...previews.value };
     delete nextPreviews[lead.id];
@@ -2287,8 +2330,11 @@ const removeLead = async (lead) => {
 };
 
 const decideUpgradeRequest = async (requestItem, decision) => {
-  // Collect user input BEFORE activating the loading state so the button
-  // doesn't appear busy while the admin is filling in the dialog.
+  // heavy53-a: arm before the prompts — a double click opened two prompt
+  // chains and both PUT the decision (approve vs reject could race).
+  if (decisionLoading.value[requestItem.id]) return;
+  decisionLoading.value = { ...decisionLoading.value, [requestItem.id]: true };
+  try {
   let adminNote;
   let invoiceAmount;
   let paymentReference = requestItem.payment_reference || "";
@@ -2345,8 +2391,6 @@ const decideUpgradeRequest = async (requestItem, decision) => {
     adminNote = note;
   }
 
-  decisionLoading.value = { ...decisionLoading.value, [requestItem.id]: true };
-  try {
     const res = await adminApi.put(`/admin-tier-upgrade-requests/${requestItem.id}/decision/`, {
       decision,
       admin_note: adminNote,
@@ -2599,7 +2643,7 @@ const deliveryForm = ref({
 const openDeliveryModal = async (tenant) => {
   // heavy52-a: switching tenant mid-save let the save completion close
   // (or error into) the newly opened tenant's drawer.
-  if (deliveryModal.value.saving) return;
+  if (deliveryModal.value.saving || deliveryCloseConfirming) return;
   const seq = ++deliveryFetchSeq;
   deliveryModal.value = { open: true, tenant, loading: true, saving: false };
   deliveryFormError.value = "";
@@ -2647,16 +2691,27 @@ const openDeliveryModal = async (tenant) => {
 };
 
 const closeDeliveryModal = async () => {
-  if (deliveryModal.value.saving) return;
+  // heavy53-a: one discard confirm at a time — a double-click opened two,
+  // and opening another tenant mid-confirm let this close land on the new
+  // tenant's drawer (openDeliveryModal blocks while confirming).
+  if (deliveryModal.value.saving || deliveryCloseConfirming) return;
+  const tenantId = deliveryModal.value.tenant?.id;
   if (!deliveryModal.value.loading && isDeliveryFormDirty.value) {
-    const ok = await confirm({
-      title: t("adminConsole.delivery.discardTitle"),
-      body: t("adminConsole.delivery.discardBody", { tenant: deliveryModal.value.tenant?.name || "" }),
-      confirmLabel: t("adminConsole.delivery.discardConfirm"),
-      danger: true,
-    });
+    deliveryCloseConfirming = true;
+    let ok;
+    try {
+      ok = await confirm({
+        title: t("adminConsole.delivery.discardTitle"),
+        body: t("adminConsole.delivery.discardBody", { tenant: deliveryModal.value.tenant?.name || "" }),
+        confirmLabel: t("adminConsole.delivery.discardConfirm"),
+        danger: true,
+      });
+    } finally {
+      deliveryCloseConfirming = false;
+    }
     if (!ok) return;
     if (deliveryModal.value.saving) return; // save started during the confirm
+    if (deliveryModal.value.tenant?.id !== tenantId) return;
   }
   deliveryFetchSeq++; // invalidate any in-flight load
   deliveryModal.value.open = false;
@@ -2751,6 +2806,7 @@ onMounted(() => {
 });
 
 watch(domainSuffix, () => {
+  previewGeneration++;
   previews.value = {};
   previewLoading.value = {};
 });
