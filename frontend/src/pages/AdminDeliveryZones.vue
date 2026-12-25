@@ -230,7 +230,9 @@
               {{ editing ? t('adminZones.editTitle') : t('adminZones.createTitle') }}
             </h2>
 
-            <div class="mt-4 space-y-3">
+            <!-- Heavy38 A: fieldset locks every field/draw button while saving
+                 (edits during the POST were silently lost on success-close). -->
+            <fieldset class="mt-4 space-y-3 m-0 min-w-0 border-0 p-0" :disabled="saving" :aria-busy="saving">
               <!-- Name -->
               <div>
                 <label class="block text-xs font-medium text-slate-400 mb-1" for="az-name">
@@ -462,7 +464,7 @@
                 />
                 <span class="text-sm text-slate-300">{{ t('adminZones.fieldActive') }}</span>
               </label>
-            </div>
+            </fieldset>
 
             <div class="mt-5 flex gap-3">
               <button
@@ -796,6 +798,7 @@ const _syncDrawLayer = () => {
       }).addTo(_drawMap);
       const marker = _leaflet.marker([lat, lng], { draggable: true }).addTo(_drawMap);
       marker.on('dragend', () => {
+        if (saving.value) { _syncDrawLayer(); return; }
         const ll = marker.getLatLng();
         form.value.center_lat = Math.round(ll.lat * 1e6) / 1e6;
         form.value.center_lng = Math.round(ll.lng * 1e6) / 1e6;
@@ -814,6 +817,7 @@ const _syncDrawLayer = () => {
   points.forEach((pt, index) => {
     const marker = _leaflet.marker([pt.lat, pt.lng], { draggable: true }).addTo(_drawMap);
     marker.on('dragend', () => {
+      if (saving.value) { _syncDrawLayer(); return; }
       const ll = marker.getLatLng();
       const next = _drawPoints();
       next[index] = { lat: Math.round(ll.lat * 1e6) / 1e6, lng: Math.round(ll.lng * 1e6) / 1e6 };
@@ -842,6 +846,7 @@ const toggleDrawMap = async () => {
     _drawMap = _leaflet.map(drawMapRef.value);
     addTileLayer(_leaflet, _drawMap);
     _drawMap.on('click', (event) => {
+      if (saving.value) return;
       const lat = Math.round(event.latlng.lat * 1e6) / 1e6;
       const lng = Math.round(event.latlng.lng * 1e6) / 1e6;
       if (form.value.shape_type === 'radius') {
@@ -860,12 +865,14 @@ const toggleDrawMap = async () => {
 };
 
 const undoDrawPoint = () => {
+  if (saving.value) return;
   const next = _drawPoints().slice(0, -1);
   polygonJson.value = JSON.stringify(next, null, 2);
   _syncDrawLayer();
 };
 
 const clearDrawPoints = () => {
+  if (saving.value) return;
   polygonJson.value = '[]';
   _syncDrawLayer();
 };

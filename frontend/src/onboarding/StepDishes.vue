@@ -573,11 +573,13 @@
                   </div>
                   <div class="space-y-1">
                     <p class="text-[11px] text-slate-400">{{ t("stepDishes.packMinQty") }}</p>
-                    <input v-model.number="editingDish.pack_min_qty" type="number" min="1" step="1" class="ui-input border-slate-700" :aria-label="t('stepDishes.packMinQty')" placeholder="12" />
+                    <input v-model.number="editingDish.pack_min_qty" type="number" min="1" step="1" class="ui-input border-slate-700" :aria-label="t('stepDishes.packMinQty')" placeholder="12" :aria-invalid="rowError(editingDish, 'pack_min_qty') ? 'true' : undefined" :aria-describedby="rowError(editingDish, 'pack_min_qty') ? `step-dishes-pack-min-error-${editingDish.local_id}` : undefined" @input="clearRowError(editingDish.local_id, 'pack_min_qty')" />
+                    <p v-if="rowError(editingDish, 'pack_min_qty')" :id="`step-dishes-pack-min-error-${editingDish.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, "pack_min_qty") }}</p>
                   </div>
                   <div class="space-y-1">
                     <p class="text-[11px] text-slate-400">{{ t("stepDishes.packStepQty") }}</p>
-                    <input v-model.number="editingDish.pack_step_qty" type="number" min="1" step="1" class="ui-input border-slate-700" :aria-label="t('stepDishes.packStepQty')" placeholder="6" />
+                    <input v-model.number="editingDish.pack_step_qty" type="number" min="1" step="1" class="ui-input border-slate-700" :aria-label="t('stepDishes.packStepQty')" placeholder="6" :aria-invalid="rowError(editingDish, 'pack_step_qty') ? 'true' : undefined" :aria-describedby="rowError(editingDish, 'pack_step_qty') ? `step-dishes-pack-step-error-${editingDish.local_id}` : undefined" @input="clearRowError(editingDish.local_id, 'pack_step_qty')" />
+                    <p v-if="rowError(editingDish, 'pack_step_qty')" :id="`step-dishes-pack-step-error-${editingDish.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, "pack_step_qty") }}</p>
                   </div>
                   <label class="flex items-center gap-2 text-xs text-slate-300 select-none">
                     <input v-model="editingDish.stock_on_confirmation" type="checkbox" class="h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-secondary" />
@@ -586,15 +588,18 @@
                   <p v-if="editingDish.is_demo" class="text-[11px] text-cyan-300">{{ t("stepDishes.demoRowHint") }}</p>
                   <div v-if="editingDish.selling_mode === 'weight'" class="space-y-1">
                     <p class="text-[11px] text-slate-400">{{ t("stepDishes.unitStep") }}</p>
-                    <input v-model.number="editingDish.unit_step" type="number" min="0.001" step="0.001" class="ui-input border-slate-700" :aria-label="t('stepDishes.unitStep')" placeholder="0.250" />
+                    <input v-model.number="editingDish.unit_step" type="number" min="0.001" step="0.001" class="ui-input border-slate-700" :aria-label="t('stepDishes.unitStep')" placeholder="0.250" :aria-invalid="rowError(editingDish, 'unit_step') ? 'true' : undefined" :aria-describedby="rowError(editingDish, 'unit_step') ? `step-dishes-unit-step-error-${editingDish.local_id}` : undefined" @input="clearRowError(editingDish.local_id, 'unit_step')" />
+                    <p v-if="rowError(editingDish, 'unit_step')" :id="`step-dishes-unit-step-error-${editingDish.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, "unit_step") }}</p>
                   </div>
                   <div v-if="editingDish.selling_mode === 'weight'" class="space-y-1">
                     <p class="text-[11px] text-slate-400">{{ t("stepDishes.minQty") }}</p>
-                    <input v-model.number="editingDish.min_qty" type="number" min="0.001" step="0.001" class="ui-input border-slate-700" :aria-label="t('stepDishes.minQty')" placeholder="0.250" />
+                    <input v-model.number="editingDish.min_qty" type="number" min="0.001" step="0.001" class="ui-input border-slate-700" :aria-label="t('stepDishes.minQty')" placeholder="0.250" :aria-invalid="rowError(editingDish, 'min_qty') ? 'true' : undefined" :aria-describedby="rowError(editingDish, 'min_qty') ? `step-dishes-min-qty-error-${editingDish.local_id}` : undefined" @input="clearRowError(editingDish.local_id, 'min_qty')" />
+                    <p v-if="rowError(editingDish, 'min_qty')" :id="`step-dishes-min-qty-error-${editingDish.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, "min_qty") }}</p>
                   </div>
                   <div v-if="editingDish.selling_mode === 'weight'" class="space-y-1">
                     <p class="text-[11px] text-slate-400">{{ t("stepDishes.weightTolerance") }}</p>
-                    <input v-model.number="editingDish.weight_tolerance_pct" type="number" min="0" max="50" step="1" class="ui-input border-slate-700" :aria-label="t('stepDishes.weightTolerance')" placeholder="10" />
+                    <input v-model.number="editingDish.weight_tolerance_pct" type="number" min="0" max="50" step="1" class="ui-input border-slate-700" :aria-label="t('stepDishes.weightTolerance')" placeholder="10" :aria-invalid="rowError(editingDish, 'weight_tolerance_pct') ? 'true' : undefined" :aria-describedby="rowError(editingDish, 'weight_tolerance_pct') ? `step-dishes-tolerance-error-${editingDish.local_id}` : undefined" @input="clearRowError(editingDish.local_id, 'weight_tolerance_pct')" />
+                    <p v-if="rowError(editingDish, 'weight_tolerance_pct')" :id="`step-dishes-tolerance-error-${editingDish.local_id}`" class="text-xs text-red-300" role="alert">{{ rowError(editingDish, "weight_tolerance_pct") }}</p>
                   </div>
                   <div class="space-y-1 sm:col-span-2">
                     <p class="text-[11px] text-slate-400">{{ t("stepDishes.galleryUrls") }}</p>
@@ -1243,9 +1248,18 @@
                   <p v-if="quickDish.selling_mode === 'quote' || quickDish.selling_mode === 'service'" class="text-[11px] text-amber-300">{{ t("stepDishes.sellingModeQuoteHint") }}</p>
                 </div>
                 <div v-if="quickDish.selling_mode === 'weight'" class="grid grid-cols-3 gap-2">
-                  <input v-model.number="quickDish.unit_step" type="number" min="0.001" step="0.001" class="ui-input" :aria-label="t('stepDishes.unitStep')" :placeholder="t('stepDishes.unitStep')" />
-                  <input v-model.number="quickDish.min_qty" type="number" min="0.001" step="0.001" class="ui-input" :aria-label="t('stepDishes.minQty')" :placeholder="t('stepDishes.minQty')" />
-                  <input v-model.number="quickDish.weight_tolerance_pct" type="number" min="0" max="50" step="1" class="ui-input" :aria-label="t('stepDishes.weightTolerance')" :placeholder="t('stepDishes.weightTolerance')" />
+                  <div class="space-y-1 min-w-0">
+                    <input v-model.number="quickDish.unit_step" type="number" min="0.001" step="0.001" class="ui-input w-full min-w-0" :aria-label="t('stepDishes.unitStep')" :placeholder="t('stepDishes.unitStep')" :aria-invalid="rowError(quickDish, 'unit_step') ? 'true' : undefined" :aria-describedby="rowError(quickDish, 'unit_step') ? 'step-dishes-quick-unit-step-error' : undefined" @input="clearRowError(quickDish.local_id, 'unit_step')" />
+                    <p v-if="rowError(quickDish, 'unit_step')" id="step-dishes-quick-unit-step-error" class="text-xs text-red-300" role="alert">{{ rowError(quickDish, "unit_step") }}</p>
+                  </div>
+                  <div class="space-y-1 min-w-0">
+                    <input v-model.number="quickDish.min_qty" type="number" min="0.001" step="0.001" class="ui-input w-full min-w-0" :aria-label="t('stepDishes.minQty')" :placeholder="t('stepDishes.minQty')" :aria-invalid="rowError(quickDish, 'min_qty') ? 'true' : undefined" :aria-describedby="rowError(quickDish, 'min_qty') ? 'step-dishes-quick-min-qty-error' : undefined" @input="clearRowError(quickDish.local_id, 'min_qty')" />
+                    <p v-if="rowError(quickDish, 'min_qty')" id="step-dishes-quick-min-qty-error" class="text-xs text-red-300" role="alert">{{ rowError(quickDish, "min_qty") }}</p>
+                  </div>
+                  <div class="space-y-1 min-w-0">
+                    <input v-model.number="quickDish.weight_tolerance_pct" type="number" min="0" max="50" step="1" class="ui-input w-full min-w-0" :aria-label="t('stepDishes.weightTolerance')" :placeholder="t('stepDishes.weightTolerance')" :aria-invalid="rowError(quickDish, 'weight_tolerance_pct') ? 'true' : undefined" :aria-describedby="rowError(quickDish, 'weight_tolerance_pct') ? 'step-dishes-quick-tolerance-error' : undefined" @input="clearRowError(quickDish.local_id, 'weight_tolerance_pct')" />
+                    <p v-if="rowError(quickDish, 'weight_tolerance_pct')" id="step-dishes-quick-tolerance-error" class="text-xs text-red-300" role="alert">{{ rowError(quickDish, "weight_tolerance_pct") }}</p>
+                  </div>
                 </div>
                 <div
                   class="rounded-xl border border-dashed p-3 transition-colors"
@@ -2829,6 +2843,41 @@ const validateDishClient = (dish) => {
   }
   if (Number(dish.price) < 0) {
     setRowError(dish.local_id, "price", t("stepDishes.priceMin"));
+    valid = false;
+  }
+  // Heavy38 A: weight/pack knobs had no client validation in QuickDish
+  // or the editor -- negative step/min reached persist (server 400, or
+  // silent clamp in the quick payload), tolerance unbounded. Mirror
+  // the serializer bounds; blank = server default, allowed. Existing
+  // generic positive-number copy, no new strings.
+  if (dish.selling_mode === "weight") {
+    const step = dish.unit_step === "" || dish.unit_step == null ? null : Number(dish.unit_step);
+    const minimum = dish.min_qty === "" || dish.min_qty == null ? null : Number(dish.min_qty);
+    const tolerance = dish.weight_tolerance_pct === "" || dish.weight_tolerance_pct == null ? null : Number(dish.weight_tolerance_pct);
+    if (step !== null && (!Number.isFinite(step) || step <= 0 || step > 100)) {
+      setRowError(dish.local_id, "unit_step", t("stepDishes.bulkPriceValueError"));
+      valid = false;
+    }
+    if (minimum !== null && (!Number.isFinite(minimum) || minimum <= 0 || minimum > 999
+        || (step !== null && Number.isFinite(step) && step > 0
+            && (minimum < step || Math.abs(minimum / step - Math.round(minimum / step)) > 1e-9)))) {
+      setRowError(dish.local_id, "min_qty", t("stepDishes.bulkPriceValueError"));
+      valid = false;
+    }
+    if (tolerance !== null && (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 50)) {
+      setRowError(dish.local_id, "weight_tolerance_pct", t("stepDishes.bulkPriceValueError"));
+      valid = false;
+    }
+  }
+  const packStep = dish.pack_step_qty === "" || dish.pack_step_qty == null ? null : Number(dish.pack_step_qty);
+  const packMin = dish.pack_min_qty === "" || dish.pack_min_qty == null ? null : Number(dish.pack_min_qty);
+  if (packStep !== null && (!Number.isInteger(packStep) || packStep < 1 || packStep > 9999)) {
+    setRowError(dish.local_id, "pack_step_qty", t("stepDishes.bulkPriceValueError"));
+    valid = false;
+  }
+  if (packMin !== null && (!Number.isInteger(packMin) || packMin < 1 || packMin > 9999
+      || packMin % (packStep !== null && Number.isInteger(packStep) && packStep > 0 ? packStep : 1) !== 0)) {
+    setRowError(dish.local_id, "pack_min_qty", t("stepDishes.bulkPriceValueError"));
     valid = false;
   }
   if (!validateAvailabilitySchedule(dish)) valid = false;

@@ -485,22 +485,22 @@
               <template v-if="scheduleEnabled">
                 <p class="text-[11px] text-slate-500">{{ t('tripSchedule.hint') }}</p>
                 <div class="grid grid-cols-2 gap-2">
-                  <div class="space-y-0.5">
+                  <div class="space-y-0.5 min-w-0">
                     <label class="block text-[10px] text-slate-500">{{ t('tripSchedule.dateLabel') }}</label>
                     <input
                       v-model="scheduleDate"
                       type="date"
                       :min="minScheduleDate"
-                      class="w-full rounded-xl border border-slate-700/60 bg-slate-900/40 px-3 py-2 text-sm text-slate-100 focus:border-[var(--color-secondary)]/55 focus:outline-none"
+                      class="w-full min-w-0 rounded-xl border border-slate-700/60 bg-slate-900/40 px-3 py-2 text-sm text-slate-100 focus:border-[var(--color-secondary)]/55 focus:outline-none"
                       :aria-label="t('tripSchedule.dateLabel')"
                     />
                   </div>
-                  <div class="space-y-0.5">
+                  <div class="space-y-0.5 min-w-0">
                     <label class="block text-[10px] text-slate-500">{{ t('tripSchedule.timeLabel') }}</label>
                     <input
                       v-model="scheduleTime"
                       type="time"
-                      class="w-full rounded-xl border border-slate-700/60 bg-slate-900/40 px-3 py-2 text-sm text-slate-100 focus:border-[var(--color-secondary)]/55 focus:outline-none"
+                      class="w-full min-w-0 rounded-xl border border-slate-700/60 bg-slate-900/40 px-3 py-2 text-sm text-slate-100 focus:border-[var(--color-secondary)]/55 focus:outline-none"
                       :aria-label="t('tripSchedule.timeLabel')"
                     />
                   </div>
