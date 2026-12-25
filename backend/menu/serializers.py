@@ -78,9 +78,21 @@ class LocalizedContentMixin:
                 raise serializers.ValidationError(
                     f"{field_label} translation locale must be like 'en', 'fr', or 'ar'."
                 )
-            text = str(raw_text or "").strip()
+            # Next57 B fresh: a non-string translation str()-coerced
+            # ("['x']" / "True" stored as the dish name) and
+            # duplicate normalised locales overwrote. Blank/None
+            # still drops.
+            if raw_text is not None and not isinstance(raw_text, str):
+                raise serializers.ValidationError(
+                    f"{field_label} translation for '{locale}' must be text."
+                )
+            text = (raw_text or "").strip()
             if not text:
                 continue
+            if locale in cleaned:
+                raise serializers.ValidationError(
+                    f"{field_label} has duplicate locale '{locale}'."
+                )
             if len(text) > max_length:
                 raise serializers.ValidationError(
                     f"{field_label} translation for '{locale}' must be {max_length} characters or fewer."
@@ -469,18 +481,34 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
         # Collect all referenced component_ids so we can fetch in one query.
         component_ids = []
         raw_entries = []
+        def _strict_int(raw, lo, hi):
+            # Next57 B fresh: int() truncated 1.9/True onto dish or
+            # qty 1 and parsed Arabic-Indic digits onto a real dish;
+            # qty had no bound (PositiveSmallIntegerField overflows
+            # past 32767 at create) and component_id none (a
+            # >bigint id overflows the pk__in lookup).
+            if isinstance(raw, bool) or isinstance(raw, float):
+                return None
+            if isinstance(raw, str):
+                text = raw.strip()
+                if not (text and text.isascii() and text.isdigit()):
+                    return None
+                raw = int(text)
+            if not isinstance(raw, int) or not lo <= raw <= hi:
+                return None
+            return raw
+
         for idx, entry in enumerate(value):
             if not isinstance(entry, dict):
                 raise serializers.ValidationError(f"combo_components[{idx}] must be an object.")
-            try:
-                component_id = int(entry["component_id"])
-            except (KeyError, TypeError, ValueError):
+            if set(entry) - {"component_id", "qty"}:
+                raise serializers.ValidationError(f"combo_components[{idx}] has unknown keys.")
+            component_id = _strict_int(
+                entry.get("component_id"), 1, 2 ** 63 - 1)
+            if component_id is None:
                 raise serializers.ValidationError(f"combo_components[{idx}].component_id is required and must be an integer.")
-            try:
-                qty = int(entry.get("qty", 1))
-                if qty < 1:
-                    raise ValueError
-            except (TypeError, ValueError):
+            qty = _strict_int(entry.get("qty", 1), 1, 32767)
+            if qty is None:
                 raise serializers.ValidationError(f"combo_components[{idx}].qty must be a positive integer.")
             if component_id in seen_ids:
                 raise serializers.ValidationError(f"Duplicate component_id {component_id} in combo_components.")
