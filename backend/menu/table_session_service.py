@@ -42,7 +42,38 @@ class SessionError(Exception):
 
 
 def _money(v) -> Decimal:
-    return Decimal(str(v or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+    # Heavy52 B fresh (heavy51-B residual): Decimal(str(...))
+    # coerced respelled stored text -- Arabic-Indic/fullwidth,
+    # underscore, exponent, ".5"/"10." shorthand -- into the
+    # session bill/paid/balance, True read as 1.00, a sub-cent
+    # string HALF_UP-rounded, and NaN exploded in quantize.
+    # Plain cent-exact decimal text only for strings; respelled/
+    # non-finite reads 0.00, stored Decimal/int/float unchanged.
+    if v is None or v == "":
+        return Decimal("0.00")
+    if isinstance(v, bool) or not isinstance(
+            v, (int, float, str, Decimal)):
+        return Decimal("0.00")
+    if isinstance(v, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", v.strip()):
+            return Decimal("0.00")
+        try:
+            amount = Decimal(v.strip())
+            if amount != amount.quantize(CENT):
+                return Decimal("0.00")
+        except Exception:
+            return Decimal("0.00")
+    else:
+        try:
+            amount = Decimal(str(v))
+        except Exception:
+            return Decimal("0.00")
+        if not amount.is_finite():
+            return Decimal("0.00")
+    try:
+        return amount.quantize(CENT, rounding=ROUND_HALF_UP)
+    except Exception:
+        return Decimal("0.00")
 
 
 def _finite_money(v):
