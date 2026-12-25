@@ -92,6 +92,7 @@ Picked-up jobs are NEVER auto-touched or auto-refunded (the food is with the dri
 stays a `failed` case + owner decision).
 """
 import logging
+import re
 from datetime import timedelta
 
 from django.core.management.base import BaseCommand
@@ -283,12 +284,29 @@ def _refund_amount_text(value):
     order row is a pre-refund snapshot, so this is the amount the shared
     helper is about to refund (the locked row's value, barring a concurrent
     void/comp in the same seconds)."""
+    # Heavy54 B fresh: Decimal(str(...)) coerced respelled /
+    # sub-cent / bool stored text into the alert figure, NaN
+    # crashed the <= comparison, Infinity printed as an amount.
+    # Plain cent-exact decimal text only for strings; stored
+    # Decimal/int/float unchanged, unreadable names no amount.
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str)) and not hasattr(value, "is_finite"):
+        return None
     try:
         from decimal import Decimal
-        amount = Decimal(str(value))
+        if isinstance(value, str):
+            if not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+                return None
+            amount = Decimal(value.strip())
+            if amount != amount.quantize(Decimal("0.01")):
+                return None
+        else:
+            amount = Decimal(str(value))
     except Exception:
         return None
-    if amount <= 0:
+    if not amount.is_finite() or amount <= 0 \
+            or amount >= Decimal("1000000000000"):
         return None
     return f"{amount:.2f}"
 

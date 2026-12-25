@@ -36,6 +36,7 @@ Money-safety: this never logs a wallet ``reference`` (a driver cash-out referenc
 full figures go to stdout for the operator running the command.
 """
 import logging
+import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.management.base import BaseCommand
@@ -51,9 +52,32 @@ FAIL_COUNTER_TTL = 14 * 24 * 3600
 
 
 def _money(value) -> Decimal:
-    """Coerce to a 2dp Decimal; treat anything unparseable/None as 0 (never raises)."""
+    """Coerce to a 2dp Decimal; treat anything unparseable/None as 0 (never raises).
+
+    Heavy54 B fresh: bare Decimal(str(...)).quantize coerced
+    respelled stored text (Arabic-Indic/fullwidth, underscore,
+    exponent, ".5"/"10." shorthand) and HALF_UP-rounded sub-cent
+    text, masking the drift this command exists to detect; True
+    read as 1.00. Plain cent-exact decimal text only for strings
+    -- respelled/sub-cent/non-finite/bool reads 0.00 (drift
+    flags); stored Decimal/int/float/None unchanged.
+    """
+    if isinstance(value, bool) or (value is not None and not isinstance(
+            value, (int, float, str, Decimal))):
+        return Decimal("0.00")
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return Decimal("0.00")
+        try:
+            amount = Decimal(value.strip())
+            if amount != amount.quantize(_CENT):
+                return Decimal("0.00")
+        except Exception:
+            return Decimal("0.00")
+        return amount.quantize(_CENT)
     try:
-        return Decimal(str(value if value is not None else 0)).quantize(_CENT, rounding=ROUND_HALF_UP)
+        amount = Decimal(str(value if value is not None else 0))
+        return amount.quantize(_CENT, rounding=ROUND_HALF_UP) if amount.is_finite() else Decimal("0.00")
     except (InvalidOperation, ValueError, TypeError):
         return Decimal("0.00")
 

@@ -650,6 +650,26 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
     # or non-finite absolute/delta folded into a negative/NaN
     # unit price (same class heavy32 C guarded in reorder).
     def _finite_amount(raw):
+        # Heavy54 B fresh: Decimal(str(...)) coerced respelled
+        # stored option text (Arabic-Indic/fullwidth, underscore,
+        # exponent, ".5"/"10." shorthand) and sub-cent text into
+        # the charged unit price; True read as 1. Plain cent-exact
+        # decimal text only for strings; stored Decimal/int/float
+        # unchanged, unreadable refuses as variant_price_invalid.
+        if isinstance(raw, bool) or not isinstance(
+                raw, (int, float, str, Decimal)):
+            return None
+        if isinstance(raw, str):
+            if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?",
+                                raw.strip()):
+                return None
+            try:
+                value = Decimal(raw.strip())
+                if value != value.quantize(Decimal("0.01")):
+                    return None
+            except Exception:
+                return None
+            return value
         try:
             value = Decimal(str(raw))
         except Exception:
@@ -676,12 +696,13 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
                 "dish_slug": dish.slug,
                 "option_id": _opt.id,
             }
-    unit_price = (Decimal(str(_absolutes[0].price_absolute))
+    unit_price = (_finite_amount(_absolutes[0].price_absolute)
                   if _absolutes else base_unit_price)
     option_snapshots = []
     for opt in bound_options:
         if not _is_absolute(opt):
-            unit_price += Decimal(str(opt.price_delta))
+            unit_price += _finite_amount(
+                getattr(opt, "price_delta", 0) or 0)
         option_snapshots.append({
             "id": opt.id, "name": opt.name, "price_delta": str(opt.price_delta),
             "price_absolute": (str(opt.price_absolute)

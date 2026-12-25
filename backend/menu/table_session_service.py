@@ -92,11 +92,24 @@ def _finite_money(v):
         d = Decimal(str(v))
     except Exception:
         return None
-    return d if d.is_finite() else None
+    # Heavy54 B fresh: a huge plain tender passed here, then
+    # quantize() in pay_session raised InvalidOperation (500)
+    # instead of bad_amount. Bound magnitude like the wallet
+    # service boundary (ledger max_digits=12).
+    if not d.is_finite() or abs(d) >= Decimal("1000000000000"):
+        return None
+    return d
 
 
 def _valid_int(v, lo, hi):
     if isinstance(v, bool):
+        return None
+    # Heavy54 B fresh: int() parsed respelled text (underscore,
+    # Arabic-Indic/fullwidth digits) onto a shares/covers/item-id
+    # count never typed in plain form. Plain integer text only
+    # for strings; JSON numbers unchanged.
+    if isinstance(v, str) and not re.fullmatch(
+            r"[+-]?[0-9]+", v.strip()):
         return None
     try:
         n = int(v)
