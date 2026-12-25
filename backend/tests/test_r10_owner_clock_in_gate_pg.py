@@ -333,7 +333,7 @@ class OwnerClockInGatePgTests(TransactionTestCase):
             "/api/owner/orders/bulk-status/",
             {"order_ids": [o1.id, o2.id], "status": "confirmed"}, self.staff)
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data, {"updated": 2, "skipped": 0, "stock_shortage_order_ids": []})
+        self.assertEqual(resp.data, {"updated": 2, "skipped": 0, "stock_shortage_order_ids": [], "medicine_blocked_order_ids": []})
         self.assertEqual(self._refetch_order(o1.id).status, "confirmed")
         self.assertEqual(self._refetch_order(o2.id).status, "confirmed")
 
@@ -348,7 +348,7 @@ class OwnerClockInGatePgTests(TransactionTestCase):
             "/api/owner/orders/bulk-status/",
             {"order_ids": [order.id], "status": "confirmed"}, self.owner)
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data, {"updated": 1, "skipped": 0, "stock_shortage_order_ids": []})
+        self.assertEqual(resp.data, {"updated": 1, "skipped": 0, "stock_shortage_order_ids": [], "medicine_blocked_order_ids": []})
         self.assertEqual(self._refetch_order(order.id).status, "confirmed")
 
     # ── waiter-call acknowledge ───────────────────────────────────────────
