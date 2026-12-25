@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.test import TransactionTestCase
+from django.utils import timezone
 
 BAD = ["x"]
 
@@ -125,8 +126,11 @@ class MfaDirectCallAndReplayTests(TransactionTestCase):
         from accounts import mfa_views
 
         user = self._owner()
+        # Heavy47-D: a far-future pending ts now fails closed as
+        # expired (never-expiring challenge); use a fresh stamp so
+        # this pin still exercises the non-object body refusal.
         session = {"_mfa_pending_user_id": 5,
-                   "_mfa_pending_ts": 9999999999.0}
+                   "_mfa_pending_ts": timezone.now().timestamp()}
         with patch.object(mfa_views.User.objects, "get",
                           return_value=user), \
                 patch.object(mfa_views.UserTOTPDevice.objects, "filter") as f, \
