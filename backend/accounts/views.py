@@ -12271,6 +12271,14 @@ class DriverJobAcceptView(APIView):
                  "code": _code, **_extra},
                 status=status.HTTP_403_FORBIDDEN)
 
+        # Heavy50 B fresh: a non-text queue key str()-coerced
+        # (123 / ["x"] / true) answered already_applied success
+        # without a typed key, while checkout/money doors refuse
+        # it (heavy49-B). Text/absent key unchanged.
+        _bad_queue_key = _bad_text_field(request, "idempotency_key")
+        if _bad_queue_key is not None:
+            return _bad_queue_key
+
         # Wave D-A offline-queue replay: the FE queue sends a stable
         # idempotency_key and replays after a lost response. If this job is
         # already this driver's (accepted, in progress, or delivered), the
@@ -12765,6 +12773,13 @@ class DriverJobDeclineView(APIView):
         customer = request.user
         if not customer.is_driver:
             return Response({"detail": "Driver account not found."}, status=status.HTTP_404_NOT_FOUND)
+        # Heavy50 B fresh: decline accepted and ignored a
+        # non-text queue key (123 / ["x"] / true) while every
+        # other queue/money door refuses it. Text/absent key
+        # keeps the no-op success.
+        _bad_queue_key = _bad_text_field(request, "idempotency_key")
+        if _bad_queue_key is not None:
+            return _bad_queue_key
         from accounts.dispatch import decline_offer
         decline_offer(job_id, customer.id)
         return Response({"ok": True}, status=status.HTTP_200_OK)
@@ -12801,6 +12816,13 @@ class DriverJobReleaseView(APIView):
                 {"detail": "reason must be a string.",
                  "code": "bad_reason"},
                 status=status.HTTP_400_BAD_REQUEST)
+        # Heavy50 B fresh: a non-text queue key str()-coerced
+        # (123 / ["x"] / true) released the job and answered
+        # already_applied on replay, while checkout/money doors
+        # refuse it (heavy49-B). Text/absent key unchanged.
+        _bad_queue_key = _bad_text_field(request, "idempotency_key")
+        if _bad_queue_key is not None:
+            return _bad_queue_key
         try:
             job = release_delivery_job(
                 job_id, customer.id,
@@ -14113,8 +14135,13 @@ class DriverJobStatusUpdateView(APIView):
         # audited note, and a cash_short_reason list repr passed the
         # >=3-char short-cash gate. Optional text must be text,
         # refused before the row lock like the other strict lanes.
+        # Heavy50 B fresh: idempotency_key joins the strict text
+        # loop -- a non-text queue key str()-coerced (123 /
+        # ["x"] / true) answered already_applied replay success
+        # (and could book reconciled COD cash) without a typed
+        # key. Multipart/text/absent key unchanged.
         for _text_key in ("failure_note", "return_reason", "reason",
-                          "cash_short_reason"):
+                          "cash_short_reason", "idempotency_key"):
             _text_raw = request.data.get(_text_key)
             if _text_raw is not None and not isinstance(_text_raw, str):
                 return Response(
