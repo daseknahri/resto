@@ -14,9 +14,20 @@ import re
 _ANCHORED_TOKEN_RE = re.compile(
     # Heavy42-D: JSON ("token": "v"), spaced colon, bare %3A and
     # dotted token spellings dodged the anchor.
-    r"(?i)(token[\"']?\s*(?:=|%3D|:\s*[\"']?|%3A(?:\+|%20)?)"
-    r"|/(?:activate|reset-password)/)([A-Za-z0-9_.-]{8,})"
+    # Heavy43-D: password/secret/api_key/otp/pin/bearer/auth/
+    # session assignments dodged the token-only anchor.
+    r"(?i)((?:token|password|passwd|pass_word|secret|api[_-]?key|"
+    r"otp|pin|credential|bearer|auth|session|authorization)"
+    r"[\"']?\s*(?:=|%3D|:\s*[\"']?|%3A(?:\+|%20)?)"
+    r"|/(?:activate|reset-password)/)([A-Za-z0-9_.-]{4,})"
 )
+_BASIC_RE = re.compile(r"(?i)(Basic\s+)([A-Za-z0-9+/=]{8,})")
+# Heavy43-D: "reset token <v>" space form (value must be
+# token-shaped: mixed digit+alpha, so prose stays readable).
+_TOKEN_SPACE_RE = re.compile(
+    r"(?i)\b((?:reset|activation|access|refresh)?\s*token\s+)"
+    r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
+    r"([A-Za-z0-9_.-]{8,})")
 _BEARER_RE = re.compile(r"(?i)(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})")
 # Belt and braces: every token is ``secrets.token_hex(24)`` (48 lowercase hex chars),
 # so a long lowercase-hex run is a secret wherever it ended up.
@@ -48,8 +59,16 @@ def redact_tokens(text):
     ``ProvisioningJob.log`` lines / audit metadata). Non-strings pass through."""
     if not isinstance(text, str) or not text:
         return text
-    text = _ANCHORED_TOKEN_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
+    # Basic/Bearer first: the anchored regex would otherwise eat
+    # the scheme word and leave the credential behind.
+    text = _BASIC_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
     text = _BEARER_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
+    text = _ANCHORED_TOKEN_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
+    text = _TOKEN_SPACE_RE.sub(
+        lambda m: m.group(1) + mask_secret(m.group(2)), text)
+    text = re.sub(r"(?i)\b(otp|pin)(\s+)(\d{4,8})\b",
+                  lambda m: m.group(1) + m.group(2) + mask_secret(m.group(3)),
+                  text)
     return _LONG_HEX_RE.sub(lambda m: mask_secret(m.group(0)), text)
 
 
@@ -62,11 +81,15 @@ def redact_tokens_in(value):
         # anchor in its value and stored verbatim.
         out = {}
         for key, item in value.items():
-            lowered = str(key).lower()
+            # Heavy43-D: auth/bearer/session/authorization keys and
+            # split spellings (pass_word) stored verbatim.
+            compact = re.sub(r"[^a-z0-9]", "", str(key).lower())
             if isinstance(item, str) and item and any(
-                    marker in lowered for marker in (
-                        "token", "password", "secret", "otp", "pin",
-                        "credential", "api_key", "apikey")):
+                    marker in compact for marker in (
+                        "token", "password", "passwd", "secret", "otp",
+                        "pin", "credential", "apikey", "auth", "bearer",
+                        "session", "authorization", "cookie",
+                        "signature", "private")):
                 out[key] = mask_secret(item)
             else:
                 out[key] = redact_tokens_in(item)

@@ -50,11 +50,21 @@ def _csv_safe(value) -> str:
         # Heavy42-D: bidi/format marks (LRM/RLM/ALM, embeddings,
         # word joiner) before a trigger dodged the padding list.
         "\u200e\u200f\u061c\u2060\u180e\u202a\u202b\u202c"
-        "\u202d\u202e\u2066\u2067\u2068\u2069")
+        "\u202d\u202e\u2066\u2067\u2068\u2069"
+        # Heavy43-D: C0/C1-style controls, soft hyphen, combining
+        # grapheme joiner, variation selectors, invisible operators,
+        # Mongolian separators, interlinear annotation marks.
+        "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0e\x0f"
+        "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a"
+        "\x1b\x1c\x1d\x1e\x1f\x7f\u00ad\u034f"
+        "\ufe00\ufe0f\u2061\u2062\u2063\u2064"
+        "\u180b\u180c\u180d\ufff9\ufffa\ufffb")
     # Heavy42-D: fullwidth trigger spellings (\uff1d etc.) are
     # normalised by some spreadsheet importers.
     if stripped and (stripped[0] in _CSV_FORMULA_TRIGGERS
-                     or stripped[0] in "\uff1d\uff0b\uff0d\uff20\uff5c\uff05"):
+                     # Heavy43-D: minus sign + small-form triggers.
+                     or stripped[0] in "\uff1d\uff0b\uff0d\uff20\uff5c\uff05"
+                     "\u2212\ufe66\ufe62\ufe63\ufe6b"):
         return "\t" + s
     return s
 
@@ -1943,7 +1953,8 @@ def _analytics_value_has_pii(value) -> bool:
         # broke the run at every separator and were stored.
         # Heavy38-D: underscore/hyphen-separated phones
         # (06_12_34_56_78) broke the run at every separator.
-        run = run + 1 if c.isdigit() or c in "+-.() _" else 0
+        # Heavy43-D: comma/colon/pipe/star-grouped phones.
+        run = run + 1 if c.isdigit() or c in "+-.() _,;:|~*" else 0
         longest = max(longest, run)
     return len(digits) >= 9 and longest >= 9
 
@@ -2075,11 +2086,13 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             )
             # Heavy42-D: comma/colon-separated phones and
             # [at]/(at) emails dodged every shape above.
+            # Heavy43-D: [at][dot] email + */|/~ phone segments.
             _at_email = bool(_re.search(
-                r"[^\s/@]+(?:\[at\]|\(at\))[^\s/@]+\.[^\s/@]+",
+                r"[^\s/@]+(?:\[at\]|\(at\))[^\s/@]+"
+                r"(?:\.|\[dot\]|\(dot\))[^\s/@]+",
                 decoded, _re.IGNORECASE))
             _sep_phone = len(digits) >= 9 and all(
-                c.isdigit() or c in "+()-. _,;:" for c in decoded)
+                c.isdigit() or c in "+()-. _,;:|~*" for c in decoded)
             segments.append("_" if (is_uuid or is_phone or is_token
                                     or is_dotted_token
                                     or is_signed_token or _at_email
@@ -2127,6 +2140,9 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # Heavy42-D: location/promo/person/order-id keys.
             "location", "promo", "owner", "client", "member",
             "employee", "visitor", "geo", "city", "order_id",
+            # Heavy43-D: mail/whats_app/street/town/device keys.
+            "mail", "whats_app", "street", "town", "district",
+            "quarter", "gsm", "msisdn", "social", "postal", "ip_addr",
         )
         _key_re = _re.compile(r"^[a-z][a-z0-9_]{0,47}$")
         _slug_re = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")
@@ -2136,6 +2152,10 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             if not _key_re.match(safe_key):
                 return ""
             if any(s in safe_key for s in _sensitive):
+                return ""
+            # Heavy43-D: part-matched keys (substring "cell" would
+            # drop the benign cancelled_count).
+            if set(safe_key.split("_")) & {"cell", "bank", "zip", "tax"}:
                 return ""
             # Heavy39-D: *_code / *_pin keys (auth_code, pickup_pin)
             # carry bearer codes; substring "code"/"pin" alone

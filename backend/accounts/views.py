@@ -2827,7 +2827,12 @@ class OwnerStaffDeleteView(APIView):
                 staff_user.save(update_fields=["staff_pin_hash", "pin_failed_attempts", "pin_locked_until"])
                 pin_result = False
             else:
-                pin = str(raw_pin).strip()
+                # Heavy43-D: a numeric PIN str()-coerced and was SET
+                # (the switch lane already refuses numeric PINs);
+                # a credential is text or it is refused.
+                if not isinstance(raw_pin, str):
+                    return Response({"detail": "PIN must be 4 to 6 digits.", "code": "pin_invalid"}, status=status.HTTP_400_BAD_REQUEST)
+                pin = raw_pin.strip()
                 if not (pin.isascii() and pin.isdigit()) or not (4 <= len(pin) <= 6):
                     return Response({"detail": "PIN must be 4 to 6 digits.", "code": "pin_invalid"}, status=status.HTTP_400_BAD_REQUEST)
                 if len(set(pin)) == 1 or pin in ("1234", "12345", "123456", "4321", "654321"):
