@@ -72,6 +72,13 @@ _SENSITIVE_KEY_MARKERS = (
     "cvv", "cvc", "card", "jwt", "apikey", "api_key",
     "private_key", "query", "keyword", "cin", "passport",
     "dob", "birth", "salary",
+    # Heavy41-D: location/recipient/identity/voucher/device
+    # spellings (?location=, ?customer=, ?voucher=, ?endpoint=)
+    # logged verbatim.
+    "location", "coord", "recipient", "contact", "customer",
+    "guest", "driver", "rider", "voucher", "coupon", "promo",
+    "referral", "device", "fingerprint", "endpoint",
+    "subscription", "webhook", "nonce",
 )
 
 
@@ -142,6 +149,17 @@ def redact_path(path: str) -> str:
     if raw.startswith("/") and not normalized.startswith("/"):
         normalized = "/" + normalized
     lowered = normalized.lower()
+    # Heavy41-D: a relative token path (api/track/<token>, as a
+    # Sentry breadcrumb/extra can carry) missed the leading-slash
+    # prefixes and logged the bearer verbatim. Judge the rooted
+    # shape; clean relative paths return unchanged below.
+    if not lowered.startswith("/"):
+        rooted = "/" + lowered.lstrip("/")
+        for prefix in _TOKEN_PATH_PREFIXES:
+            if rooted.startswith(prefix):
+                normalized = "/" + normalized.lstrip("/")
+                lowered = rooted
+                break
     for prefix in _TOKEN_PATH_PREFIXES:
         if lowered.startswith(prefix):
             rest = normalized[len(prefix):]

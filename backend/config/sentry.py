@@ -39,14 +39,40 @@ _SENSITIVE_KEY_FRAGMENTS = (
     "api_key", "apikey", "session", "backup_code", "totp",
 )
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
-_PHONE_RE = re.compile(r"\+?\d[\d\s\-]{7,}\d")
+# Heavy41-D: dotted / parenthesised / underscore / slash phone
+# respellings (06.12.34.56.78) dodged the space/hyphen alphabet.
+_PHONE_RE = re.compile(r"\+?\d[\d\s\-()./_]{7,}\d")
+# Heavy41-D: identity/bearer key PARTS (customer_name, delivery_code,
+# latitude, iban...) rode to Sentry verbatim -- only the fragment
+# list above was matched. Parts, not substrings, so innocent keys
+# like "filename" / "discard" stay readable.
+_SENSITIVE_KEY_PARTS = frozenset({
+    "name", "address", "latitude", "longitude", "gps", "coord",
+    "coords", "location", "iban", "rib", "cvv", "cvc", "card",
+    "jwt", "cin", "passport", "dob", "birth", "salary", "plate",
+    "tel", "mobile", "auth", "bearer", "tracking", "customer",
+    "guest", "driver", "rider", "licence", "license", "recipient",
+    "contact", "private", "query", "keyword", "whatsapp", "code",
+    "pin",
+})
 
 
 def _is_sensitive_key(key) -> bool:
     if not isinstance(key, str):
         return False
-    lowered = key.lower().replace("-", "_")
-    if lowered in _SENSITIVE_KEYS:
+    # Heavy41-D: camelCase keys (customerName) split into parts too.
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
+    lowered = spaced.lower().replace("-", "_")
+    # URL-ish keys are redacted (path + query) in _scrub_value, not
+    # scrubbed whole -- "query_string" must not match the "query"
+    # part and lose its benign params.
+    if lowered in ("url", "query_string", "path", "referrer",
+                   "referer", "href", "endpoint", "request_url",
+                   "full_url"):
+        return False
+    if lowered in _SENSITIVE_KEYS or lowered == "order_number":
+        return True
+    if set(lowered.split("_")) & _SENSITIVE_KEY_PARTS:
         return True
     return any(fragment in lowered for fragment in _SENSITIVE_KEY_FRAGMENTS)
 
@@ -75,14 +101,28 @@ def _scrub_value(key, value):
         return {k: _scrub_value(k, v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_scrub_value(None, v) for v in value]
-    if isinstance(key, str) and key.lower() in ("url", "query_string") \
-            and isinstance(value, str):
-        if key.lower() == "query_string":
+    if isinstance(key, str) and isinstance(value, str):
+        lowered = key.lower().replace("-", "_")
+        if lowered == "query_string":
             from config.logging_utils import redact_query_string
             return redact_query_string(value)
-        return redact_url(value)
+        # Heavy41-D: only the exact "url" key was redacted; the same
+        # bearer-token URL under referrer/request_url/path/href (or
+        # any *_url/*_path) rode verbatim, _scrub_text seeing no
+        # email/phone shape in it.
+        if lowered in ("url", "path", "referrer", "referer", "href",
+                       "endpoint") or lowered.endswith(("_url", "_path")):
+            return redact_url(value)
     if isinstance(value, str):
         return _scrub_text(value)
+    # Heavy41-D: a numeric phone/account value under an innocent key
+    # is not text, so _scrub_text never saw it.
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and len(str(abs(value))) >= 9:
+        return "***"
+    if isinstance(value, float) and abs(value) >= 100_000_000:
+        return "***"
     return value
 
 
