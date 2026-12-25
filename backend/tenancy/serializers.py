@@ -11,7 +11,12 @@ from .tiering import external_plan_code, plan_display_name, plan_entitlements
 
 SUPPORTED_PROFILE_LANGUAGES = {"en", "fr", "ar"}
 _LOCALE_RE = re.compile(r"^[a-z]{2}(?:-[a-z]{2})?$")
-_TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+# Next75 A fresh: \d matches every Unicode decimal digit, so a
+# business-hours time like "0<arabic-9>:00" passed the HH:MM
+# door and was stored as-is -- while tenancy.openstate compares
+# stored times lexicographically against ASCII "%H:%M", so the
+# respelled window never opens. ASCII digits only.
+_TIME_RE = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 _BUSINESS_HOURS_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
