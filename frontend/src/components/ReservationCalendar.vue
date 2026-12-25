@@ -200,7 +200,13 @@ const loading = ref(false);
 // exactly like a genuinely empty week.
 const loadError = ref(false);
 
+// Heavy45-A: sequence guard — rapid week navigation let the slower
+// earlier week's response overwrite the visible week's reservations,
+// a stale failure replaced the grid with the load-error state, and its
+// finally cleared the loading skeleton mid-fetch. Latest call only.
+let _weekSeq = 0;
 const fetchWeek = async () => {
+  const seq = ++_weekSeq;
   loading.value = true;
   loadError.value = false;
   try {
@@ -215,12 +221,14 @@ const fetchWeek = async () => {
     const res = await api.get("/owner/reservations/", {
       params: { booked_for_from: pad(lo), booked_for_to: pad(hi), page_size: 200 },
     });
+    if (seq !== _weekSeq) return;
     reservations.value = Array.isArray(res.data?.results) ? res.data.results : [];
   } catch {
+    if (seq !== _weekSeq) return;
     reservations.value = [];
     loadError.value = true;
   } finally {
-    loading.value = false;
+    if (seq === _weekSeq) loading.value = false;
   }
 };
 
