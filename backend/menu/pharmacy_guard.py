@@ -89,6 +89,22 @@ _FORMAT_CHARS = frozenset(
     "\u202a\u202b\u202c\u202d\u202e\u2060\ufeff")
 
 
+# Heavy41 C: Cyrillic/Greek lookalike letters spell a medicine
+# past the Latin lexicon ("P\u0430racetamol" with a Cyrillic a,
+# "D\u03bfliprane" with a Greek omicron) -- fold them to the
+# Latin letter they imitate before tokenising.
+_HOMOGLYPHS = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p",
+    "\u0441": "c", "\u0443": "y", "\u0445": "x", "\u043a": "k",
+    "\u043c": "m", "\u043d": "h", "\u0442": "t", "\u0432": "b",
+    "\u0455": "s", "\u0456": "i", "\u0458": "j",
+    "\u03b1": "a", "\u03b2": "b", "\u03b5": "e", "\u03b7": "n",
+    "\u03b9": "i", "\u03ba": "k", "\u03bc": "u", "\u03bd": "v",
+    "\u03bf": "o", "\u03c1": "p", "\u03c4": "t", "\u03c5": "u",
+    "\u03c7": "x", "\u03c9": "w",
+})
+
+
 def _normalise(text) -> str:
     if not isinstance(text, str):
         return ""
@@ -96,7 +112,7 @@ def _normalise(text) -> str:
     stripped = "".join(
         c for c in decomposed
         if not unicodedata.combining(c) and c not in _FORMAT_CHARS)
-    return stripped.lower()
+    return stripped.lower().translate(_HOMOGLYPHS)
 
 
 def _tokens(text):
@@ -135,6 +151,24 @@ def _text_is_medicine(text, *, category=False) -> bool:
             if not category and len(variant) > 6 and variant.endswith(
                     _MEDICINE_SUFFIXES):
                 return True
+    # Heavy41 C: separator-split spellings ("Doli.prane",
+    # "Para cetamol", spaced letters) tokenise into fragments no
+    # single-token check catches -- judge joined windows of
+    # consecutive tokens with the same lexicon/suffix rules.
+    for start in range(len(tokens)):
+        joined = ""
+        for end in range(start, min(len(tokens), start + 12)):
+            joined += tokens[end]
+            if len(joined) > 24:
+                break
+            if end == start:
+                continue
+            for variant in _token_variants(joined):
+                if variant in lexicon:
+                    return True
+                if not category and len(variant) > 6 \
+                        and variant.endswith(_MEDICINE_SUFFIXES):
+                    return True
     return False
 
 

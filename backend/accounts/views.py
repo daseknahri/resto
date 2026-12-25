@@ -1806,6 +1806,14 @@ class CustomerOrdersView(APIView):
         has_more = len(orders) > PAGE_SIZE
         orders = orders[:PAGE_SIZE]
 
+        # Heavy41 C: per-row shop vocabulary ("Packing" for shops)
+        # on the account order list, like the status page (heavy40).
+        try:
+            _orders_bt = (
+                getattr(request.tenant.profile, "business_type", "")
+                or "restaurant")
+        except Exception:
+            _orders_bt = "restaurant"
         result = []
         for order in orders:
             items = [
@@ -1826,6 +1834,7 @@ class CustomerOrdersView(APIView):
             result.append({
                 "order_number": order.order_number,
                 "status": order.status,
+                "business_type": _orders_bt,
                 "fulfillment_type": order.fulfillment_type,
                 "table_label": order.table_label,
                 "total": str(order.total),
@@ -1901,7 +1910,11 @@ class CustomerMarketplaceOrdersView(APIView):
         customer_id = _customer.id
 
         from .models import CustomerOrderRef
-        from .verticals import ALL_VERTICALS
+        from .verticals import (
+            ALL_VERTICALS,
+            business_type_for_vertical,
+            business_types_for_tenant_ids,
+        )
         PAGE_SIZE = 20
         try:
             page = min(1000, max(1, int(request.query_params.get("page", 1))))
@@ -1919,6 +1932,11 @@ class CustomerMarketplaceOrdersView(APIView):
         )
         has_more = len(refs) > PAGE_SIZE
         refs = refs[:PAGE_SIZE]
+        # Heavy41 C: per-row shop vocabulary across tenants -- real
+        # profile type wins, legacy rows fall back to their
+        # vertical (never kitchen wording for a shop).
+        _bt_by_tenant = business_types_for_tenant_ids(
+            [r.tenant_id for r in refs])
         return Response({
             "orders": [
                 {
@@ -1926,6 +1944,9 @@ class CustomerMarketplaceOrdersView(APIView):
                     "restaurant_name": r.restaurant_name,
                     "restaurant_slug": r.restaurant_slug,
                     "status": r.status,
+                    "business_type": (
+                        _bt_by_tenant.get(r.tenant_id)
+                        or business_type_for_vertical(r.vertical)),
                     "fulfillment_type": r.fulfillment_type,
                     "total": str(r.total),
                     "currency": r.currency,
