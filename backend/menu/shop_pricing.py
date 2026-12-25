@@ -297,6 +297,28 @@ def reorder_resolved_price(dish, options, base_price):
     # seeded a cart line checkout refuses (variant_unavailable /
     # out_of_stock). Mirror price_line_options' variant gate plus
     # the dish's own tracked stock.
+    # Heavy54 C: a combo whose component is unorderable (quote/
+    # on-request, pack rule unsatisfied at per-combo qty,
+    # unpublished/unavailable, component stock below per-combo
+    # qty) priced as available here and seeded a cart line
+    # checkout/WhatsApp refuse (heavy52/53 combo truth; reorder
+    # is a shared P1 route, so the WhatsApp cart was seeded too).
+    try:
+        _comps = dish.combo_components.all()
+    except Exception:
+        _comps = []
+    if _comps:
+        from menu.visibility import combo_component_unorderable
+        for _cc in _comps:
+            _comp = getattr(_cc, "component", None)
+            _qty = getattr(_cc, "qty", 1) or 1
+            if combo_component_unorderable(_comp, qty=_qty):
+                return None
+            _cstock = getattr(_comp, "stock_qty", None)
+            if isinstance(_cstock, (int, float)) \
+                    and not isinstance(_cstock, bool) \
+                    and _cstock < _qty:
+                return None
     _dish_stock = getattr(dish, "stock_qty", None)
     if isinstance(_dish_stock, (int, float)) \
             and not isinstance(_dish_stock, bool) and _dish_stock <= 0:

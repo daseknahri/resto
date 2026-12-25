@@ -830,7 +830,7 @@ import api from "../lib/api";
 import { getNumberFormat } from "../lib/intlFormatters";
 import { readTrackingToken, storeTrackingToken } from "../lib/trackingToken";
 import { customerStatusKey } from "../lib/orderStatusMeta";
-import { backToCatalogLabelKey, contactLabelKey, pickupLabelKey, whatsappLabelKey } from "../lib/deliveryVocab";
+import { backToCatalogLabelKey, contactLabelKey, pickupLabelKey, walletUnavailableLabelKey, whatsappLabelKey } from "../lib/deliveryVocab";
 import { isShopBusinessType } from "../lib/verticals";
 
 const props = defineProps({
@@ -1454,7 +1454,7 @@ const payWithWallet = async () => {
   } catch (err) {
     const code = err?.response?.data?.code;
     const message = code === "wallet_real_money_disabled"
-      ? t("cartPage.walletUnavailable")
+      ? t(walletUnavailableLabelKey(orderData.value?.business_type, "cartPage.walletUnavailable"))
       : code === "insufficient" ? t("orderStatus.walletInsufficient") : t("orderStatus.walletPayError");
     walletPayError.value = message;
     toast.show(message, "error");
