@@ -668,6 +668,14 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
             "unit_label": (getattr(opt, "unit_label", "")
                            if isinstance(getattr(opt, "unit_label", ""), str)
                            else ""),
+            # Heavy45 C: dispatch re-check judges the group name from
+            # the snapshot (a group renamed after placement is caught
+            # via the current catalogue row's options lane as well).
+            "group_name": (
+                getattr(getattr(opt, "group", None), "name", "") or ""
+                if isinstance(
+                    getattr(getattr(opt, "group", None), "name", ""), str)
+                else ""),
         })
     # Heavy41 C: a large negative legacy delta (or a non-finite
     # base) must never price a line below zero; a small negative

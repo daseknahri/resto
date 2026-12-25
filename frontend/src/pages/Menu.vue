@@ -93,7 +93,7 @@
             <span dir="ltr">{{ t('menu.etaReadyIn', { min: prepEta.min, max: prepEta.max }) }}</span>
           </span>
           <RouterLink
-            v-if="tenant.capabilities.reservations"
+            v-if="tenant.capabilities.reservations || tenant.canWhatsappReserve"
             :to="{ name: 'reserve' }"
             class="ui-touch-target inline-flex items-center gap-1.5 rounded-full border border-[var(--color-secondary)]/45 bg-[var(--color-secondary)]/10 px-3.5 text-xs font-semibold text-[var(--color-secondary)] backdrop-blur-sm hover:bg-[var(--color-secondary)]/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/50"
           >

@@ -81,6 +81,17 @@ export function contactLabelKey(businessType, restaurantKey) {
     : restaurantKey;
 }
 
+/**
+ * Heavy45 C: marketplace share aria-label read "Share this
+ * restaurant" for shops. Shops reuse the existing neutral share
+ * copy; restaurant, cafe and blank/legacy keep the restaurant key.
+ */
+export function shareLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'mktMenu.share'
+    : 'mktMenu.shareRestaurant';
+}
+
 export function callLabelKey(businessType) {
   return isShopBusinessType((businessType || '').toLowerCase())
     ? 'common.call'

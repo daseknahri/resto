@@ -317,7 +317,11 @@ const routes = [
         path: "",
         name: "waiter",
         component: WaiterPage,
-        meta: { requiresAuth: true, tenantEditorOnly: true, interface: "waiter" },
+        // Heavy45 C: capability-gated like tables/reservations/
+        // kitchen -- a shop tenant must not reach the waiter page
+        // by direct URL (nav already hides it; P1/P2 sets above
+        // still win for menu-only/online-ordering tenants).
+        meta: { requiresAuth: true, tenantEditorOnly: true, interface: "waiter", requiresCapability: "waiter" },
       },
     ],
   },

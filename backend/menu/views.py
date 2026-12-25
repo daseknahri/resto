@@ -1444,7 +1444,7 @@ class DishOptionViewSet(PublishAccessMixin, viewsets.ModelViewSet):
         return ctx
 
     def get_queryset(self):
-        qs = DishOption.objects.select_related("dish", "dish__category", "dish__category__super_category").all()
+        qs = DishOption.objects.select_related("dish", "dish__category", "dish__category__super_category", "group").all()
         dish_id = self.request.query_params.get("dish")
         if dish_id:
             qs = qs.filter(dish_id=dish_id)
@@ -1505,6 +1505,13 @@ class OptionGroupViewSet(viewsets.ModelViewSet):
                 dish__category__super_category__is_published=True,
                 dish__category__super_category__is_temporarily_disabled=False,
             )
+            # Heavy45 C: medicine-named groups are not listed
+            # publicly (owner preview keeps them for rename/remove).
+            from menu.pharmacy_guard import option_group_block_reason
+            qs = qs.filter(pk__in=[
+                grp.pk for grp in qs
+                if not option_group_block_reason(grp.name, grp.name_i18n)
+            ])
         return qs.order_by("position", "name")
 
     def get_permissions(self):

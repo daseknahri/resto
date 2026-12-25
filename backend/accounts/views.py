@@ -7121,6 +7121,16 @@ class MarketplaceMenuView(APIView):
                         _mkt_hidden = _mkt_price_hidden(dish)
                         option_groups = []
                         for og in dish.option_groups.all():
+                            # Heavy45 C: medicine-named groups are
+                            # not displayed publicly (heavy43 hid
+                            # medicine-named options inside them).
+                            from menu.pharmacy_guard import (
+                                option_group_block_reason as _mkt_group_block,
+                            )
+                            if _mkt_group_block(
+                                    og.name,
+                                    getattr(og, "name_i18n", None)):
+                                continue
                             option_groups.append({
                                 "id": og.id,
                                 "name": og.name,
@@ -7197,10 +7207,23 @@ class MarketplaceMenuView(APIView):
                             "stock_on_confirmation": bool(
                                 getattr(dish, "stock_on_confirmation", False)),
                             "stock_qty": getattr(dish, "stock_qty", None),
-                            "attributes": (
-                                getattr(dish, "attributes", None)
-                                if isinstance(getattr(dish, "attributes", None), dict)
-                                else {}),
+                            # Heavy45 C: owner-internal attributes
+                            # (lot traceability, medicine guardrail
+                            # flags) never ship in the public
+                            # marketplace payload; sku/barcode/brand/
+                            # unit/expiry/min_age stay.
+                            "attributes": {
+                                k: v for k, v in (
+                                    getattr(dish, "attributes", None)
+                                    if isinstance(
+                                        getattr(dish, "attributes", None),
+                                        dict)
+                                    else {}
+                                ).items()
+                                if k not in ("lot_number",
+                                             "regulated_medicine",
+                                             "prescription_only")
+                            },
                             "currency": dish.currency or "USD",
                             "image_url": dish.image_url or "",
                             "tags": dish.tags or [],

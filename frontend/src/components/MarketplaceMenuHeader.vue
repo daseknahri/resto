@@ -97,7 +97,7 @@
       <div class="mt-3 flex justify-end">
         <button
           class="ui-press inline-flex items-center gap-1.5 rounded-full border border-slate-700/60 bg-slate-900/50 px-3 py-1 text-xs font-medium text-slate-400 transition-colors hover:border-slate-500 hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/50"
-          :aria-label="t('mktMenu.shareRestaurant')"
+          :aria-label="t(shareLabelKey(restaurant?.business_type))"
           @click="emit('share')"
         >
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5 shrink-0" aria-hidden="true"><circle cx="12" cy="3" r="1.5"/><circle cx="4" cy="8" r="1.5"/><circle cx="12" cy="13" r="1.5"/><path d="M5.5 8.9l5 2.7M10.5 4.1l-5 2.7"/></svg>
@@ -127,6 +127,7 @@ import AppIcon from './AppIcon.vue';
 import { computed, ref } from 'vue';
 import { useI18n } from '../composables/useI18n';
 import { deliveryCardPricing } from '../lib/deliveryPricing';
+import { shareLabelKey } from '../lib/deliveryVocab';
 
 const { t } = useI18n();
 

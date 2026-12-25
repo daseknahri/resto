@@ -361,11 +361,21 @@ class OptionGroupSerializer(LocalizedContentMixin, StrictModelSerializer):
         # selecting one was already refused at checkout). Owner
         # preview keeps them so the row can be renamed/removed.
         if not self.context.get("can_preview"):
-            from .pharmacy_guard import selected_options_block_reason
-            data["options"] = [
-                opt for opt in data.get("options") or []
-                if not selected_options_block_reason([opt])
-            ]
+            from .pharmacy_guard import (
+                option_group_block_reason,
+                selected_options_block_reason,
+            )
+            # Heavy45 C: a medicine-named group over generic options
+            # is not displayed publicly either (owner preview keeps
+            # it for rename/remove).
+            if option_group_block_reason(
+                    data.get("name"), data.get("name_i18n")):
+                data["options"] = []
+            else:
+                data["options"] = [
+                    opt for opt in data.get("options") or []
+                    if not selected_options_block_reason([opt])
+                ]
         return data
 
 
@@ -1062,12 +1072,22 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
         # filtered in OptionGroupSerializer and again below for
         # context-less nested reads). Owner preview keeps them.
         if not self.context.get("can_preview"):
-            from .pharmacy_guard import selected_options_block_reason
+            from .pharmacy_guard import (
+                option_group_block_reason,
+                selected_options_block_reason,
+            )
             data["options"] = [
                 opt for opt in data.get("options") or []
                 if not selected_options_block_reason([opt])
             ]
-            for grp in data.get("option_groups") or []:
+            # Heavy45 C: drop medicine-named groups whole; generic
+            # groups keep the heavy43 per-option filter.
+            data["option_groups"] = [
+                grp for grp in data.get("option_groups") or []
+                if not option_group_block_reason(
+                    grp.get("name"), grp.get("name_i18n"))
+            ]
+            for grp in data["option_groups"]:
                 grp["options"] = [
                     opt for opt in grp.get("options") or []
                     if not selected_options_block_reason([opt])
@@ -1077,6 +1097,18 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
         # (only hidden-price rows nulled it). Owner preview keeps it.
         if not self.context.get("can_preview"):
             data["cost_price"] = None
+            # Heavy45 C: owner-internal attributes + low-stock
+            # threshold shipped publicly. lot_number is traceability,
+            # the medicine flags are guardrail state; sku/barcode/
+            # brand/unit/expiry/min_age stay customer-relevant.
+            attrs = data.get("attributes")
+            if isinstance(attrs, dict):
+                data["attributes"] = {
+                    k: v for k, v in attrs.items()
+                    if k not in ("lot_number", "regulated_medicine",
+                                 "prescription_only")
+                }
+            data["low_stock_threshold"] = None
         from .shop_pricing import price_hidden_public
         if price_hidden_public(instance) and not self.context.get("can_preview"):
             data["price"] = None
