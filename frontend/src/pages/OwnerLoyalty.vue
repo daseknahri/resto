@@ -117,6 +117,9 @@
 
       <!-- Settings card -->
       <section class="ui-panel ui-reveal p-4 space-y-5" :style="{ '--ui-delay': '56ms' }">
+        <!-- Heavy39 A: fieldset locks fields/toggles while saving; success
+             applyConfig() overwrites mid-flight edits. -->
+        <fieldset class="space-y-5 m-0 min-w-0 border-0 p-0" :disabled="saving" :aria-busy="saving">
         <!-- Section heading -->
         <div class="space-y-0.5">
           <p class="ui-kicker tracking-wide">{{ t('ownerLoyalty.settingsKicker') }}</p>
@@ -406,6 +409,7 @@
         <button class="ui-btn-primary ui-press w-full" :disabled="saving" :aria-busy="saving" @click="save">
           {{ saving ? t('common.saving') : t('common.save') }}
         </button>
+        </fieldset>
       </section>
     </template>
   </div>
@@ -514,6 +518,7 @@ const failSave = (field, message) => {
 };
 
 const save = async () => {
+  if (saving.value) return;
   saveError.value = '';
   saveErrorField.value = '';
   // Client-side guard: prevent sending zeroes the backend would reject

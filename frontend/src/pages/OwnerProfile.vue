@@ -41,6 +41,9 @@
           class="ui-panel ui-reveal space-y-4 p-4 sm:p-5"
           aria-labelledby="oh-order-handling-title"
         >
+          <!-- Heavy39 A: fieldset locks inputs while saving; success
+               loadOrderHandling() overwrites mid-flight edits. -->
+          <fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="ohSaving" :aria-busy="ohSaving">
           <header class="space-y-1">
             <h3 id="oh-order-handling-title" class="text-lg font-semibold text-white">{{ t("orderHandling.title") }}</h3>
             <p class="text-sm text-white/60">{{ t("orderHandling.subtitle") }}</p>
@@ -113,6 +116,9 @@
                   min="1"
                   max="120"
                   class="ui-input w-20 text-center"
+                  :aria-invalid="ohInvalidAutoCancel ? 'true' : undefined"
+                  :aria-describedby="ohInvalidAutoCancel ? 'oh-status' : undefined"
+                  @input="ohInvalidAutoCancel = false"
                 />
                 <span class="text-sm text-white/70">{{ t("orderHandling.minutesUnit") }}</span>
               </div>
@@ -129,6 +135,9 @@
                   min="0"
                   max="480"
                   class="ui-input w-20 text-center"
+                  :aria-invalid="ohInvalidAutoCancel ? 'true' : undefined"
+                  :aria-describedby="ohInvalidAutoCancel ? 'oh-status' : undefined"
+                  @input="ohInvalidAutoCancel = false"
                 />
                 <span class="text-sm text-white/70">{{ t("orderHandling.minutesUnit") }}</span>
               </div>
@@ -136,7 +145,7 @@
           </div>
 
           <div class="flex items-center justify-between gap-3">
-            <p v-if="ohStatus" class="text-sm text-white/70" role="status">{{ ohStatus }}</p>
+            <p v-if="ohStatus" id="oh-status" class="text-sm text-white/70" :role="ohInvalidAutoCancel ? 'alert' : 'status'">{{ ohStatus }}</p>
             <button
               type="button"
               class="ui-btn-primary ui-press ms-auto"
@@ -146,12 +155,16 @@
               {{ ohSaving ? t("common.saving") : t("common.save") }}
             </button>
           </div>
+          </fieldset>
         </section>
 
         <section
           class="ui-panel ui-reveal space-y-4 p-4 sm:p-5"
           aria-labelledby="oh-hours-title"
         >
+          <!-- Heavy39 A: fieldset locks day toggles/times while saving; success
+               mergeProfile watch rebuilds scheduleLocal over mid-flight edits. -->
+          <fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="scheduleSaving" :aria-busy="scheduleSaving">
           <header class="space-y-1">
             <h3 id="oh-hours-title" class="text-lg font-semibold text-white">{{ t("orderHandling.hoursTitle") }}</h3>
             <p class="text-sm text-white/60">{{ t("orderHandling.hoursHint") }}</p>
@@ -183,6 +196,9 @@
                   type="time"
                   class="rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-xs tabular-nums text-slate-100 focus:border-[var(--color-secondary)] focus:outline-none disabled:opacity-40"
                   :aria-label="t('orderHandling.hoursOpen', { day: day.label })"
+                  :aria-invalid="scheduleInvalidKey === day.key ? 'true' : undefined"
+                  :aria-describedby="scheduleInvalidKey === day.key ? 'schedule-status' : undefined"
+                  @input="scheduleInvalidKey = ''"
                 />
                 <span class="text-slate-500">–</span>
                 <input
@@ -190,6 +206,9 @@
                   type="time"
                   class="rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-xs tabular-nums text-slate-100 focus:border-[var(--color-secondary)] focus:outline-none disabled:opacity-40"
                   :aria-label="t('orderHandling.hoursClose', { day: day.label })"
+                  :aria-invalid="scheduleInvalidKey === day.key ? 'true' : undefined"
+                  :aria-describedby="scheduleInvalidKey === day.key ? 'schedule-status' : undefined"
+                  @input="scheduleInvalidKey = ''"
                 />
               </template>
               <span v-else class="text-xs text-slate-500">{{ t("orderHandling.hoursClosed") }}</span>
@@ -197,7 +216,7 @@
           </div>
 
           <div class="flex items-center justify-between gap-3">
-            <p v-if="scheduleStatus" class="text-sm text-white/70" role="status">{{ scheduleStatus }}</p>
+            <p v-if="scheduleStatus" id="schedule-status" class="text-sm text-white/70" :role="scheduleInvalidKey ? 'alert' : 'status'">{{ scheduleStatus }}</p>
             <button
               type="button"
               class="ui-btn-primary ui-press ms-auto"
@@ -207,6 +226,7 @@
               {{ scheduleSaving ? t("common.saving") : t("common.save") }}
             </button>
           </div>
+          </fieldset>
         </section>
       </div>
 
@@ -356,6 +376,7 @@ const pendingSla = ref(PENDING_SLA_DEFAULT);
 const pendingAutoCancel = ref(PENDING_AUTO_CANCEL_DEFAULT);
 const ohSaving = ref(false);
 const ohStatus = ref("");
+const ohInvalidAutoCancel = ref(false); // Heavy39 A: field the status error belongs to
 
 const loadOrderHandling = () => {
   const p = tenant.meta?.profile || {};
@@ -366,6 +387,8 @@ const loadOrderHandling = () => {
 };
 
 const saveOrderHandling = async () => {
+  if (ohSaving.value) return;
+  ohInvalidAutoCancel.value = false;
   ohSaving.value = true;
   ohStatus.value = "";
   try {
@@ -378,6 +401,7 @@ const saveOrderHandling = async () => {
     // R6-16: same rule as the backend — auto-cancel must exceed the SLA
     // (or be 0 = never). Reject here so the owner sees it without a round-trip.
     if (!isAutoCancelValid(autoCancel, sla)) {
+      ohInvalidAutoCancel.value = true;
       ohStatus.value = t("orderHandling.invalidAutoCancel");
       toast.show(t("orderHandling.invalidAutoCancel"), "error");
       return;
@@ -434,6 +458,7 @@ const _buildScheduleLocal = () => {
 const scheduleLocal = ref(_buildScheduleLocal());
 const scheduleSaving = ref(false);
 const scheduleStatus = ref('');
+const scheduleInvalidKey = ref(''); // Heavy39 A: day the hours error belongs to
 
 watch(
   () => tenant.meta?.profile?.business_hours_schedule,
@@ -449,10 +474,14 @@ watch(
 const _isInvalidHoursWindow = (open, close) => Boolean(open) && Boolean(close) && open === close;
 
 const saveSchedule = async () => {
+  if (scheduleSaving.value) return;
+  scheduleInvalidKey.value = '';
   const invalidDay = scheduleLocal.value.find(
     (d) => d.enabled && _isInvalidHoursWindow(d.open, d.close),
   );
   if (invalidDay) {
+    scheduleInvalidKey.value = invalidDay.key;
+    scheduleStatus.value = t('orderHandling.hoursInvalidRange', { day: invalidDay.label });
     toast.show(t('orderHandling.hoursInvalidRange', { day: invalidDay.label }), 'error');
     return;
   }

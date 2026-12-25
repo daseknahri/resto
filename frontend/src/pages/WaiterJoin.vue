@@ -78,6 +78,8 @@
 
       <!-- ── Sign-in form ───────────────────────────────────────────────────── -->
       <form v-if="!mfaRequired && !forcePasswordChangeRequired" class="space-y-4" novalidate @submit.prevent="submit">
+        <!-- Heavy39 A: fieldset locks fields while loading / after success. -->
+        <fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="loading || success" :aria-busy="loading">
         <label class="block space-y-1.5 text-sm font-medium text-slate-200">
           {{ t('signIn.identifier') }}
           <input
@@ -88,9 +90,10 @@
             class="ui-input ui-touch-target mt-1"
             :class="{ 'border-red-400': fieldErrors.email }"
             :aria-invalid="fieldErrors.email ? 'true' : undefined"
+            :aria-describedby="fieldErrors.email ? 'waiter-email-error' : undefined"
             @input="fieldErrors.email = ''"
           />
-          <p v-if="fieldErrors.email" class="text-xs text-red-300 mt-1" role="alert">{{ fieldErrors.email }}</p>
+          <p v-if="fieldErrors.email" id="waiter-email-error" class="text-xs text-red-300 mt-1" role="alert">{{ fieldErrors.email }}</p>
         </label>
 
         <label class="block space-y-1.5 text-sm font-medium text-slate-200">
@@ -102,9 +105,10 @@
             class="ui-input ui-touch-target mt-1"
             :class="{ 'border-red-400': fieldErrors.password }"
             :aria-invalid="fieldErrors.password ? 'true' : undefined"
+            :aria-describedby="fieldErrors.password ? 'waiter-password-error' : undefined"
             @input="fieldErrors.password = ''"
           />
-          <p v-if="fieldErrors.password" class="text-xs text-red-300 mt-1" role="alert">{{ fieldErrors.password }}</p>
+          <p v-if="fieldErrors.password" id="waiter-password-error" class="text-xs text-red-300 mt-1" role="alert">{{ fieldErrors.password }}</p>
         </label>
 
         <button
@@ -140,6 +144,7 @@
           </svg>
           <span class="font-medium">{{ t('waiterJoin.successRedirecting') }}</span>
         </div>
+        </fieldset>
       </form>
 
       <!-- ── Forced password-change step (freshly-invited staff) ─────────────── -->
@@ -210,6 +215,8 @@
 
       <!-- ── MFA verification step ───────────────────────────────────────────── -->
       <form v-else class="space-y-4" novalidate @submit.prevent="submitMfa">
+        <!-- Heavy39 A: fieldset locks code/toggles while loading / after success. -->
+        <fieldset class="space-y-4 m-0 min-w-0 border-0 p-0" :disabled="loading || success" :aria-busy="loading">
         <div class="space-y-1">
           <p class="ui-kicker">{{ t('mfa.stepKicker') }}</p>
           <h2 class="text-sm font-semibold text-slate-100">{{ t('mfa.stepTitle') }}</h2>
@@ -226,6 +233,7 @@
             class="ui-input ui-touch-target mt-1"
             :class="{ 'border-red-400': mfaError }"
             :aria-invalid="mfaError ? 'true' : undefined"
+            :aria-describedby="mfaError ? 'waiter-mfa-error' : undefined"
             :placeholder="t('mfa.codePlaceholder')"
             @input="mfaError = ''"
           />
@@ -240,11 +248,12 @@
             class="ui-input ui-touch-target mt-1"
             :class="{ 'border-red-400': mfaError }"
             :aria-invalid="mfaError ? 'true' : undefined"
+            :aria-describedby="mfaError ? 'waiter-mfa-error' : undefined"
             :placeholder="t('mfa.backupCodePlaceholder')"
             @input="mfaError = ''"
           />
         </label>
-        <p v-if="mfaError" class="text-xs text-red-300 mt-1" role="alert">{{ mfaError }}</p>
+        <p v-if="mfaError" id="waiter-mfa-error" class="text-xs text-red-300 mt-1" role="alert">{{ mfaError }}</p>
 
         <button
           type="submit"
@@ -276,6 +285,7 @@
           </svg>
           <span class="font-medium">{{ t('waiterJoin.successRedirecting') }}</span>
         </div>
+        </fieldset>
       </form>
     </div>
   </div>
@@ -328,6 +338,7 @@ onMounted(async () => {
 });
 
 const submit = async () => {
+  if (loading.value || success.value) return;
   fieldErrors.email = "";
   fieldErrors.password = "";
   error.value = "";
@@ -391,6 +402,7 @@ const backToLogin = () => {
 };
 
 const submitMfa = async () => {
+  if (loading.value || success.value) return;
   mfaError.value = "";
   const codeVal = useBackupCode.value ? mfaBackupCode.value.trim() : mfaCode.value.trim();
   if (!codeVal) {

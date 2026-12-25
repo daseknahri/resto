@@ -1,5 +1,8 @@
 ﻿<template>
   <div class="ui-panel space-y-5 p-5">
+    <!-- Heavy39 A: fieldset locks rows/actions while saving; already-saved
+         rows snapshot mid-flight edits as saved (rememberSaved). -->
+    <fieldset class="space-y-5 m-0 min-w-0 border-0 p-0" :disabled="saving" :aria-busy="saving">
     <section class="ui-section-band ui-reveal space-y-4 rounded-[26px] p-4 sm:p-5">
       <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div class="space-y-2">
@@ -426,6 +429,7 @@
         </button>
       </div>
     </div>
+    </fieldset>
   </div>
 </template>
 
@@ -874,6 +878,7 @@ const mapServerErrorsToRow = (localId, fieldErrors = {}) => {
 };
 
 const saveAll = async () => {
+  if (saving.value) return false;
   saving.value = true;
   status.value = "";
   if (!validateClient()) {

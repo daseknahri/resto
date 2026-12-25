@@ -47,6 +47,8 @@
           </div>
 
           <form class="space-y-5" novalidate @submit.prevent="submitMfa">
+            <!-- Heavy39 A: fieldset locks fields/toggles while loading. -->
+            <fieldset class="space-y-5 m-0 min-w-0 border-0 p-0" :disabled="session.loading" :aria-busy="session.loading">
             <template v-if="!useBackupCode">
               <label class="block space-y-1.5 text-sm font-medium text-slate-200">
                 {{ t("mfa.codeLabel") }}
@@ -117,6 +119,7 @@
                 {{ t("mfa.backToLogin") }}
               </button>
             </div>
+            </fieldset>
           </form>
         </template>
 
@@ -202,6 +205,8 @@
           </div>
 
           <form class="space-y-5" novalidate @submit.prevent="submit">
+            <!-- Heavy39 A: fieldset locks fields/toggles while loading. -->
+            <fieldset class="space-y-5 m-0 min-w-0 border-0 p-0" :disabled="session.loading" :aria-busy="session.loading">
             <label class="block space-y-1.5 text-sm font-medium text-slate-200">
               {{ t("signIn.identifier") }}
               <input
@@ -247,6 +252,7 @@
                 <p class="flex-1 text-sm text-red-300">{{ error }}</p>
               </div>
             </div>
+            </fieldset>
           </form>
 
           <div class="ui-section-band space-y-2.5 text-xs text-slate-400">
@@ -415,6 +421,7 @@ const doPostLoginRedirect = (user) => {
 };
 
 const submit = async () => {
+  if (session.loading) return;
   fieldErrors.identifier = "";
   fieldErrors.password = "";
   error.value = "";
@@ -488,6 +495,7 @@ const backToLogin = () => {
 };
 
 const submitMfa = async () => {
+  if (session.loading) return;
   mfaError.value = "";
   const codeVal = useBackupCode.value ? mfaBackupCode.value.trim() : mfaCode.value.trim();
   if (!codeVal) {

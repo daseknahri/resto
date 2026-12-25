@@ -26,6 +26,9 @@
         </header>
 
         <section class="ui-glass ui-reveal p-3 md:p-5" style="--ui-delay: 130ms">
+          <!-- Heavy39 A: fieldset locks the form while submitting and after
+               success; payload is snapshotted, mid-flight edits would be lost. -->
+          <fieldset class="m-0 min-w-0 border-0 p-0" :disabled="lead.submitting || submitted" :aria-busy="lead.submitting">
           <div class="grid gap-3 md:grid-cols-2 md:gap-4">
             <label class="space-y-1 text-sm text-slate-200">
               {{ t("common.name") }}
@@ -216,7 +219,8 @@
                 {{ t("reservationPage.backToForm") }}
               </button>
             </div>
-            <div v-else class="space-y-3">
+            <!-- Heavy39 A: waitlist fields + cancel lock while joining. -->
+            <fieldset v-else class="space-y-3 m-0 min-w-0 border-0 p-0" :disabled="joiningWaitlist" :aria-busy="joiningWaitlist">
               <p class="text-xs font-medium text-amber-100">{{ t("reservationPage.waitlistFormHint") }}</p>
               <div class="grid gap-2 sm:grid-cols-2">
                 <input v-model.trim="waitlistForm.name" type="text" autocomplete="name" :placeholder="t('common.name')" :aria-label="t('common.name')" class="ui-input text-sm" />
@@ -237,7 +241,7 @@
                   {{ t("common.cancel") }}
                 </button>
               </div>
-            </div>
+            </fieldset>
           </div>
 
           <!-- Waitlist success -->
@@ -288,6 +292,7 @@
             <AppIcon name="check" class="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
             <span>{{ t("reservationPage.reservationReceived") }}</span>
           </div>
+          </fieldset>
         </section>
       </div>
 
@@ -645,7 +650,7 @@ const reservationNotes = () => {
 };
 
 const submitReservation = async () => {
-  if (submitted.value) return;
+  if (submitted.value || lead.submitting) return;
   lead.$patch({ error: null });
   if (!validate()) return;
 
