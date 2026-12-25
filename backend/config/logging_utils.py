@@ -1,6 +1,7 @@
 import json
 import logging
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+import re
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 
 class JsonFormatter(logging.Formatter):
@@ -46,7 +47,31 @@ SENSITIVE_QUERY_PARAMS = frozenset({
     # address spellings were logged verbatim.
     "q", "search", "order_number", "cursor",
     "phone_number", "customer_phone", "whatsapp", "name", "address",
+    # Heavy39-D: the guest tracking bearer rides as ?t= (covered)
+    # AND ?tracking_token= (menu tracking door) -- the long
+    # spelling, session/auth/reset variants and customer-name /
+    # tel / code spellings logged verbatim.
+    "tracking_token", "guest_tracking_token", "session", "auth",
+    "reset_token", "customer_name", "full_name", "tel", "mobile",
+    "mobile_number", "otp_code", "verification_code",
+    "client_secret", "bearer", "credential",
 })
+
+# Heavy39-D: exact-match keys miss every spelling variant
+# (reset_token, customer_name, driver_phone...). A query key
+# carrying one of these markers is sensitive whatever its exact
+# spelling; over-redacting a log value is harmless.
+_SENSITIVE_KEY_MARKERS = (
+    "token", "secret", "password", "passwd", "otp", "phone",
+    "email", "whatsapp", "address", "credential", "bearer",
+    "session", "auth", "code", "pin", "name", "tel", "mobile",
+)
+
+
+def _is_sensitive_query_key(key) -> bool:
+    lowered = str(key or "").strip().lower()
+    return lowered in SENSITIVE_QUERY_PARAMS or any(
+        marker in lowered for marker in _SENSITIVE_KEY_MARKERS)
 _TOKEN_PATH_PREFIXES = (
     "/api/private-media/",
     "/api/unsubscribe/",
@@ -58,6 +83,9 @@ _TOKEN_PATH_PREFIXES = (
     "/api/orders/",
     "/api/marketplace/order/",
     "/api/marketplace/track/",
+    # Heavy39-D: the realtime order socket path carries the
+    # order number bearer segment too.
+    "/ws/order/",
     "/track/",
     "/r/",
 )
@@ -85,9 +113,17 @@ def redact_path(path: str) -> str:
     """Replace the token segment after a known bearer-token prefix."""
     if not path:
         return path or ""
+    # Heavy39-D: case variants (/API/TRACK/...), doubled slashes
+    # and percent-encoded separators (/api%2Ftrack%2F...) dodged
+    # the exact-prefix match and logged the token verbatim (the
+    # route 404s, the credential still lands in the log). Judge
+    # the decoded, slash-collapsed, case-folded shape; return
+    # the canonical prefix + redacted segment + tail.
+    normalized = re.sub(r"/+", "/", unquote(unquote(str(path))))
+    lowered = normalized.lower()
     for prefix in _TOKEN_PATH_PREFIXES:
-        if path.startswith(prefix):
-            rest = path[len(prefix):]
+        if lowered.startswith(prefix):
+            rest = normalized[len(prefix):]
             if not rest:
                 return path
             seg, sep, tail = rest.partition("/")
@@ -105,7 +141,7 @@ def redact_query_string(raw_qs: str) -> str:
     except Exception:
         return ""
     return urlencode([
-        (k, REDACTED if k.lower() in SENSITIVE_QUERY_PARAMS else v)
+        (k, REDACTED if _is_sensitive_query_key(k) else v)
         for k, v in pairs
     ])
 

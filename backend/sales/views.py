@@ -628,10 +628,25 @@ def _settings_shop_groups(raw_dish, where):
         gwhere = f"{where}.option_groups[{index}]"
         if not isinstance(raw_group, dict):
             raise ValueError(f"{gwhere} must be an object.")
+        # Heavy39-D: unknown group keys were silently ignored (a
+        # typo'd mx_select imported the default after the wipe --
+        # the row-key refusal next44-A never reached group rows)
+        # and an overlong name silently truncated at 150.
+        _unknown_group_keys = sorted(
+            str(key)[:80] for key in raw_group
+            if key not in {"name", "name_i18n", "min_select",
+                           "max_select", "position"})
+        if _unknown_group_keys:
+            raise ValueError(
+                f"{gwhere} has unknown keys: "
+                + ", ".join(_unknown_group_keys) + ".")
         name = raw_group.get("name")
         if name is not None and not isinstance(name, str):
             raise ValueError(f"{gwhere}.name must be text.")
-        values = {"name": (name or "").strip()[:150] or f"Group {index + 1}",
+        if name is not None and len(name.strip()) > 150:
+            raise ValueError(
+                f"{gwhere}.name must be 150 characters or fewer.")
+        values = {"name": (name or "").strip() or f"Group {index + 1}",
                   "name_i18n": _coerce_i18n_dict(
                       raw_group.get("name_i18n"),
                       field_name=f"{gwhere}.name_i18n", max_length=150)}
@@ -649,6 +664,11 @@ def _settings_shop_groups(raw_dish, where):
             if not 0 <= int(value) <= 2147483647:
                 raise ValueError(f"{gwhere}.{field} is out of range.")
             values[field] = int(value)
+        # Heavy39-D: min above max imported a group no cart could
+        # ever satisfy, discovered only at checkout after the wipe.
+        if values["min_select"] > values["max_select"]:
+            raise ValueError(
+                f"{gwhere}.min_select cannot exceed max_select.")
         cleaned.append(values)
     return cleaned
 
@@ -690,8 +710,14 @@ def _settings_shop_option_values(raw_option, where, group_count):
 
     absolute = raw_option.get("price_absolute")
     if absolute is not None:
+        # Heavy39-D: the one money lane the unicode/underscore
+        # sweep missed -- Decimal() parsed Arabic-Indic digits and
+        # "1_2.50" onto a variant price never typed in ASCII
+        # (dish price / price_delta already refused via _money).
         if isinstance(absolute, bool) or not isinstance(
-                absolute, (int, float, str)):
+                absolute, (int, float, str)) or (
+                isinstance(absolute, str)
+                and (not absolute.isascii() or "_" in absolute)):
             raise ValueError(f"{where}.price_absolute must be a number.")
         try:
             absolute = Decimal(str(absolute).strip())

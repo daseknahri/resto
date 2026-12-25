@@ -1991,8 +1991,21 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                     len(c) >= 12 and any(ch.isdigit() for ch in c)
                     and any(ch.isalpha() for ch in c)
                     for c in _dot_chunks)))
+            # Heavy39-D: signed (colon-joined) and base64 (+/=)
+            # token segments dodged every alphabet above and
+            # stored owner-visible verbatim. A long mixed segment
+            # carrying those separators is token-shaped; ordinary
+            # slugs never contain them.
+            is_signed_token = (
+                len(decoded) >= 24
+                and any(c in decoded for c in ":+/=")
+                and bool(_re.fullmatch(r"[A-Za-z0-9_~\-:+/=]+", decoded))
+                and any(c.isdigit() for c in decoded)
+                and any(c.isalpha() for c in decoded)
+            )
             segments.append("_" if (is_uuid or is_phone or is_token
                                     or is_dotted_token
+                                    or is_signed_token
                                     or "@" in decoded) else seg)
         return "/".join(segments)[:320]
 
@@ -2019,6 +2032,13 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             "tel", "name", "lat", "lng", "gps", "coord", "cin", "rib",
             "iban", "card", "customer", "guest", "user", "note",
             "message", "comment", "birth", "passport",
+            # Heavy39-D: session/order/tracking/auth/credential
+            # keys stored raw correlators and the order-number
+            # bearer under innocent metadata (the top-level
+            # session_id is hashed, the metadata copy was not).
+            "session", "order_number", "tracking", "auth",
+            "credential", "bearer", "driver", "plate", "licence",
+            "license",
         )
         _key_re = _re.compile(r"^[a-z][a-z0-9_]{0,47}$")
         _slug_re = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")
@@ -2029,6 +2049,12 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                 return ""
             if any(s in safe_key for s in _sensitive):
                 return ""
+            # Heavy39-D: *_code / *_pin keys (auth_code, pickup_pin)
+            # carry bearer codes; substring "code"/"pin" alone
+            # would also drop innocent keys like "shipping".
+            if safe_key in ("code", "pin") or safe_key.endswith(
+                    ("_code", "_pin")):
+                return ""
             return safe_key
 
         def _clean_scalar(raw):
@@ -2037,8 +2063,9 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             if isinstance(raw, float):
                 # Heavy38-D: a 9+ digit integral float is a phone /
                 # account number, same as the int lane below.
-                if _math.isfinite(raw) and raw == int(raw) \
-                        and abs(raw) >= 100_000_000:
+                # Heavy39-D: the non-integral spelling
+                # (612345678.5) dodged the integral check.
+                if _math.isfinite(raw) and abs(raw) >= 100_000_000:
                     return (False, None)
                 return (_math.isfinite(raw), raw)
             if isinstance(raw, int):
@@ -25108,7 +25135,12 @@ class DrawerHistoryView(APIView):
 # defined here next to the views to keep this slice self-contained.
 
 
-class BranchSerializer(serializers.ModelSerializer):
+# Heavy39-D: stock ModelSerializer sort_order parsed
+# Arabic-Indic/underscore spellings (heavy38-B residual surface).
+from config.drf_fields import StrictModelSerializer as _StrictModelSerializer
+
+
+class BranchSerializer(_StrictModelSerializer):
     class Meta:
         model = Branch
         # R7-19: timezone + business_hours_schedule are NOT exposed here —

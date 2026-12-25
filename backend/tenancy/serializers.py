@@ -489,8 +489,21 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
     def get_prep_eta_max(self, obj):
         return self._prep_eta(obj)[1]
 
+    def _strict_profile_text(self, value, label, code):
+        # Heavy39-D: a non-text value crashed .strip() on a direct
+        # validator call (the CharField converts first on HTTP);
+        # refuse cleanly like the fiscal/winback lanes next58-A
+        # hardened, without touching those lanes.
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise serializers.ValidationError(
+                f"{label} must be text.", code=code)
+        return value.strip()
+
     def validate_phone(self, value):
-        cleaned = (value or "").strip()
+        cleaned = self._strict_profile_text(
+            value, "Phone number", "phone_invalid_chars")
         if not cleaned:
             return ""
         # Next54 A fresh: bare isdigit() accepts Arabic-Indic /
@@ -511,7 +524,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
         return cleaned
 
     def validate_whatsapp(self, value):
-        cleaned = (value or "").strip()
+        cleaned = self._strict_profile_text(
+            value, "WhatsApp number", "whatsapp_invalid_chars")
         if not cleaned:
             return ""
         if any(ch for ch in cleaned
@@ -541,7 +555,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
         # phone stored dead and was snapshotted onto orders.
         # Blank stays allowed; supplied must resolve like
         # whatsapp (ASCII + whatsapp_digits).
-        cleaned = (value or "").strip()
+        cleaned = self._strict_profile_text(
+            value, "Rider phone", "own_rider_phone_invalid_chars")
         if not cleaned:
             return ""
         if any(ch for ch in cleaned
@@ -560,38 +575,39 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
                 code="own_rider_phone_missing_country_code")
         return cleaned
 
-    def validate_primary_color(self, value):
-        color = (value or "").strip()
-        if len(color) != 7 or not color.startswith("#"):
-            raise serializers.ValidationError("Primary color must be a hex value like #0F766E.", code="color_invalid")
-        try:
-            int(color[1:], 16)
-        except ValueError:
-            raise serializers.ValidationError("Primary color must be a valid hex value.", code="color_invalid")
+    def _validate_color(self, value, label, example):
+        # Heavy39-D: int(x, 16) accepts a sign, leading space and
+        # the 0x prefix -- "#+12345", "# 12345" and "#0x1234" all
+        # stored as the brand color and broke every CSS use; a
+        # non-text value crashed .strip() direct-call.
+        color = self._strict_profile_text(value, label, "color_invalid")
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            raise serializers.ValidationError(
+                f"{label} must be a hex value like {example}.",
+                code="color_invalid")
         return color.upper()
 
+    def validate_primary_color(self, value):
+        return self._validate_color(value, "Primary color", "#0F766E")
+
     def validate_secondary_color(self, value):
-        color = (value or "").strip()
-        if len(color) != 7 or not color.startswith("#"):
-            raise serializers.ValidationError("Secondary color must be a hex value like #F59E0B.", code="color_invalid")
-        try:
-            int(color[1:], 16)
-        except ValueError:
-            raise serializers.ValidationError("Secondary color must be a valid hex value.", code="color_invalid")
-        return color.upper()
+        return self._validate_color(value, "Secondary color", "#F59E0B")
 
     def validate_menu_card_layout(self, value):
         # Starter templates used to write "grid"/"list" directly, which the
         # choices field then rejected on every whole-profile wizard save —
         # normalise those legacy values instead of 400ing the owner forever.
-        cleaned = str(value or "").strip().lower()
+        cleaned = self._strict_profile_text(
+            value, "Menu card layout",
+            "menu_card_layout_invalid").lower()
         cleaned = {"grid": "card", "list": "compact"}.get(cleaned, cleaned or "row")
         if cleaned not in {"row", "card", "compact"}:
             raise serializers.ValidationError("Menu card layout must be row, card, or compact.", code="menu_card_layout_invalid")
         return cleaned
 
     def validate_language(self, value):
-        cleaned = (value or "").strip().lower()
+        cleaned = self._strict_profile_text(
+            value, "Language", "language_unsupported").lower()
         if not cleaned:
             return "en"
         primary = cleaned.split("-")[0]

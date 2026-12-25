@@ -176,6 +176,31 @@ def _quota_q():
               cancel_reason__in=_RESTAURANT_CANCEL_REASONS)
 
 
+def _legacy_digit_spellings(digits):
+    """Arabic-Indic / Extended Arabic-Indic spellings of an ASCII
+    digit key (legacy rows keyed before ascii_phone_digits)."""
+    if not digits or not str(digits).isascii() \
+            or not str(digits).isdigit():
+        return set()
+    return {
+        "".join(chr(0x0660 + int(c)) for c in digits),
+        "".join(chr(0x06F0 + int(c)) for c in digits),
+    }
+
+
+def _expanded_flag_digits(digits_set):
+    # Heavy39-D: legacy Arabic-keyed GuestCodPhoneFlag rows were
+    # invisible to the canonical lookup, so a blocked phone shed
+    # its blocklist row. No blind backfill (unique-key collision
+    # + merge decision, heavy38-D): read paths honour the legacy
+    # spelling, record_guest_no_show heals the key on write when
+    # no ASCII twin exists.
+    expanded = set(digits_set or ())
+    for digits in list(expanded):
+        expanded |= _legacy_digit_spellings(digits)
+    return expanded
+
+
 def _worst_flag(flag_model, digits_set):
     """Most-severe GuestCodPhoneFlag among ``digits_set`` or None.
 
@@ -184,7 +209,8 @@ def _worst_flag(flag_model, digits_set):
     blocked first, then highest no-show count."""
     if not digits_set:
         return None
-    rows = list(flag_model.objects.filter(phone_digits__in=digits_set))
+    rows = list(flag_model.objects.filter(
+        phone_digits__in=_expanded_flag_digits(digits_set)))
     if not rows:
         return None
     return max(rows, key=lambda f: (
@@ -467,6 +493,24 @@ def record_guest_no_show(profile, *, phone, reason=""):
                     .filter(phone_digits=digits)
                     .first()
                 )
+                _healed_legacy_key = False
+                if flag is None:
+                    # Heavy39-D: a legacy Arabic-keyed row with no
+                    # ASCII twin heals to the canonical key on
+                    # this write (unique index cannot collide --
+                    # the twin lookup above just missed). When a
+                    # twin DOES exist both rows stay and the
+                    # merge remains an integrator decision; read
+                    # paths honour the worst of the two.
+                    flag = (
+                        GuestCodPhoneFlag.objects.select_for_update()
+                        .filter(phone_digits__in=
+                                _legacy_digit_spellings(digits))
+                        .first()
+                    )
+                    if flag is not None:
+                        flag.phone_digits = digits
+                        _healed_legacy_key = True
                 if flag is None:
                     flag = GuestCodPhoneFlag.objects.create(
                         phone_digits=digits, phone=str(phone or "")[:30]
@@ -480,7 +524,11 @@ def record_guest_no_show(profile, *, phone, reason=""):
                     flag.reason = str(reason)[:200]
                 if threshold > 0 and flag.no_show_count >= threshold:
                     flag.blocked = True
-                flag.save(update_fields=["no_show_count", "phone", "reason", "blocked", "updated_at"])
+                _update_fields = ["no_show_count", "phone", "reason",
+                                  "blocked", "updated_at"]
+                if _healed_legacy_key:
+                    _update_fields.append("phone_digits")
+                flag.save(update_fields=_update_fields)
                 return flag
         except IntegrityError:
             continue  # lost the create race; retry as locked update
@@ -510,8 +558,13 @@ def guest_risk_map(orders):
     digits_set.discard("")
     history = {}
     if digits_set:
+        # Heavy39-D: legacy Arabic-keyed order/flag rows join the
+        # risk picture under their canonical key (read-honour, no
+        # backfill); split buckets merge by summing history and
+        # keeping the worst flag.
+        _expanded = _expanded_flag_digits(digits_set)
         rows = (
-            Order.objects.filter(is_confirmation_cod=True, customer_phone_digits__in=digits_set)
+            Order.objects.filter(is_confirmation_cod=True, customer_phone_digits__in=_expanded)
             .values("customer_phone_digits")
             .annotate(
                 total=Count("id"),
@@ -519,11 +572,30 @@ def guest_risk_map(orders):
                 cancelled=Count("id", filter=Q(status=Order.Status.CANCELLED)),
             )
         )
-        history = {r["customer_phone_digits"]: r for r in rows}
-    flags = {
-        f.phone_digits: f
-        for f in GuestCodPhoneFlag.objects.filter(phone_digits__in=digits_set)
-    } if digits_set else {}
+        for r in rows:
+            _canon = ascii_phone_digits(
+                r["customer_phone_digits"])[-9:] \
+                or r["customer_phone_digits"]
+            _prev = history.get(_canon)
+            if _prev is None:
+                history[_canon] = dict(r)
+            else:
+                for _k in ("total", "completed", "cancelled"):
+                    _prev[_k] = int(_prev.get(_k) or 0) \
+                        + int(r.get(_k) or 0)
+    flags = {}
+    if digits_set:
+        for f in GuestCodPhoneFlag.objects.filter(
+                phone_digits__in=_expanded_flag_digits(digits_set)):
+            _canon = ascii_phone_digits(f.phone_digits)[-9:] \
+                or f.phone_digits
+            _prev = flags.get(_canon)
+            if _prev is None or (
+                    bool(getattr(f, "blocked", False)),
+                    int(getattr(f, "no_show_count", 0) or 0)) >= (
+                    bool(getattr(_prev, "blocked", False)),
+                    int(getattr(_prev, "no_show_count", 0) or 0)):
+                flags[_canon] = f
     out = {}
     for order in guest_orders:
         digits = getattr(order, "customer_phone_digits", "") or phone_digits(

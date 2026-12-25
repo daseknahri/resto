@@ -111,7 +111,10 @@ class ReservationReminderStatsSerializerMixin:
         return self._safe_count(obj, "reminder_failed_count")
 
 
-class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSerializerMixin, serializers.ModelSerializer):
+# Heavy39-D: stock ModelSerializer int lanes (party_size) parsed
+# Arabic-Indic/underscore spellings onto a real party size --
+# the last unswept serializer surface (heavy38-B residual).
+class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSerializerMixin, StrictModelSerializer):
     plan_code = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=50)
     # R10-06: read-only -- the table is resolved in LeadViewSet.create (the
     # tenant-schema TableLink lookup cannot run inside serializer validation,
@@ -194,7 +197,7 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
         return data
 
 
-class OwnerReservationSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSerializerMixin, serializers.ModelSerializer):
+class OwnerReservationSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSerializerMixin, StrictModelSerializer):
     tenant_slug = serializers.CharField(source="tenant.slug", read_only=True)
     # R10-06: the assigned table, if any (SerializerMethodField so stub Lead
     # rows in the mocked detail-view tests -- which carry no table attrs --
@@ -336,7 +339,7 @@ class OwnerReservationBulkReminderSerializer(serializers.Serializer):
         return deduped
 
 
-class ReservationTimelineEventSerializer(serializers.ModelSerializer):
+class ReservationTimelineEventSerializer(StrictModelSerializer):
     actor_username = serializers.CharField(source="actor.username", read_only=True)
 
     class Meta:
@@ -357,7 +360,7 @@ class ReservationTimelineCreateSerializer(serializers.Serializer):
     note = serializers.CharField(max_length=1500, allow_blank=False)
 
 
-class ReservationReminderSerializer(serializers.ModelSerializer):
+class ReservationReminderSerializer(StrictModelSerializer):
     class Meta:
         model = ReservationReminder
         fields = [
@@ -407,7 +410,7 @@ class OwnerReservationBulkReminderResultSerializer(serializers.Serializer):
     items = OwnerReservationBulkReminderResultItemSerializer(many=True, allow_empty=False, max_length=200)
 
 
-class ProvisioningJobSerializer(serializers.ModelSerializer):
+class ProvisioningJobSerializer(StrictModelSerializer):
     tenant_slug = serializers.CharField(source="tenant.slug", read_only=True)
     lead_name = serializers.CharField(source="lead.name", read_only=True)
     # A2-47: the lead id the job belongs to — the console's Retry re-runs
@@ -425,7 +428,7 @@ class ProvisioningJobSerializer(serializers.ModelSerializer):
         return redact_tokens(obj.log or "")
 
 
-class AdminAuditLogSerializer(serializers.ModelSerializer):
+class AdminAuditLogSerializer(StrictModelSerializer):
     actor_username = serializers.CharField(source="actor.username", read_only=True)
     tenant_slug = serializers.CharField(source="tenant.slug", read_only=True)
     lead_name = serializers.CharField(source="lead.name", read_only=True)

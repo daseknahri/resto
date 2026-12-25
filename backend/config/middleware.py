@@ -234,6 +234,12 @@ class RequestLoggingMiddleware:
         "q", "search", "order_number", "cursor",
         "phone_number", "customer_phone", "whatsapp", "name",
         "address",
+        # Heavy39-D: keep in sync (tracking_token spelling etc.);
+        # redact_query_string also marker-matches variants.
+        "tracking_token", "guest_tracking_token", "session",
+        "auth", "reset_token", "customer_name", "full_name",
+        "tel", "mobile", "mobile_number", "otp_code",
+        "verification_code", "client_secret", "bearer",
     })
     _REDACTED = "***"
 
