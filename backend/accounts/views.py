@@ -1504,6 +1504,20 @@ class CustomerPhoneVerifyView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Next76 B fresh (next75 residual): the request view
+        # refuses non-E.164 phones, but verify never re-checked
+        # the phone, so a pre-fix/planted OTP lane keyed by an
+        # overlong, respelled or local-format phone could still
+        # verify and mint/link a customer identity no sibling
+        # door recognises. Same E.164 door before the cache
+        # lookup; hard 400, OTP lane untouched.
+        import re as _re
+        if not _re.match(r'^\+[0-9]{6,15}$', phone):
+            return Response(
+                {"detail": "Phone number must be in E.164 format (e.g. +212612345678).", "code": "invalid_phone"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         conflict = _staff_session_conflict(request)
         if conflict is not None:
             return conflict
