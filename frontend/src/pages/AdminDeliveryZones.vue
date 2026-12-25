@@ -12,7 +12,7 @@
         </div>
         <button
           class="ui-btn-primary ui-press shrink-0 gap-1.5 px-4 py-2 text-xs"
-          @click="openCreate"
+          :disabled="saving || deletingId !== null" @click="openCreate"
         >
           <svg aria-hidden="true" viewBox="0 0 20 20" class="h-3.5 w-3.5" fill="currentColor">
             <path d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" />
@@ -88,7 +88,7 @@
       <p class="text-xs text-slate-400">{{ t('adminZones.emptyBody') }}</p>
       <button
         class="ui-btn-primary mt-3 inline-flex gap-1.5 px-5 py-2 text-sm"
-        @click="openCreate"
+        :disabled="saving || deletingId !== null" @click="openCreate"
       >{{ t('adminZones.newZone') }}</button>
     </div>
 
@@ -120,11 +120,11 @@
             <button
               class="ui-press ui-touch-target inline-flex items-center rounded-lg px-2.5 text-xs font-medium text-sky-400 transition hover:bg-sky-400/10 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400/60"
               :aria-label="`${t('adminZones.edit')} ${zone.name}`"
-              @click="openEdit(zone)"
+              :disabled="saving || deletingId !== null" @click="openEdit(zone)"
             >{{ t('adminZones.edit') }}</button>
             <button
               class="ui-press ui-touch-target inline-flex items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-red-400 transition hover:bg-red-400/10 hover:text-red-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400/60 disabled:opacity-50"
-              :disabled="deletingId === zone.id"
+              :disabled="deletingId !== null || saving"
               :aria-label="`${t('adminZones.delete')} ${zone.name}`"
               :aria-busy="deletingId === zone.id || undefined"
               @click="deleteZone(zone)"
@@ -181,11 +181,11 @@
                 <button
                   class="ui-press ui-touch-target inline-flex items-center rounded-lg px-2.5 text-xs font-medium text-sky-400 transition hover:bg-sky-400/10 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400/60"
                   :aria-label="`${t('adminZones.edit')} ${zone.name}`"
-                  @click="openEdit(zone)"
+                  :disabled="saving || deletingId !== null" @click="openEdit(zone)"
                 >{{ t('adminZones.edit') }}</button>
                 <button
                   class="ui-press ui-touch-target inline-flex items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-red-400 transition hover:bg-red-400/10 hover:text-red-300 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400/60 disabled:opacity-50"
-                  :disabled="deletingId === zone.id"
+                  :disabled="deletingId !== null || saving"
                   :aria-label="`${t('adminZones.delete')} ${zone.name}`"
                   :aria-busy="deletingId === zone.id || undefined"
                   @click="deleteZone(zone)"
@@ -615,20 +615,33 @@ const polygonPreview = computed(() => {
 });
 
 
+// Heavy50-A: fetch sequence guard — a slow initial/retry fetch
+// landing after a create/save/delete overwrote the mutated list
+// (new zone wiped, deleted zone resurrected). Only the latest
+// fetch may apply; a successful mutation invalidates in-flight ones.
+let _fetchSeq = 0;
+const _invalidateFetch = () => { _fetchSeq += 1; loading.value = false; };
 const fetchZones = async () => {
+  const seq = ++_fetchSeq;
   loading.value = true;
   fetchError.value = false;
   try {
     const res = await api.get('/admin/delivery-zones/');
+    if (seq !== _fetchSeq) return;
     zones.value = res.data;
   } catch {
+    if (seq !== _fetchSeq) return;
     fetchError.value = true;
   } finally {
-    loading.value = false;
+    if (seq === _fetchSeq) loading.value = false;
   }
 };
 
 const openCreate = () => {
+  // Heavy50-A: no form switch while a save/delete is in flight —
+  // the save completion closed the newly opened form and wrote the
+  // saved zone into the newly opened row (editing re-read).
+  if (saving.value || deletingId.value !== null) return;
   editing.value = null;
   form.value = defaultForm();
   polygonJson.value = '[]';
@@ -641,6 +654,7 @@ const openCreate = () => {
 };
 
 const openEdit = (zone) => {
+  if (saving.value || deletingId.value !== null) return;
   editing.value = zone;
   form.value = {
     name: zone.name,
@@ -668,7 +682,7 @@ const closeForm = (force = false) => {
 };
 
 const save = async () => {
-  if (saving.value) return;
+  if (saving.value || deletingId.value !== null) return;
   polygonError.value = '';
   radiusError.value = '';
   centerError.value = '';
@@ -724,16 +738,19 @@ const save = async () => {
     return;
   }
 
+  const editingId = editing.value ? editing.value.id : null;
   saving.value = true;
   try {
     const payload = { ...form.value, polygon, fee_tiers: feeTiers };
-    if (editing.value) {
-      const res = await api.patch(`/admin/delivery-zones/${editing.value.id}/`, payload);
-      const idx = zones.value.findIndex(z => z.id === editing.value.id);
+    if (editingId !== null) {
+      const res = await api.patch(`/admin/delivery-zones/${editingId}/`, payload);
+      _invalidateFetch();
+      const idx = zones.value.findIndex(z => z.id === editingId);
       if (idx >= 0) zones.value[idx] = res.data;
       toast.show(t('adminZones.saved'));
     } else {
       const res = await api.post('/admin/delivery-zones/', payload);
+      _invalidateFetch();
       zones.value.unshift(res.data);
       toast.show(t('adminZones.created'));
     }
@@ -748,21 +765,27 @@ const save = async () => {
 };
 
 const deleteZone = async (zone) => {
+  // Heavy50-A: arm deletingId BEFORE the confirm and serialize
+  // across rows/save — there was no guard at all, so a second row
+  // overwrote deletingId (two confirms/DELETEs, first finally
+  // re-enabled the second mid-DELETE).
+  if (deletingId.value !== null || saving.value) return;
+  deletingId.value = zone.id;
   const ok = await confirm({
     title: t('adminZones.deleteConfirm', { name: zone.name }),
     body: t('confirmModal.defaultBody'),
     confirmLabel: t('adminZones.delete'),
   });
-  if (!ok) return;
-  deletingId.value = zone.id;
+  if (!ok) { if (deletingId.value === zone.id) deletingId.value = null; return; }
   try {
     await api.delete(`/admin/delivery-zones/${zone.id}/`);
+    _invalidateFetch();
     zones.value = zones.value.filter(z => z.id !== zone.id);
     toast.show(t('adminZones.deleted'));
   } catch (err) {
     toast.show(err?.response?.data?.detail || t('adminZones.deleteFailed'), 'error');
   } finally {
-    deletingId.value = null;
+    if (deletingId.value === zone.id) deletingId.value = null;
   }
 };
 

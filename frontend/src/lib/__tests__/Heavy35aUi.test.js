@@ -141,7 +141,7 @@ describe("heavy35a AdminDeliveryZones + OwnerTables + lead + busy-mode close-whi
     const s = read("pages/AdminDeliveryZones.vue");
     expect(s).toMatch(/const closeForm = \(force = false\) => \{\s*if \(saving\.value && !force\) return;/);
     expect(s).toMatch(/closeForm\(true\)/);
-    expect(s).toMatch(/const save = async \(\) => \{\s*if \(saving\.value\) return;/);
+    expect(s).toMatch(/const save = async \(\) => \{\s*if \(saving\.value \|\| deletingId\.value !== null\) return;/); // heavy50-a: save also serializes against delete
     expect(s).toMatch(/:aria-busy="saving"/);
   });
 
