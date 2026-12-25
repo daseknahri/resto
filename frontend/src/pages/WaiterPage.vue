@@ -1283,6 +1283,7 @@ const compReasonValid = computed(() => {
 
 // Fire course
 const firingCourseOrderId = ref(null);
+const refundingOrderId = ref(null); // heavy52-a: refund-handed-back double-tap lock
 
 const lowestHeldCourse = (order) => {
   if (order.fulfillment_type !== 'table') return null;
@@ -1307,6 +1308,8 @@ const isItemHeld = (item, order) => {
 // refund handed back (next22 owner button, waiter parity); the
 // drawer line clears from the response payload.
 const markRefundHandedBack = async (order) => {
+  if (refundingOrderId.value) return;
+  refundingOrderId.value = order.id;
   try {
     const { data } = await api.post(
       `/staff/orders/${order.id}/refund-handed-back/`, {});
@@ -1316,12 +1319,16 @@ const markRefundHandedBack = async (order) => {
     toast.show(t('ownerOrders.refundHandedBack'), 'success');
   } catch {
     toast.show(t('ownerOrders.markPaidFailed'), 'error');
+  } finally {
+    if (refundingOrderId.value === order.id) refundingOrderId.value = null;
   }
 };
 
 const fireCourse = async (order) => {
   const course = lowestHeldCourse(order);
-  if (!course || firingCourseOrderId.value === order.id) return;
+  // heavy52-a: serialize across orders — a second order overwrote the
+  // single lock and the first finally cleared it mid-POST.
+  if (!course || firingCourseOrderId.value) return;
   firingCourseOrderId.value = order.id;
   try {
     const { data } = await api.post(`/staff/orders/${order.id}/fire-course/`, { course });
@@ -1339,7 +1346,7 @@ const fireCourse = async (order) => {
     const msgKey = keyMap[code] || 'fireCourseError_default';
     toast.show(t(`waiterPage.${msgKey}`, { n: course }), 'error');
   } finally {
-    firingCourseOrderId.value = null;
+    if (firingCourseOrderId.value === order.id) firingCourseOrderId.value = null;
   }
 };
 
@@ -1353,14 +1360,16 @@ const onAppended = () => {
 };
 
 const voidItem = (order, item) => {
-  if (voidingItemId.value) return;
+  // heavy52-a: void/comp cross-lock — comp in flight (or its sheet open)
+  // must not let a void start on the same item, and vice versa.
+  if (voidingItemId.value || compingItemId.value || compSheet.value) return;
   voidPickedPreset.value = '';
   voidCustomReason.value = '';
   voidSheet.value = { order, item };
 };
 
 const submitVoid = async () => {
-  if (!voidSheet.value) return;
+  if (!voidSheet.value || voidingItemId.value || compingItemId.value) return;
   if (!voidReasonValid.value) return;
   const { order, item } = voidSheet.value;
   // B-13: send the preset KEY, not the localized label. The backend stores
@@ -1395,20 +1404,20 @@ const submitVoid = async () => {
       toast.show(t('waiterPage.voidFailed'), 'error');
     }
   } finally {
-    voidingItemId.value = null;
+    if (voidingItemId.value === item.id) voidingItemId.value = null;
   }
 };
 
 // Comp item (V3) — mirrors submitVoid, posting to the comp endpoint instead.
 const compItem = (order, item) => {
-  if (compingItemId.value) return;
+  if (compingItemId.value || voidingItemId.value || voidSheet.value) return;
   compPickedPreset.value = '';
   compCustomReason.value = '';
   compSheet.value = { order, item };
 };
 
 const submitComp = async () => {
-  if (!compSheet.value) return;
+  if (!compSheet.value || compingItemId.value || voidingItemId.value) return;
   if (!compReasonValid.value) return;
   const { order, item } = compSheet.value;
   // B-13: send the preset KEY, not the localized label. The backend stores
@@ -1442,7 +1451,7 @@ const submitComp = async () => {
       toast.show(t('waiterPage.compFailed'), 'error');
     }
   } finally {
-    compingItemId.value = null;
+    if (compingItemId.value === item.id) compingItemId.value = null;
   }
 };
 
@@ -1828,7 +1837,8 @@ const tableStatusBadgeClass = (s) => {
 const markingTableId = ref(null);
 
 const markTableStatus = async (group, newStatus) => {
-  if (!group.tableId) return;
+  // heavy52-a: serialize across tables on the single markingTableId.
+  if (!group.tableId || markingTableId.value) return;
   markingTableId.value = group.tableId;
   try {
     await api.patch(`/staff/tables/${group.tableId}/status/`, { status: newStatus });
@@ -1841,7 +1851,7 @@ const markTableStatus = async (group, newStatus) => {
     void e;
     toast.show(t('waiterPage.markStatusFailed'), 'error', 3000);
   } finally {
-    markingTableId.value = null;
+    if (markingTableId.value === group.tableId) markingTableId.value = null;
   }
 };
 
