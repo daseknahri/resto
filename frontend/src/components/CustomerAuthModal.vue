@@ -2,13 +2,14 @@
   <Teleport to="body">
     <div
       class="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/85 p-3 backdrop-blur-sm sm:items-center sm:p-5"
-      @click.self="$emit('close')"
+      @click.self="closeModal"
     >
       <div
         ref="dialogRef"
         role="dialog"
         aria-modal="true"
         aria-labelledby="customer-auth-dialog-title"
+        :aria-busy="authBusy"
         class="ui-auth-card ui-reveal max-h-[92dvh] w-full overflow-y-auto"
       >
         <!-- Header — negative margins bleed to card edge since ui-auth-card provides p-6 -->
@@ -21,7 +22,8 @@
           </div>
           <button
             class="ui-btn-outline ui-press ui-touch-target gap-1.5 px-3 text-xs"
-            @click="$emit('close')"
+            :disabled="authBusy"
+            @click="closeModal"
           >
             <AppIcon name="close" class="h-3.5 w-3.5" aria-hidden="true" />
             {{ t("common.close") }}
@@ -114,14 +116,14 @@
             </button>
             <button
               class="ui-btn-outline ui-touch-target w-full text-xs"
-              :disabled="requesting"
+              :disabled="requesting || verifying"
               @click="backToPhone"
             >
               {{ t("customerAuth.changePhone") }}
             </button>
             <button
               class="ui-press ui-touch-target w-full text-center text-xs text-slate-400 transition hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
-              :disabled="requesting || resendSeconds > 0"
+              :disabled="requesting || verifying || resendSeconds > 0"
               @click="requestOtp"
             >
               {{ resendSeconds > 0 ? t("customerAuth.resendIn", { seconds: resendSeconds }) : t("customerAuth.resendCode") }}
@@ -160,7 +162,8 @@
               {{ savingName ? t("customerAuth.saving") : t("customerAuth.nameSetupSave") }}
             </button>
             <button
-              class="ui-press ui-touch-target w-full text-center text-xs text-slate-400 transition hover:text-slate-200"
+              class="ui-press ui-touch-target w-full text-center text-xs text-slate-400 transition hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="savingName"
               @click="skipName"
             >
               {{ t("customerAuth.nameSetupSkip") }}
@@ -189,7 +192,7 @@
 </template>
 
 <script setup>
-import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import AppIcon from "./AppIcon.vue";
 import { useI18n } from "../composables/useI18n";
 import { useFocusTrap } from "../composables/useFocusTrap";
@@ -236,7 +239,16 @@ const showWelcome = ref(false);
 const _alreadyWelcomed = () => {
   try { return localStorage.getItem(WELCOME_KEY) === "1"; } catch (e) { void e; return true; }
 };
+// Heavy43-A: no close while an auth request is in flight (backdrop/X/
+  // Escape unmounted the modal, then finishAuth emitted authenticated
+  // after the user cancelled), and finishAuth fires exactly once (skip
+  // during name-save + the save resolving double-emitted it).
+const authBusy = computed(() => requesting.value || verifying.value || savingName.value);
+const closeModal = () => { if (!authBusy.value) emit("close"); };
+let _authFinished = false;
 const finishAuth = (customer) => {
+  if (_authFinished) return;
+  _authFinished = true;
   emit("authenticated", customer);
   if (_alreadyWelcomed()) emit("close");
   else showWelcome.value = true;
@@ -250,7 +262,7 @@ const dismissWelcome = () => {
 // Heavy29-A: shared stack-aware trap (mounted-open modal). Escape
 // closes only this layer; a dialog underneath (Cart map/checkout)
 // no longer closes in the same press.
-useFocusTrap(dialogRef, () => true, { onEscape: () => emit('close') });
+useFocusTrap(dialogRef, () => true, { onEscape: () => closeModal() });
 
 // Holds the verified customer while waiting for name setup
 let _pendingCustomer = null;
@@ -269,6 +281,8 @@ const startResendCountdown = () => {
 };
 
 const requestOtp = async () => {
+  // Heavy43-A: Enter re-entered while in flight (button was disabled).
+  if (requesting.value || verifying.value) return;
   phoneError.value = "";
   otpError.value = "";
   generalError.value = "";
@@ -292,6 +306,7 @@ const requestOtp = async () => {
 };
 
 const verifyOtp = async () => {
+  if (verifying.value) return;
   otpError.value = "";
   generalError.value = "";
   if (!otpCode.value) {
@@ -304,6 +319,7 @@ const verifyOtp = async () => {
       phone: phone.value,
       code: otpCode.value,
     });
+    if (_authFinished) return;
     const customer = res.data.customer;
     customerStore.setCustomer(customer);
     _linkPendingReferral();
@@ -347,6 +363,7 @@ const saveName = async () => {
   savingName.value = true;
   try {
     const res = await api.patch("/customer/profile/", { name: setupName.value });
+    if (_authFinished) return;
     customerStore.setCustomer(res.data.customer);
     finishAuth(res.data.customer);
   } catch {
@@ -358,10 +375,12 @@ const saveName = async () => {
 };
 
 const skipName = () => {
+  if (savingName.value) return;
   finishAuth(_pendingCustomer);
 };
 
 const backToPhone = () => {
+  if (requesting.value || verifying.value) return;
   step.value    = "phone";
   otpCode.value = "";
   otpError.value = "";
@@ -386,9 +405,11 @@ const _linkPendingReferral = async () => {
 let googleScriptEl = null;
 
 const handleGoogleCredential = async (response) => {
+  if (authBusy.value || _authFinished) return;
   generalError.value = "";
   try {
     const res = await api.post("/customer/auth/google/", { credential: response.credential });
+    if (_authFinished) return;
     customerStore.setCustomer(res.data.customer);
     _linkPendingReferral();
     finishAuth(res.data.customer);

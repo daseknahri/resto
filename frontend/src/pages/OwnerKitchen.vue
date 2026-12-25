@@ -473,7 +473,8 @@ const eightySixFiltered = computed(() => {
 // may have 86'd a dish since the board was last shown. The existing list stays
 // visible while the refetch is in flight so the board never flashes empty.
 const fetch86Dishes = async () => {
-  if (eightySixFetching.value) return;
+  // Heavy43-A: same refetch-vs-toggle stale board as OwnerOrders.
+  if (eightySixFetching.value || eightySixTogglingId.value !== null) return;
   eightySixFetching.value = true;
   try {
     const { data } = await api.get("/dishes/", { timeout: 6000 });
@@ -495,6 +496,8 @@ const toggle86Dish = async (dish) => {
   try {
     await api.patch(`/dishes/${dish.id}/`, { is_available: newVal });
     dish.is_available = newVal;
+    const row = eightySixDishes.value.find((d) => d.id === dish.id);
+    if (row && row !== dish) row.is_available = newVal;
     bustCache("menu.categories");
   } catch (err) {
     const status = err?.response?.status;
