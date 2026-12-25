@@ -427,10 +427,10 @@ import { useVisibility } from '../composables/useVisibility';
 import { useToastClearance } from '../composables/useToastClearance';
 import { canAddToCartNow } from '../lib/businessHours';
 import {
-  dishVariantsSoldOut, firstAvailableOption, formatWeightQty, galleryImages,
+  dishVariantsSoldOut, firstAvailableOption, formatWeightQty,
   isPriceOnRequest, isQuoteMode, isWeightMode, nextWeightQty,
   optionDisplayPrice, packLineFields, quoteLineFields, selectedVariantImage, snapPackQty,
-  snapWeightQty, variantAvailable, variantUnitPrice, weightMinOf, weightStepOf,
+  snapWeightQty, variantAvailable, variantGalleryImages, variantUnitPrice, weightMinOf, weightStepOf,
 } from '../lib/shopCatalog';
 import { trackEvent } from '../lib/analytics';
 
@@ -597,14 +597,18 @@ const isDishSoldOut       = computed(() => dish.value?.is_available === false ||
 // to cart at a null price; checkout then refused).
 const isQuoteDish         = computed(() => isQuoteMode(dish.value) || isPriceOnRequest(dish.value));
 const isWeightDish        = computed(() => isWeightMode(dish.value));
-const galleryList         = computed(() => galleryImages(dish.value));
+const galleryList         = computed(() => variantGalleryImages(dish.value, selectedOptionObjects.value));
 const galleryCount        = computed(() => galleryList.value.length);
 const selectedGalleryIndex = ref(0);
 const selectedGalleryImage = computed(() =>
   galleryList.value[Math.min(selectedGalleryIndex.value, galleryList.value.length - 1)] || '');
-// Store-A clothing: picking a colour variant shows its own photo.
+// Heavy39 C: the variant photo leads galleryList, so the hero is
+// the tapped thumb (variant first) instead of the variant photo
+// overriding every gallery tap. Picking a new variant re-leads.
 const heroImage = computed(() =>
-  selectedVariantImage(selectedOptionObjects.value) || selectedGalleryImage.value || dish.value?.image_url || '');
+  selectedGalleryImage.value || dish.value?.image_url || '');
+watch(() => selectedVariantImage(selectedOptionObjects.value),
+  () => { selectedGalleryIndex.value = 0; });
 const isDishScheduleUnavailable = computed(() => dish.value?.is_schedule_available === false);
 const isComboUnavailable  = computed(() => dish.value?.combo_unavailable === true);
 const orderingDisabled    = computed(() => hasRequiredMissing.value || !isRestaurantOpen.value || dineInClosed.value || isBrowseOnlyPlan.value || isDishSoldOut.value || isDishScheduleUnavailable.value || isComboUnavailable.value);
@@ -645,7 +649,7 @@ const addToCart = () => {
     key:              `${dish.value.slug}::${optionSig}`,
     slug:             dish.value.slug,
     name:             dish.value.name,
-    image_url:        selectedOptionObjects.value.find((opt) => opt.image_url)?.image_url || dish.value.image_url || '',
+    image_url:        selectedVariantImage(selectedOptionObjects.value) || dish.value.image_url || '',
     price:            Number(unitPriceWithOptions.value),
     currency:         dish.value.currency,
     qty:              quantity,
