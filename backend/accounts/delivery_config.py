@@ -252,6 +252,19 @@ def _as_float(value, default, minimum=0.0):
 
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return default
+    # Next65 C fresh: float() coerced respelled cfg/env text --
+    # underscore (2_0), exponent (1e1), Arabic-Indic digits --
+    # moving dispatch/rating/GPS gates to a value never typed in
+    # plain form, while _as_int beside it already requires plain
+    # ASCII digits. Plain decimal text only; else the default.
+    if isinstance(value, str):
+        text = value.strip()
+        body = text[1:] if text[:1] in "+-" else text
+        if not text or not text.isascii() or "_" in text \
+                or body.count(".") > 1 \
+                or not body.replace(".", "", 1).isdigit():
+            return default
+        value = text
     try:
         parsed = float(value)
     except (TypeError, ValueError):
