@@ -95,7 +95,10 @@ def _scrub_phone(text, phone) -> str:
         pattern = r"\+?" + (
             # Heavy49-D: hash/en-dash/bullet/middot/apostrophe
             # grouped echoes dodged the separator alphabet.
-            r"[\s\-()./_,;:|~*#\u2013\u2014\u2022\u00b7'"
+            # Heavy50-D: caret/percent/ampersand/equals/at/
+            # degree and unicode-dash grouped echoes.
+            r"[\s\-()./_,;:|~*#^%&=@\u00b0\u2010\u2011\u2212"
+            r"\u2013\u2014\u2022\u00b7'"
             r"\u200b\u200c\u200d\ufeff\u2060\u00ad]*").join(
             f"[{d}{_arabic[d]}{_extra[d]}]" for d in spelling)
         out = _re.sub(pattern, _mask_phone(phone), out)

@@ -20,7 +20,11 @@ _ANCHORED_TOKEN_RE = re.compile(
     # compound names dodged the bare otp anchor.
     # Heavy47-D: dashed/dotted compounds (pass-word, api.key,
     # otp.code) dodged the [_-] separator alphabet.
-    r"(?i)((?:token|password|passwd|pass[_.-]?word|secret|"
+    # Heavy50-D: signature/sig/passphrase/passcode/session/
+    # jwt/totp/response names and suffixed compounds
+    # (token_value) rode verbatim.
+    r"(?i)((?:token|password|passwd|pass[_.-]?word|passphrase|"
+    r"passcode|signature|sig|session|jwt|totp|response|secret|"
     r"api[_.-]?key|otp[_.-]?code|delivery[_.-]?code|"
     r"pickup[_.-]?code|verification[_.-]?code|"
     r"backup[_.-]?code|private[_.-]?key|encryption[_.-]?key|"
@@ -29,10 +33,12 @@ _ANCHORED_TOKEN_RE = re.compile(
     # id_token, secret_access_key/access_key assignments.
     r"session[_.-]?id|sessionid|set[_.-]?cookie|cookie|"
     r"id[_.-]?token|secret[_.-]?access[_.-]?key|access[_.-]?key|"
-    r"otp|pin|credential|bearer|auth|session|authorization)"
+    r"otp|pin|code|credential|bearer|auth|session|authorization)"
     # Heavy48-D: quoted value after = (secret = 'v') dodged --
     # only the colon lane allowed a quote before the value.
-    r"[\"']?\s*(?:=\s*[\"']?|%3D|:\s*[\"']?|%3A(?:\+|%20)?)"
+    r"(?:[_.-][A-Za-z0-9]+)*"
+    r"[\"']?\s*(?:=\s*[\"']?|%3D|:\s*[\"']?|%3A(?:\+|%20)?"
+    r"|->\s*|\|\s*)"
     # Heavy49-D: Set-Cookie value carries its own sid= pair;
     # "=" in the value alphabet so the anchor reaches the secret.
     r"|/(?:activate|reset-password)/)([A-Za-z0-9_.=-]{4,})"
@@ -53,9 +59,18 @@ _LONG_HEX_RE = re.compile(r"[0-9a-fA-F]{32,}")
 # Heavy48-D: grouped-hex token (abcd1234-ef567890-... / spaced
 # groups, 32+ hex total) dodged the contiguous long-hex mask.
 _GROUPED_HEX_RE = re.compile(
-    r"[0-9a-fA-F]{4,}(?:[-_ ][0-9a-fA-F]{4,}){3,}")
+    r"[0-9a-fA-F]{4,}(?:[-_ .][0-9a-fA-F]{4,}){3,}")
 # Heavy49-D: long mixed-case alphanumeric (base64-shaped) token.
-_LONG_MIXED_RE = re.compile(r"[A-Za-z0-9_+/=-]{32,}")
+# Heavy50-D: dotted/tilde long mixed token.
+_LONG_MIXED_RE = re.compile(r"[A-Za-z0-9_+/=.~-]{32,}")
+# Heavy50-D: DSN/URL userinfo password (redis://user:pass@host)
+# and XML element secrets stored verbatim.
+_DSN_USERINFO_RE = re.compile(
+    r"((?:https?|postgres(?:ql)?|redis|amqp|mongodb|mysql)"
+    r"://[^:\s/@]+:)([^\s/@]+)(@)", re.IGNORECASE)
+_XML_SECRET_RE = re.compile(
+    r"(?i)(<(?:password|passwd|passphrase|secret|token|"
+    r"api[_.-]?key|credential|otp|pin|signature)>)([^<\s]{4,})(</)")
 # Heavy49-D: space/is/dash assignment forms beyond token-space
 # (password is <v>, secret - <v>); token-shaped value only.
 _SECRET_SPACE_RE = re.compile(
@@ -97,15 +112,33 @@ def redact_tokens(text):
     text = "".join(c for c in text
                    if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad")
     text = _ud.normalize("NFKC", text)
+    # Heavy50-D: literal unicode/hex escapes and percent-encoded
+    # key letters (pass%77ord=) dodged the anchor (sentry parity).
+    text = re.sub(
+        r"\\u([0-9a-fA-F]{4})",
+        lambda m: chr(int(m.group(1), 16))
+        if not 0xD800 <= int(m.group(1), 16) <= 0xDFFF else " ",
+        text)
+    text = re.sub(
+        r"\\x([0-9a-fA-F]{2})",
+        lambda m: chr(int(m.group(1), 16)), text)
+    from urllib.parse import unquote as _unquote
     text = re.sub(
         r"[A-Za-z\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff"
-        r"\u1d00-\u1d2f][\w.\-\u0300-\u036f]*"
-        r"(?=\s*(?:=|:))",
-        lambda m: fold_key_text(m.group(0), leet=True), text)
+        r"\u1d00-\u1d2f][\w.\-%\u0300-\u036f]*"
+        r"(?=\s*(?:=|:|%3D|%3A))",
+        lambda m: fold_key_text(_unquote(m.group(0)), leet=True),
+        text)
     # Basic/Bearer first: the anchored regex would otherwise eat
     # the scheme word and leave the credential behind.
     text = _BASIC_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
     text = _BEARER_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
+    text = _DSN_USERINFO_RE.sub(
+        lambda m: m.group(1) + mask_secret(m.group(2)) + m.group(3),
+        text)
+    text = _XML_SECRET_RE.sub(
+        lambda m: m.group(1) + mask_secret(m.group(2)) + m.group(3),
+        text)
     text = _ANCHORED_TOKEN_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
     text = _TOKEN_SPACE_RE.sub(
         lambda m: m.group(1) + mask_secret(m.group(2)), text)
@@ -158,7 +191,9 @@ def redact_tokens_in(value):
                         # Heavy49-D: phone/email dict keys stored
                         # raw PII in audit metadata.
                         "signature", "private", "phone", "email",
-                        "whatsapp")):
+                        "whatsapp",
+                        # Heavy50-D: passphrase/jwt dict keys.
+                        "passphrase", "jwt")):
                 out[key] = (mask_secret(item)
                             if isinstance(item, str)
                             else mask_secret(str(item))

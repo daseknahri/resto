@@ -1961,12 +1961,19 @@ def _analytics_slug(value, max_len, drop_token=False):
     # Heavy47-D: a letter-interleaved phone (call-06a12b34c56d78)
     # broke every digit-run check and stored reconstructable.
     # Heavy48-D: separator letter-phone (call-06a-12b-34c-56d-78).
-    _letter = re.search(r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", raw)
+    _letter = re.search(r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d", raw)
     if _letter and sum(c.isdigit() for c in _letter.group(0)) >= 9:
         return ""
     # Heavy49-D: word-form slug email (alice-at-example-dot-com)
     # stored reconstructable owner-visible.
     if re.search(r"[-_]at[-_].+[-_]dot[-_]", raw, re.IGNORECASE):
+        return ""
+    # Heavy50-D: at-slug email without the dot word
+    # (alice-at-example-com) stored owner-visible; a TLD tail
+    # is required so benign meet-at-noon stays.
+    if re.search(
+            r"[-_]at[-_].+[-_](?:com|net|org|io|ma|fr|info|biz)$",
+            raw, re.IGNORECASE):
         return ""
     # Heavy48-D: a token-shaped slug (long mixed alphanumerics,
     # metadata-scalar parity) stored owner-visible as a source /
@@ -1991,6 +1998,11 @@ def _analytics_value_has_pii(value) -> bool:
     # Heavy49-D: word-form slug email value.
     if re.search(r"[-_]at[-_].+[-_]dot[-_]", text, re.IGNORECASE):
         return True
+    # Heavy50-D: at-slug email value without the dot word.
+    if re.search(
+            r"[-_]at[-_].+[-_](?:com|net|org|io|ma|fr|info|biz)$",
+            text, re.IGNORECASE):
+        return True
     digits = "".join(c for c in text if c.isdigit())
     run = longest = 0
     for c in text:
@@ -2005,7 +2017,7 @@ def _analytics_value_has_pii(value) -> bool:
         return True
     # Heavy47-D: letter-interleaved phone value (06a12b34c56d78)
     # broke the run at every letter. Heavy48-D: separator form.
-    _letter = re.search(r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", text)
+    _letter = re.search(r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d", text)
     return bool(_letter) and sum(
         c.isdigit() for c in _letter.group(0)) >= 9
 
@@ -2059,7 +2071,8 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
         _raw_digits = "".join(c for c in raw if c.isdigit())
         if len(_raw_digits) >= 9 and all(
                 c.isdigit()
-                or c in "+()-. _/\\,;:|~*#\u2013\u2014\u2022\u00b7'"
+                # Heavy50-D: caret/degree/unicode-dash split phone.
+                or c in "+()-. _/\\,;:|~*#^%&=@\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
                 for c in raw):
             return "/_"
         segments = []
@@ -2103,7 +2116,7 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # verbatim owner-visible. Digit-like shape counts.
             is_phone = len(digits) >= 9 and all(
                 c.isdigit()
-                or c in "+()-. _#\u2013\u2014\u2022\u00b7'"
+                or c in "+()-. _#^%&=@\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
                 for c in decoded)
             _chunks = _re.split(r"[-_]", decoded)
             is_token = (
@@ -2159,15 +2172,19 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                 r"(?:\.|\[dot\]|\(dot\)|\{dot\}|&#x2e;|\uff0e)"
                 r"[^\s/@\uff0e]+",
                 decoded, _re.IGNORECASE)) or bool(_re.search(
-                r"[-_]at[-_].+[-_]dot[-_]", decoded, _re.IGNORECASE))
+                r"[-_]at[-_].+[-_]dot[-_]", decoded, _re.IGNORECASE)
+                # Heavy50-D: at-slug email path segment.
+                or _re.search(
+                    r"[-_]at[-_].+[-_](?:com|net|org|io|ma|fr|info|biz)$",
+                    decoded, _re.IGNORECASE))
             _letter_phone_m = _re.search(
-                r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", decoded)
+                r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d", decoded)
             _letter_phone = bool(_letter_phone_m) and sum(
                 c.isdigit()
                 for c in _letter_phone_m.group(0)) >= 9
             _sep_phone = len(digits) >= 9 and all(
                 c.isdigit()
-                or c in "+()-. _,;:|~*#\u2013\u2014\u2022\u00b7'"
+                or c in "+()-. _,;:|~*#^%&=@\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
                 for c in decoded)
             segments.append("_" if (is_uuid or is_phone or is_token
                                     or is_dotted_token
@@ -2228,6 +2245,8 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             "ipaddress",
             # Heavy47-D: ad click-id / device-id correlators
             # (gclid/fbclid/idfa/android_id) stored owner-visible.
+            # Heavy50-D: passphrase metadata key stored raw.
+            "passphrase",
             "gclid", "fbclid", "msclkid", "ttclid", "yclid",
             "idfa", "aaid", "android", "advertising", "click_id",
             "clickid",

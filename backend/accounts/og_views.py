@@ -188,9 +188,19 @@ class OGView(View):
                 "promo", "coupon", "staff", "subscription",
                 "webhook", "fingerprint", "cursor", "search",
                 "whats_app", "pass_word", "national",
+                # Heavy50-D: passphrase param rode into the
+                # public-cached canonical.
+                "passphrase",
             )
             # Heavy46-D: pipe-joined params hid inside the
             # previous value (log-scrub parity, heavy43-D).
+            # Heavy50-D: &commat;/&period; entities contain
+            # the param separators; encode before splitting
+            # (log-query parity).
+            _qs = re.sub(r"&commat;?", "%40", _qs,
+                         flags=re.IGNORECASE)
+            _qs = re.sub(r"&period;?", "%2E", _qs,
+                         flags=re.IGNORECASE)
             _qs = re.sub(r"\|(?=[A-Za-z_][\w.-]*=)", "&",
                          _qs.replace(";", "&"))
             # Heavy47-D: dashed/dotted keys (pass-word, whats-app)
