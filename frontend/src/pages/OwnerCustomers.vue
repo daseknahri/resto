@@ -504,7 +504,13 @@ const _buildParams = (offset = 0) => {
 // ── Data loading ─────────────────────────────────────────────────────────────
 // reset=true: start from page 0, clear the list (used when filters change).
 // reset=false: append the next page (Load more).
+// Heavy44-A: sequence guard — segment/sort/search resets and the
+// Load-more append raced: an out-of-order reset replaced the current
+// filter's list, and an append started under the old filter landed in
+// the new list and corrupted currentOffset. Only the latest call applies.
+let _customersSeq = 0;
 const loadCustomers = async (reset = false) => {
+  const seq = ++_customersSeq;
   if (reset) {
     loading.value = true;
     fetchError.value = false;
@@ -519,6 +525,7 @@ const loadCustomers = async (reset = false) => {
     const { data } = await api.get("/owner/customers/", {
       params: _buildParams(currentOffset.value),
     });
+    if (seq !== _customersSeq) return;
     // Backend returns { results, has_more, limit, offset } plus optional summary
     const page = Array.isArray(data.results) ? data.results : [];
     if (reset) {
@@ -533,6 +540,7 @@ const loadCustomers = async (reset = false) => {
     // A successful page clears any earlier append failure.
     loadMoreError.value = false;
   } catch {
+    if (seq !== _customersSeq) return;
     if (!customers.value.length) {
       // First load (or a reset, which clears the list first): nothing to show.
       fetchError.value = true;
@@ -545,8 +553,10 @@ const loadCustomers = async (reset = false) => {
       toast.show(t("ownerCustomers.loadMoreError"), "error");
     }
   } finally {
-    loading.value = false;
-    loadingMore.value = false;
+    if (seq === _customersSeq) {
+      loading.value = false;
+      loadingMore.value = false;
+    }
   }
 };
 
