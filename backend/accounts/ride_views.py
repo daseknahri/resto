@@ -879,11 +879,23 @@ class RideTipView(APIView):
             # Gap 15 Dec: quantize inside the try — NaN/Infinity/1e999
             # parse as Decimal but quantize raises InvalidOperation,
             # which previously escaped as a 500 on a money endpoint.
-            # Heavy27 B: sub-cent refused, not rounded up to a cent
-            # the rider never agreed to pay.
+            # Heavy46 integrate union: next66-B plain-decimal-text
+            # guard (respelled string amounts -- underscore, exponent,
+            # Arabic-Indic/fullwidth digits -- refuse; JSON numbers
+            # unchanged) AND heavy27-B parse_cent_exact_amount
+            # (bool/non-finite/sub-cent refuse, never rounded up to
+            # a cent the rider never agreed to pay). Strict superset
+            # of both lanes; plain over-cap still amount_too_large.
+            _raw_amount = request.data.get("amount", "")
+            if isinstance(_raw_amount, str):
+                _text = _raw_amount.strip()
+                _body = _text[1:] if _text[:1] in "+-" else _text
+                if not _text.isascii() or _body.count(".") > 1 \
+                        or not _body.replace(".", "", 1).isdigit():
+                    raise ValueError("respelled amount")
             from .wallet_service import parse_cent_exact_amount
 
-            amount = parse_cent_exact_amount(request.data.get("amount", ""))
+            amount = parse_cent_exact_amount(_raw_amount)
         except Exception:
             return Response(
                 {"detail": "Tip amount must be a number.", "code": "bad_amount"},
