@@ -1446,7 +1446,12 @@ class CustomerPhoneRequestView(APIView):
         # own OTP cache lane (a distinct identity from the
         # plain-digit number) and reached the SMS sender as-is.
         # E.164 digits are ASCII only; hard 400, never coerce.
-        if not _re.match(r'^\+[0-9]{6,}$', phone):
+        # Next75 B fresh (next74 residual): {6,} plus the 30-char
+        # cap accepted impossible 16-29 digit "E.164" numbers,
+        # which keyed their own OTP lane and could mint a
+        # customer identity no sibling door recognises --
+        # normalize_e164/whatsapp_digits cap E.164 at 6-15.
+        if not _re.match(r'^\+[0-9]{6,15}$', phone):
             return Response(
                 {"detail": "Phone number must be in E.164 format (e.g. +212612345678).", "code": "invalid_phone"},
                 status=status.HTTP_400_BAD_REQUEST,
