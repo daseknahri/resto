@@ -1029,15 +1029,24 @@ def _strict_upgrade_request_id(request_id):
     return request_id
 
 
-def _strict_upgrade_text(value, field):
+def _strict_upgrade_text(value, field, max_length=None):
     """Next35 A fresh: tier doors .strip()ed raw values, so a
     list/int decision/note/reference crashed instead of a clean
-    refusal. Text fields must be text at the service boundary."""
+    refusal. Text fields must be text at the service boundary.
+    Next60 A fresh (next59 residual): no length bound -- overlong
+    payment_reference/payment_method/invoice_currency reached the
+    CharField columns and raised DataError (500), and overlong
+    notes bypassed the serializer 1500 cap. Bounded fields refuse
+    overlong (stripped length, serializer parity)."""
     if value is None:
         return ""
     if not isinstance(value, str):
         raise ValueError(f"{field} must be text.")
-    return value.strip()
+    text = value.strip()
+    if max_length is not None and len(text) > max_length:
+        raise ValueError(
+            f"{field} must be {max_length} characters or fewer.")
+    return text
 
 def create_tier_upgrade_request(
     *,
@@ -1053,10 +1062,11 @@ def create_tier_upgrade_request(
     target_plan_code = _strict_upgrade_text(
         target_plan_code, "target_plan_code")
     payment_method = _strict_upgrade_text(
-        payment_method, "payment_method") or "cash"
+        payment_method, "payment_method", max_length=24) or "cash"
     payment_reference = _strict_upgrade_text(
-        payment_reference, "payment_reference")
-    customer_note = _strict_upgrade_text(customer_note, "customer_note")
+        payment_reference, "payment_reference", max_length=120)
+    customer_note = _strict_upgrade_text(
+        customer_note, "customer_note", max_length=1500)
 
     with schema_context(get_public_schema_name()):
         with transaction.atomic():
@@ -1136,11 +1146,12 @@ def decide_tier_upgrade_request(
     invoice_currency: str = "",
 ) -> TierUpgradeDecisionResult:
     request_id = _strict_upgrade_request_id(request_id)
-    admin_note = _strict_upgrade_text(admin_note, "admin_note")
+    admin_note = _strict_upgrade_text(
+        admin_note, "admin_note", max_length=1500)
     payment_reference = _strict_upgrade_text(
-        payment_reference, "payment_reference")
+        payment_reference, "payment_reference", max_length=120)
     invoice_currency = _strict_upgrade_text(
-        invoice_currency, "invoice_currency")
+        invoice_currency, "invoice_currency", max_length=8)
     normalized_decision = _strict_upgrade_text(
         decision, "decision").lower()
     if normalized_decision not in {"approve", "reject"}:
@@ -1282,7 +1293,7 @@ def decide_tier_upgrade_request(
                         f"({quote['remaining_days']} of {quote['period_days']} days remaining "
                         f"in the current period); got {paid}. The request stays pending."
                     )
-            if invoice_currency and str(invoice_currency).strip().upper()[:8] != quote["currency"]:
+            if invoice_currency and str(invoice_currency).strip().upper() != quote["currency"]:
                 raise ValueError(
                     f"Prorated upgrade payment currency must be {quote['currency']}."
                 )

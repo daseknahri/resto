@@ -598,6 +598,38 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
             "idempotency_key must be text", code="bad_idempotency_key")
     if note is not None and not isinstance(note, str):
         raise CashHandInError("note must be text", code="bad_note")
+    # Next60 C fresh (next59 residual): confirm_handin got strict
+    # actor/id bounds, initiate_handin did not -- driver_id
+    # filtered raw (True -> driver 1, float/huge overflow,
+    # >4300-digit crash), tenant_id int(str())-coerced "+5" /
+    # Arabic-Indic digits onto tenant 5, note truncated at 200
+    # (non-text crashed), overlong idempotency_key collapsed.
+    # Strict bounded ids (tenant is an IntegerField) and
+    # refuse-overlong note/key, before any lookup.
+    from .delivery_service import _strict_entry_id
+
+    driver_id = _strict_entry_id(driver_id)
+    if driver_id is None:
+        raise CashHandInError("Driver not found.", code="not_found")
+    if tenant_id is not None:
+        tenant_id = _strict_entry_id(tenant_id)
+        if tenant_id is None or tenant_id > 2 ** 31 - 1:
+            raise CashHandInError("Invalid tenant_id.", code="bad_tenant")
+    if note is None:
+        note = ""
+    if not isinstance(note, str) or len(note) > 200:
+        raise CashHandInError(
+            "note must be text of 200 characters or fewer.",
+            code="bad_note")
+    if idempotency_key:
+        if not isinstance(idempotency_key, str) \
+                or len(idempotency_key) > 120:
+            raise CashHandInError(
+                "idempotency_key must be text of 120 characters "
+                "or fewer.", code="bad_idempotency_key")
+    else:
+        idempotency_key = None
+
     try:
         amount = _money(amount)
     except Exception:
@@ -646,17 +678,9 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
                     code="tenant_required",
                 )
             tenant_id = held_rows[0]["tenant_id"]
-        # Next32 C fresh: int() coerced JSON true -> tenant 1 and
-        # 1.9 -> tenant 1, attributing the hand-in to the wrong
-        # restaurant's cash. Only an int (not bool) or a digit
-        # string names a tenant.
-        if isinstance(tenant_id, bool) or not isinstance(
-                tenant_id, (int, str)):
-            raise CashHandInError("Invalid tenant_id.", code="bad_tenant")
-        try:
-            tenant_id = int(str(tenant_id).strip())
-        except (TypeError, ValueError):
-            raise CashHandInError("Invalid tenant_id.", code="bad_tenant")
+        # Next32 C carried / next60 C: tenant_id was strict-
+        # validated at entry (or auto-resolved from held rows, a
+        # DB int) -- no int(str()) coercion lane remains.
         if idempotency_key:
             # Tenant is known now (explicit or auto-resolved): a key
             # minted for another restaurant must mismatch, not replay.
@@ -717,7 +741,7 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
                         amount=amount,
                         code=code,
                         idempotency_key=_effective_key or None,
-                        note=(note or "")[:200],
+                        note=note,
                     )
                 return handin, False
             except IntegrityError:

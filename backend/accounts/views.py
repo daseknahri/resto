@@ -16348,8 +16348,22 @@ class DriverCashHandInView(APIView):
             if _tenant_text and len(_tenant_text) <= 19
             and _tenant_text.isascii() and _tenant_text.isdigit()
             else _raw_tenant)
+        # Next60 C fresh: overlong key/note truncated at the door,
+        # collapsing distinct keys/notes onto one hand-in record.
+        # Refuse overlong instead (service enforces the same).
+        idem = str(request.data.get("idempotency_key") or "").strip() or None
+        if idem and len(idem) > 120:
+            return Response(
+                {"detail": "idempotency_key must be 120 characters "
+                           "or fewer.", "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+        if len(str(request.data.get("note") or "")) > 200:
+            return Response(
+                {"detail": "note must be 200 characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
         from accounts.wallet_service import bounded_idempotency_key as _bik
-        idem = _bik(str(request.data.get("idempotency_key") or "").strip()) or None
+        idem = _bik(idem or "") or None
         if not idem:
             # H-1 pattern: deterministic server fingerprint so a double-tap
             # replays instead of reserving the same cash twice. A genuinely
@@ -16365,7 +16379,7 @@ class DriverCashHandInView(APIView):
                 _handin_amount,
                 tenant_id=request.data.get("tenant_id"),
                 idempotency_key=idem,
-                note=str(request.data.get("note") or "")[:200],
+                note=request.data.get("note") or "",
             )
         except CashHandInError as e:
             _http = (
