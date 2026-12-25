@@ -45,27 +45,42 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 # respellings (06.12.34.56.78) dodged the space/hyphen alphabet.
 # Heavy43-D: */|/~-grouped and superscript-digit phones dodged the
 # separator/digit alphabet.
+# Heavy46-D: circled digits are isdigit() but not regex \d, and
+# backslash-grouped phones dodged the separator alphabet.
+_PHONE_DIGIT = r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\u2460-\u2473\u24ea]"
 _PHONE_RE = re.compile(
-    r"\+?[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]"
-    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\s\-()./_,;:|~*]{7,}"
-    r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]")
+    r"\+?" + _PHONE_DIGIT
+    + r"[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079\u2460-\u2473\u24ea"
+    r"\s\-()./_,;:|~*\\]{7,}"
+    + _PHONE_DIGIT)
 # Heavy42-D: bearer/JWT/[at]-email free-text shapes rode verbatim.
-_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}")
+# Heavy46-D: "Bearer: <v>" colon form dodged the whitespace anchor.
+_BEARER_RE = re.compile(r"(?i)\bBearer[\s:]+[A-Za-z0-9._~+/=-]{8,}")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}")
 # Heavy43-D: spaced [at]/[dot], %40 and &#64; email respellings.
+# Heavy46-D: %2E / &#46; dots and spaced "example . com" dodged.
 _AT_EMAIL_RE = re.compile(
     r"[^\s/@]+\s*(?:\[at\]|\(at\)|%40|&#64;)\s*"
-    r"([^\s/@]+?)(?:\.|\s*\[dot\]\s*|\s*\(dot\)\s*)"
+    r"([^\s/@]+?)(?:\s*\.\s*|\s*\[dot\]\s*|\s*\(dot\)\s*"
+    r"|%2e|&#46;)"
     r"([^\s/@.,;]+)", re.IGNORECASE)
 # Heavy43-D: secret assignments / Basic auth / token URLs in free
 # text (exception + breadcrumb messages) rode verbatim -- only
 # Bearer/JWT/email/phone shapes were scrubbed.
+# Heavy46-D: compound names (session_token, client_secret,
+# otp_code, private_key...) dodged -- \b does not fire after "_",
+# so the bare token/secret alternative never matched inside them.
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)\b(password|passwd|pass_word|secret|api[_-]?key|"
-    r"access[_-]?token|refresh[_-]?token|token|otp|pin|code|"
-    r"credential|authorization)\b"
+    r"access[_-]?token|refresh[_-]?token|session[_-]?token|"
+    r"csrf[_-]?token|reset[_-]?token|auth[_-]?token|"
+    r"tracking[_-]?token|client[_-]?secret|webhook[_-]?secret|"
+    r"signing[_-]?secret|secret[_-]?key|private[_-]?key|"
+    r"encryption[_-]?key|otp[_-]?code|delivery[_-]?code|"
+    r"pickup[_-]?code|verification[_-]?code|backup[_-]?code|"
+    r"token|otp|pin|code|credential|authorization)\b"
     r"([\"']?\s*(?:=|:)\s*[\"']?)([^\s\"',;]{4,})")
-_BASIC_RE = re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}")
+_BASIC_RE = re.compile(r"(?i)\bBasic[\s:]+[A-Za-z0-9+/=]{8,}")
 _URL_TEXT_RE = re.compile(
     r"https?://[^\s\"'<>()]+"
     r"|/(?:activate|reset-password|api/track|track|r)/[^\s\"'<>()]+")

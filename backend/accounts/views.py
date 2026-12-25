@@ -35,7 +35,10 @@ from tenancy.openstate import closure_check_date, schedule_open_now, tenant_loca
 
 from django.core.management import call_command
 
-from .authentication import CustomerSessionAuthentication
+from .authentication import (
+    CustomerSessionAuthentication,
+    strict_session_customer_id,
+)
 from .messaging import send_password_reset_email
 from .models import Customer, CustomerOrderRef, SavedAddress, WalletTransaction
 from .cache_fail_closed import (
@@ -1198,8 +1201,9 @@ class CustomerSessionView(APIView):
             "wallet_real_money_enabled": wallet_real_money_enabled(),
             "enabled_verticals": sorted(settings.VERTICALS_ENABLED),
         }
-        customer_id = request.session.get("customer_id")
-        if not customer_id:
+        customer_id = strict_session_customer_id(
+            request.session.get("customer_id"))
+        if customer_id is None:
             return Response({"customer": None, "platform": platform_data})
         try:
             customer = Customer.objects.get(pk=customer_id)
@@ -1696,8 +1700,9 @@ class CustomerPhoneVerifyView(APIView):
 
         # If the customer is already signed in (e.g. via Google or email), add
         # the verified phone to their existing account rather than creating a new one.
-        existing_id = request.session.get("customer_id")
-        if existing_id:
+        existing_id = strict_session_customer_id(
+            request.session.get("customer_id"))
+        if existing_id is not None:
             try:
                 existing = Customer.objects.get(pk=existing_id)
                 # H-6: a suspended account must not gain a verified phone
@@ -2463,8 +2468,9 @@ class CustomerEmailVerifyView(APIView):
         # it to THEIR row (phone-verify parity). The old path found
         # or created a different row and switched the session to
         # it, splitting the account (orders/wallet stayed behind).
-        existing_id = request.session.get("customer_id")
-        if isinstance(existing_id, int)                 and not isinstance(existing_id, bool):
+        existing_id = strict_session_customer_id(
+            request.session.get("customer_id"))
+        if existing_id is not None:
             try:
                 existing = Customer.objects.get(pk=existing_id)
             except Customer.DoesNotExist:
@@ -2587,8 +2593,19 @@ class CustomerProfileUpdateView(APIView):
                 update_fields.append(_pref)
 
         if "email" in request.data:
-            email = (request.data.get("email") or "").strip().lower()[:254]
-            if email and "@" in email and email != customer.email:
+            email = (request.data.get("email") or "").strip().lower()
+            # Heavy46-D: "@" in email stored "a b@x"/"a@@x"/"a@x"
+            # unverified (and overlong silently truncated onto a
+            # different address) -- the identity a later email-OTP
+            # login would adopt. Real shape or refuse, before save.
+            if email and (len(email) > 254
+                          or not _is_valid_otp_email(email)):
+                return Response(
+                    {"detail": "A valid email address is required.",
+                     "code": "bad_email"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if email and email != customer.email:
                 if Customer.objects.filter(email=email).exclude(pk=customer.pk).exists():
                     return Response(
                         {"detail": "This email is already linked to another account.", "code": "email_taken"},
@@ -5987,7 +6004,8 @@ def _voucher_redeem_fail_cache_key(request, customer) -> str:
     back to the resolved customer id, then the request IP)."""
     cid = None
     try:
-        cid = request.session.get("customer_id")
+        cid = strict_session_customer_id(
+            request.session.get("customer_id"))
     except Exception:
         cid = None
     if not cid:

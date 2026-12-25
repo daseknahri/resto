@@ -162,11 +162,24 @@ class OGView(View):
                 "quarter", "gsm", "msisdn", "imei", "account",
                 "wallet", "bank", "dob", "birth", "plate",
                 "order_number", "tel", "mobile", "name",
+                # Heavy46-D: contact/guest/driver/rider/referral/
+                # promo/coupon/staff/subscription/webhook/
+                # fingerprint/cursor/search and split spellings
+                # rode into the public-cached canonical.
+                "contact", "guest", "driver", "rider", "referral",
+                "promo", "coupon", "staff", "subscription",
+                "webhook", "fingerprint", "cursor", "search",
+                "whats_app", "pass_word", "national",
             )
-            _qs = _qs.replace(";", "&")
+            # Heavy46-D: pipe-joined params hid inside the
+            # previous value (log-scrub parity, heavy43-D).
+            _qs = re.sub(r"\|(?=[A-Za-z_][\w.-]*=)", "&",
+                         _qs.replace(";", "&"))
             _kept = [
                 (k, v) for k, v in parse_qsl(_qs, keep_blank_values=True)
-                if k.lower() != "t"
+                # Heavy46-D: exact lat/lng/q (fragments would
+                # over-hit "related"/"plate").
+                if k.lower() not in ("t", "lat", "lng", "q")
                 and not any(f in k.lower() for f in _drop_fragments)
             ]
             path = _base + (f"?{urlencode(_kept)}" if _kept else "")

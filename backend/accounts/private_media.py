@@ -297,8 +297,10 @@ class DriverOwnDocViewUrlView(APIView):
         return [RideDriverThrottle]
 
     def get(self, request, kind):
-        customer_id = request.session.get("customer_id")
-        if not customer_id:
+        from accounts.authentication import strict_session_customer_id
+        customer_id = strict_session_customer_id(
+            request.session.get("customer_id"))
+        if customer_id is None:
             return Response({"detail": "Customer session required."},
                             status=status.HTTP_401_UNAUTHORIZED)
         field = DOC_FIELDS.get(kind)

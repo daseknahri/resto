@@ -253,13 +253,13 @@ def _check_order_ownership(tenant, order_number, session_customer_id, delivery_c
     # Anonymous table orders: no rule — order number alone is not a
     # credential (21 Dec 2026 P1-next B). Owner session or signed
     # tracking token only; never the low-entropy delivery code.
-    # Rule 1: session customer_id matches.
-    if session_customer_id is not None:
-        try:
-            if int(session_customer_id) == int(order.customer_id):
-                return True
-        except (TypeError, ValueError):
-            pass
+    # Rule 1: session customer_id matches. Heavy46-D: strict int
+    # only -- True/1.9/"1" int()-mapped onto customer 1.
+    from accounts.authentication import strict_session_customer_id
+    _cid = strict_session_customer_id(session_customer_id)
+    if _cid is not None and order.customer_id is not None:
+        if _cid == order.customer_id:
+            return True
 
 
     return False
@@ -369,7 +369,9 @@ def _resolve_driver_id(session_customer_id):
     Any read failure fails CLOSED (None): an offer socket must never open for
     an unverified identity; polling remains the fallback.
     """
-    if not session_customer_id:
+    from accounts.authentication import strict_session_customer_id
+    session_customer_id = strict_session_customer_id(session_customer_id)
+    if session_customer_id is None:
         return None
     try:
         from django_tenants.utils import schema_context
