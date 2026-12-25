@@ -51,7 +51,11 @@ def _normalize_phone(phone: str) -> str:
 
 def _scrub_phone(text, phone) -> str:
     """Heavy28-D: provider error text echoes the recipient number."""
-    out = str(text or "")
+    # Heavy49-D: subscript / double-struck digit echoes dodged
+    # the digit alphabet; NFKC folds them (and fullwidth/circled/
+    # superscript) to ASCII before matching.
+    import unicodedata as _ud
+    out = _ud.normalize("NFKC", str(text or ""))
     _digits = ascii_phone_digits(phone)
     if len(_digits) < 7:
         for variant in {str(phone or ""), _digits, "+" + _digits}:
@@ -89,7 +93,9 @@ def _scrub_phone(text, phone) -> str:
         # Heavy42-D: comma/colon/semicolon/underscore grouped echo.
         # Heavy43-D: */|/~ grouped echo.
         pattern = r"\+?" + (
-            r"[\s\-()./_,;:|~*"
+            # Heavy49-D: hash/en-dash/bullet/middot/apostrophe
+            # grouped echoes dodged the separator alphabet.
+            r"[\s\-()./_,;:|~*#\u2013\u2014\u2022\u00b7'"
             r"\u200b\u200c\u200d\ufeff\u2060\u00ad]*").join(
             f"[{d}{_arabic[d]}{_extra[d]}]" for d in spelling)
         out = _re.sub(pattern, _mask_phone(phone), out)

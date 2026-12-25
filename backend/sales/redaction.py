@@ -25,11 +25,17 @@ _ANCHORED_TOKEN_RE = re.compile(
     r"pickup[_.-]?code|verification[_.-]?code|"
     r"backup[_.-]?code|private[_.-]?key|encryption[_.-]?key|"
     r"signing[_.-]?key|secret[_.-]?key|"
+    # Heavy49-D: session_id/sessionid, cookie/set-cookie,
+    # id_token, secret_access_key/access_key assignments.
+    r"session[_.-]?id|sessionid|set[_.-]?cookie|cookie|"
+    r"id[_.-]?token|secret[_.-]?access[_.-]?key|access[_.-]?key|"
     r"otp|pin|credential|bearer|auth|session|authorization)"
     # Heavy48-D: quoted value after = (secret = 'v') dodged --
     # only the colon lane allowed a quote before the value.
     r"[\"']?\s*(?:=\s*[\"']?|%3D|:\s*[\"']?|%3A(?:\+|%20)?)"
-    r"|/(?:activate|reset-password)/)([A-Za-z0-9_.-]{4,})"
+    # Heavy49-D: Set-Cookie value carries its own sid= pair;
+    # "=" in the value alphabet so the anchor reaches the secret.
+    r"|/(?:activate|reset-password)/)([A-Za-z0-9_.=-]{4,})"
 )
 # Heavy46-D: "Basic: <v>" / "Bearer: <v>" colon forms dodged.
 _BASIC_RE = re.compile(r"(?i)(Basic[\s:]+)([A-Za-z0-9+/=]{8,})")
@@ -48,6 +54,15 @@ _LONG_HEX_RE = re.compile(r"[0-9a-fA-F]{32,}")
 # groups, 32+ hex total) dodged the contiguous long-hex mask.
 _GROUPED_HEX_RE = re.compile(
     r"[0-9a-fA-F]{4,}(?:[-_ ][0-9a-fA-F]{4,}){3,}")
+# Heavy49-D: long mixed-case alphanumeric (base64-shaped) token.
+_LONG_MIXED_RE = re.compile(r"[A-Za-z0-9_+/=-]{32,}")
+# Heavy49-D: space/is/dash assignment forms beyond token-space
+# (password is <v>, secret - <v>); token-shaped value only.
+_SECRET_SPACE_RE = re.compile(
+    r"(?i)\b((?:password|passwd|secret|credential|"
+    r"api[_.-]?key|session[_.-]?id|cookie)\s+(?:is\s+|-\s+)?)"
+    r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
+    r"([A-Za-z0-9_.-]{6,})")
 
 
 def mask_secret(secret: str, keep_start: int = 6, keep_end: int = 4) -> str:
@@ -83,9 +98,10 @@ def redact_tokens(text):
                    if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad")
     text = _ud.normalize("NFKC", text)
     text = re.sub(
-        r"[A-Za-z\u0370-\u03ff\u0400-\u04ff][\w.\-]*"
+        r"[A-Za-z\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff"
+        r"\u1d00-\u1d2f][\w.\-\u0300-\u036f]*"
         r"(?=\s*(?:=|:))",
-        lambda m: fold_key_text(m.group(0)), text)
+        lambda m: fold_key_text(m.group(0), leet=True), text)
     # Basic/Bearer first: the anchored regex would otherwise eat
     # the scheme word and leave the credential behind.
     text = _BASIC_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
@@ -93,10 +109,17 @@ def redact_tokens(text):
     text = _ANCHORED_TOKEN_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
     text = _TOKEN_SPACE_RE.sub(
         lambda m: m.group(1) + mask_secret(m.group(2)), text)
-    text = re.sub(r"(?i)\b(otp|pin)(\s+)(\d{4,8})\b",
+    text = _SECRET_SPACE_RE.sub(
+        lambda m: m.group(1) + mask_secret(m.group(2)), text)
+    text = re.sub(r"(?i)\b(otp|pin)(\s+(?:is\s+)?)(\d{4,8})\b",
                   lambda m: m.group(1) + m.group(2) + mask_secret(m.group(3)),
                   text)
     text = _LONG_HEX_RE.sub(lambda m: mask_secret(m.group(0)), text)
+    text = _LONG_MIXED_RE.sub(
+        lambda m: mask_secret(m.group(0)) if any(
+            c.isdigit() for c in m.group(0)) and any(
+            c.isupper() for c in m.group(0)) and any(
+            c.islower() for c in m.group(0)) else m.group(0), text)
     return _GROUPED_HEX_RE.sub(
         lambda m: mask_secret(m.group(0)) if sum(
             c.isdigit() or c in "abcdefABCDEF"
@@ -126,13 +149,16 @@ def redact_tokens_in(value):
             # compact marker judge (sentry/log parity).
             from config.logging_utils import fold_key_text
             compact = re.sub(r"[^a-z0-9]", "",
-                             fold_key_text(key).lower())
+                             fold_key_text(key, leet=True).lower())
             if item not in (None, "") and any(
                     marker in compact for marker in (
                         "token", "password", "passwd", "secret", "otp",
                         "pin", "credential", "apikey", "auth", "bearer",
                         "session", "authorization", "cookie",
-                        "signature", "private")):
+                        # Heavy49-D: phone/email dict keys stored
+                        # raw PII in audit metadata.
+                        "signature", "private", "phone", "email",
+                        "whatsapp")):
                 out[key] = (mask_secret(item)
                             if isinstance(item, str)
                             else mask_secret(str(item))

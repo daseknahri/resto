@@ -204,12 +204,14 @@ class OGView(View):
                 (k, v) for k, v in parse_qsl(_qs, keep_blank_values=True)
                 # Heavy46-D: exact lat/lng/q (fragments would
                 # over-hit "related"/"plate").
-                if _fold(k).lower() not in ("t", "lat", "lng", "q")
-                and not any(f in _fold(k).lower()
+                # Heavy49-D: leet/accent keys (passw0rd=) dodged
+                # the fragment judge; leet-fold before judging.
+                if _fold(k, leet=True).lower() not in ("t", "lat", "lng", "q")
+                and not any(f in _fold(k, leet=True).lower()
                             for f in _drop_fragments)
                 and not any(
                     f.replace("_", "") in re.sub(
-                        r"[^a-z0-9]", "", _fold(k).lower())
+                        r"[^a-z0-9]", "", _fold(k, leet=True).lower())
                     for f in _drop_fragments)
                 and not _og_value_is_pii(v)
             ]
