@@ -20269,6 +20269,25 @@ def _wallet_text_guard(data, fields, *, customer_id=False,
     return None
 
 
+def _shared_wallet_group_key(prefix, schema_name, raw):
+    """Journal group key for a counter top-up / reversal.
+
+    Next64 C fresh (next63 residual): the constructed
+    "<prefix>:<schema>:<raw>" key exceeds the 160-char journal
+    bound for a long schema plus an at-bound raw/original key,
+    so the service refused a legitimate top-up and reversal of
+    a long-key top-up was impossible. Short constructions keep
+    the exact legacy form (replay parity); overlong ones hash
+    to a distinct bounded form -- never truncate/collapse
+    (same pattern as _wallet_leg_key/_reversal_reference).
+    """
+    candidate = f"{prefix}:{schema_name}:{raw}"
+    if len(candidate) <= 160:
+        return candidate
+    digest = hashlib.sha256(candidate.encode("utf-8")).hexdigest()
+    return f"{prefix}:sha256:{digest}"
+
+
 class OwnerWalletResolveTokenView(APIView):
     """POST /api/owner/wallet/resolve-token/ — resolve a customer's wallet pay-code (QR).
 
@@ -23774,7 +23793,9 @@ class OwnerSharedWalletView(APIView):
         except (TypeError, ValueError):
             return Response({"detail": "customer_id and amount are required."}, status=400)
         raw = str(request.data.get("idempotency_key") or "").strip()
-        key = (f"countertopup:{tenant.schema_name}:{raw}" if raw else
+        key = (_shared_wallet_group_key(
+                   "countertopup", tenant.schema_name, raw)
+               if raw else
                server_idempotency_fingerprint(
                    f"countertopup:{tenant.schema_name}",
                    getattr(request.user, "id", None), customer_id, amount))
@@ -23837,7 +23858,8 @@ class OwnerSharedWalletReverseView(APIView):
         if not original:
             return Response({"detail": "topup_group_key is required."}, status=400)
         raw = str(request.data.get("idempotency_key") or "").strip()
-        key = f"countertopup-rev:{tenant.schema_name}:{raw or original}"
+        key = _shared_wallet_group_key(
+            "countertopup-rev", tenant.schema_name, raw or original)
         try:
             tx, _entries = sw.reverse_counter_topup(
                 tenant_id=tenant.id, customer_id=customer_id,
