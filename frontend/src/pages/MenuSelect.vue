@@ -57,7 +57,7 @@
       v-if="menu.loading && !publishedMenus.length"
       class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
       role="status"
-      :aria-label="t('menuSelect.kicker')"
+      :aria-label="t(menuSelectKickerKey(tenant.businessType))"
       aria-busy="true"
     >
       <div v-for="n in 3" :key="n" class="ui-skeleton rounded-[1.8rem]" style="height: 17rem;" />
@@ -72,16 +72,16 @@
       <div class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-slate-700/60 bg-slate-900/60">
         <AppIcon name="menu" class="h-7 w-7 text-slate-400" aria-hidden="true" />
       </div>
-      <p class="text-base font-semibold tracking-tight text-slate-100">{{ t('menuSelect.emptyTitle') }}</p>
-      <p class="mt-1.5 text-sm text-slate-400">{{ t('menuSelect.emptyBody') }}</p>
+      <p class="text-base font-semibold tracking-tight text-slate-100">{{ t(emptyCatalogTitleKey(tenant.businessType, 'menuSelect.emptyTitle'), { catalog }) }}</p>
+      <p class="mt-1.5 text-sm text-slate-400">{{ t(emptyCatalogBodyKey(tenant.businessType, 'menuSelect.emptyBody')) }}</p>
     </div>
 
     <!-- Menu cards -->
     <div v-else-if="publishedMenus.length" class="space-y-4">
       <div class="space-y-1 px-1 pt-1">
-        <p class="ui-section-kicker">{{ t('menuSelect.kicker') }}</p>
+        <p class="ui-section-kicker">{{ t(menuSelectKickerKey(tenant.businessType)) }}</p>
         <h2 class="ui-display text-2xl font-semibold tracking-tight text-white sm:text-3xl">{{ t('menuSelect.title') }}</h2>
-        <p class="ui-subtle mt-0.5">{{ t('menuSelect.subtitle', { count: publishedMenus.length }) }}</p>
+        <p class="ui-subtle mt-0.5">{{ t(menuSelectSubtitleKey(tenant.businessType), { count: publishedMenus.length, groupPlural }) }}</p>
       </div>
 
       <ul class="grid list-none gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -188,12 +188,18 @@ import { getNextOpenInfo, getTodayClosingTime, isCurrentlyOpenBySchedule, isRest
 import { withImageFallback } from '../lib/images';
 import { useMenuStore } from '../stores/menu';
 import { useTenantStore } from '../stores/tenant';
+import {
+  emptyCatalogBodyKey,
+  emptyCatalogTitleKey,
+  menuSelectKickerKey,
+  menuSelectSubtitleKey,
+} from '../lib/deliveryVocab';
 
 const menu = useMenuStore();
 const tenant = useTenantStore();
 const router = useRouter();
 const { currentLocale, t } = useI18n();
-const { groupPlural, itemPlural } = useVocabulary();
+const { catalog, groupPlural, itemPlural } = useVocabulary();
 
 // ── Tenant data ──────────────────────────────────────────────────────────────
 const meta = computed(() => tenant.resolvedMeta || null);

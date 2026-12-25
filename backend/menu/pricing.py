@@ -131,7 +131,13 @@ def effective_unit_price(dish, active_rules: list) -> tuple:
 
     dish_category_id = getattr(dish, "category_id", None)
 
+    from .pharmacy_guard import happy_hour_block_reason
+
     for rule in active_rules:
+        # Heavy48 C: a medicine-named rule never discounts (its
+        # name is public payload text; see pharmacy_guard).
+        if happy_hour_block_reason(rule):
+            continue
         # Category scoping: if the M2M set is non-empty, dish must be in it.
         try:
             cat_qs = rule.categories.all()
@@ -164,6 +170,10 @@ def effective_unit_price(dish, active_rules: list) -> tuple:
 def happy_hour_payload(rule) -> dict | None:
     """Return the customer-facing happy_hour JSON fragment, or None."""
     if rule is None:
+        return None
+    from .pharmacy_guard import happy_hour_block_reason
+
+    if happy_hour_block_reason(rule):
         return None
     return {
         "name": rule.name,

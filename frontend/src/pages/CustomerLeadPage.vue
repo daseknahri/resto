@@ -88,7 +88,7 @@
             @click="trackContactClick('hero_menu_cta')"
           >
             <AppIcon name="menu" class="h-4 w-4 shrink-0" aria-hidden="true" />
-            {{ t("customerLayout.navMenu") }}
+            {{ t(catalogNavLabelKey(tenant.businessType)) }}
           </RouterLink>
           <!-- Share — Web Share API with clipboard fallback -->
           <button
@@ -369,6 +369,7 @@ import { isPublicDemoHost } from "../lib/runtimeHost";
 import { useTenantStore } from "../stores/tenant";
 import { DEMO_MENU_URL } from "../lib/brand";
 import { toWaPhone } from "../lib/phone";
+import { catalogNavLabelKey } from "../lib/deliveryVocab";
 
 const tenant = useTenantStore();
 const lead = useLeadStore();

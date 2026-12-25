@@ -136,6 +136,46 @@ export function catalogUnavailableLabelKey(businessType) {
     : 'cartPage.menuTemporarilyUnavailable';
 }
 
+/**
+ * Heavy48 C: customer-storefront shop vocab, round 3. MenuSelect
+ * kicker/subtitle and the Menu/MenuSelect empty + loading states
+ * read "Choose a menu" / "{count} menus available" / "The menu is
+ * on its way" / "Loading dishes..." for shops. Shops reuse
+ * existing neutral copy (mktMenu.menuEmpty takes {catalog});
+ * restaurant, cafe and blank/legacy keep theirs.
+ */
+export function emptyCatalogTitleKey(
+  businessType, restaurantKey = 'menu.emptyTitle') {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'mktMenu.menuEmpty'
+    : restaurantKey;
+}
+
+export function emptyCatalogBodyKey(
+  businessType, restaurantKey = 'menu.emptyBody') {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'mktMenu.menuEmptyBody'
+    : restaurantKey;
+}
+
+export function loadingCatalogKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'common.loading'
+    : 'menu.loadingDishes';
+}
+
+export function menuSelectKickerKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'vocabulary.shop.catalog'
+    : 'menuSelect.kicker';
+}
+
+export function menuSelectSubtitleKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'menuSelect.categoryCount'
+    : 'menuSelect.subtitle';
+}
+
 export function callLabelKey(businessType) {
   return isShopBusinessType((businessType || '').toLowerCase())
     ? 'common.call'
