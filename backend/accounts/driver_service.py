@@ -68,9 +68,26 @@ _PAID_EXPR = _finite_positive_expr("amount")
 _TX_EXPR = _finite_positive_expr("amount")
 
 
+def _respelled_stored_money(value) -> bool:
+    """True when stored money text is respelled (next72 C fresh).
+
+    Decimal(str(...)) coerced underscore (1_0), exponent (1e1)
+    and Arabic-Indic/fullwidth digit text, so drifted stored
+    driver money counted as earned/owed while delivery_scale
+    (next71) already reads respelled cash as 0. Plain decimal
+    text only for string values; numbers/Decimal unchanged.
+    """
+    if not isinstance(value, str):
+        return False
+    _text = value.strip()
+    _body = _text[1:] if _text[:1] in "+-" else _text
+    return not _text.isascii() or _body.count(".") > 1 \
+        or not _body.replace(".", "", 1).isdigit()
+
+
 def _row_money(value) -> Decimal:
     """Finite positive stored money, else 0 (today-bucket reads)."""
-    if isinstance(value, bool):
+    if isinstance(value, bool) or _respelled_stored_money(value):
         return Decimal("0")
     try:
         amount = Decimal(str(value if value is not None else "0"))
@@ -81,7 +98,7 @@ def _row_money(value) -> Decimal:
 
 def _summary_money(value) -> Decimal:
     """_money that never raises on drifted stored balances."""
-    if isinstance(value, bool):
+    if isinstance(value, bool) or _respelled_stored_money(value):
         return Decimal("0.00")
     try:
         amount = Decimal(str(value if value is not None else "0"))

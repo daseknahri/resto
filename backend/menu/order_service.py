@@ -1034,9 +1034,15 @@ def _idem_norm_int(value, default=0):
     # int for the fingerprint.
     if isinstance(value, str):
         _raw = value.strip()
+<<<<<<< HEAD
         # Union: next41 15-digit bound (aligns 10**15 int lane).
         # Heavy36 B: \d matches Arabic-Indic digits, aliasing a
         # refused unicode qty/redeem spelling onto the clean order.
+=======
+        # Next72 B fresh: \d matches Arabic-Indic/fullwidth
+        # digits and int() converts them, so qty="١" fingerprinted
+        # as qty=1. ASCII digits only; respelled text is garbage.
+>>>>>>> e33457483ad1b4a245cf64fa6d8c3da034e4d0da
         if not re.fullmatch(r"[+-]?[0-9]+", _raw) or len(
                 _raw.lstrip("+-")) > 15:
             return -1_000_000 - _idem_bad_lane_hash(value)
@@ -1264,6 +1270,18 @@ def _idem_norm_coord(value) -> str:
     if isinstance(value, bool) or not isinstance(
             value, (int, float, str, Decimal)):
         return f"bad:{_idem_bad_repr(value)}"
+    # Next72 B fresh: Decimal(str(...)) collapsed respelled string
+    # coords -- exponent (3.35e1), underscore (33_5), Arabic-Indic/
+    # fullwidth digits -- onto the clean pin, so a same-key replay
+    # with a refusable respelled pin returned the first order.
+    # Respelled text fingerprints distinctly; plain spellings and
+    # JSON numbers still match.
+    if isinstance(value, str):
+        _text = value.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return f"bad:{_idem_bad_repr(value)}"
     try:
         coord = Decimal(str(value).strip())
     except Exception:
@@ -1295,7 +1313,9 @@ def _idem_mkt_coord(value, lo, hi) -> str:
     if parsed != parsed or parsed in (float("inf"), float("-inf")) \
             or not lo <= parsed <= hi:
         return ""
-    return _idem_norm_coord(value)
+    # Next72 B: canonicalise the float _parse_coord would store, so
+    # the marketplace absorb lane keeps matching respelled pins.
+    return _idem_norm_coord(parsed)
 
 
 def _idem_norm_token(value) -> str:
