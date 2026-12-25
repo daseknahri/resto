@@ -526,17 +526,23 @@ const loadingVouchers = ref(false);
 const vouchersError = ref(false); // recent-vouchers fetch failed (vs genuinely empty)
 let voucherKey = null; // stable across retries of the same voucher batch; cleared on success
 
+// heavy51-a: sequence guards — a slow earlier fetch must not overwrite a
+// newer list (or un-revoke a voucher / wipe a just-generated batch).
+let vouchersSeq = 0;
 const fetchVouchers = async () => {
+  const seq = ++vouchersSeq;
   loadingVouchers.value = true;
   vouchersError.value = false;
   try {
     const res = await api.get('/admin/wallet/vouchers/');
+    if (seq !== vouchersSeq) return;
     vouchers.value = res.data?.vouchers || res.data?.results || (Array.isArray(res.data) ? res.data : []);
   } catch {
+    if (seq !== vouchersSeq) return;
     vouchers.value = [];
     vouchersError.value = true;
   } finally {
-    loadingVouchers.value = false;
+    if (seq === vouchersSeq) loadingVouchers.value = false;
   }
 };
 
@@ -564,18 +570,23 @@ const generateVouchers = async () => {
   voucherQtyNotice.value = requestedQty !== count
     ? t('adminWallet.voucherQtyClamped', { requested: requestedQty, count })
     : '';
+  // heavy51-a: arm the lock BEFORE the confirm (a double click used to
+  // open two confirms and both POSTed) and capture note/expiry so the
+  // payload matches what the confirm stated.
+  const note = voucherNote.value.trim();
+  const expiry = voucherExpiry.value;
+  voucherGenerating.value = true;
   const okVouchers = await confirm({
     title: t('adminWallet.voucherConfirmTitle'),
     body: t('adminWallet.voucherConfirmBody', { count, amount: fmtBalance(amount), total: fmtBalance(count * amount) }),
     confirmLabel: t('adminWallet.voucherConfirmCta'),
     danger: true,
   });
-  if (!okVouchers) return;
-  voucherGenerating.value = true;
+  if (!okVouchers) { voucherGenerating.value = false; return; }
   // Payload-bound: editing count/amount/note/expiry after a failure
   // mints a fresh key instead of replaying the old batch.
   voucherKey = boundIdempotencyKey(voucherKey, [
-    count, amount.toFixed(2), voucherNote.value.trim(), voucherExpiry.value,
+    count, amount.toFixed(2), note, expiry,
   ]);
   try {
     const payload = {
@@ -583,8 +594,8 @@ const generateVouchers = async () => {
       amount: amount.toFixed(2),
       idempotency_key: voucherKey.key,
     };
-    if (voucherNote.value.trim()) payload.note = voucherNote.value.trim();
-    if (voucherExpiry.value) payload.expires_at = new Date(voucherExpiry.value).toISOString();
+    if (note) payload.note = note;
+    if (expiry) payload.expires_at = new Date(expiry).toISOString();
     const res = await api.post('/admin/wallet/vouchers/', payload);
     generatedCodes.value = res.data.codes || [];
     copiedAll.value = false;
@@ -626,13 +637,17 @@ const fundSaving = ref(false);
 let fundKey = null; // stable across retries of the same funding; cleared on success
 
 const fundTenantsError = ref(false); // the fund-float restaurant list failed to load (vs genuinely empty)
+let tenantsSeq = 0;
 const fetchTenants = async () => {
+  const seq = ++tenantsSeq;
   try {
     const res = await adminApi.get('/admin-tenants/', { params: { page: 1, page_size: 200 } });
+    if (seq !== tenantsSeq) return;
     const payload = res?.data;
     fundTenants.value = Array.isArray(payload) ? payload : (payload?.results || []);
     fundTenantsError.value = false;
   } catch {
+    if (seq !== tenantsSeq) return;
     fundTenants.value = [];
     fundTenantsError.value = true; // surface the load failure instead of a silently empty picker
   }
@@ -653,27 +668,33 @@ const fundFloat = async () => {
     fundError.value = t('adminWallet.fundAmountRequired');
     return;
   }
-  const _fundTn = fundTenants.value.find((tn) => tn.id === fundTenantId.value);
+  // heavy51-a: arm before the confirm + capture tenant/note so the POST
+  // funds exactly who the confirm named.
+  const tenantId = fundTenantId.value;
+  const note = fundNote.value.trim();
+  const seqAtStart = tenantsSeq;
+  const _fundTn = fundTenants.value.find((tn) => tn.id === tenantId);
+  fundSaving.value = true;
   const okFund = await confirm({
     title: t('adminWallet.fundConfirmTitle'),
     body: t('adminWallet.fundConfirmBody', { amount: amount.toFixed(2), name: _fundTn?.name || _fundTn?.slug || t('adminWallet.thisRestaurant') }),
     confirmLabel: t('adminWallet.fundConfirmCta'),
     danger: true,
   });
-  if (!okFund) return;
-  fundSaving.value = true;
+  if (!okFund) { fundSaving.value = false; return; }
   fundKey = boundIdempotencyKey(fundKey, [
-    fundTenantId.value, amount.toFixed(2), fundNote.value.trim(),
+    tenantId, amount.toFixed(2), note,
   ]);
   try {
     const res = await adminApi.post('/admin/wallet/fund-tenant/', {
-      tenant_id: fundTenantId.value,
+      tenant_id: tenantId,
       amount: amount.toFixed(2),
-      note: fundNote.value.trim() || t('adminWallet.fundDefaultNote'),
+      note: note || t('adminWallet.fundDefaultNote'),
       idempotency_key: fundKey.key,
     });
+    if (tenantsSeq === seqAtStart) tenantsSeq += 1; // stale tenant fetch must not undo the float patch
     // Reflect the new float on the selected tenant in the dropdown.
-    const idx = fundTenants.value.findIndex((tn) => tn.id === fundTenantId.value);
+    const idx = fundTenants.value.findIndex((tn) => tn.id === tenantId);
     if (idx >= 0) fundTenants.value[idx] = { ...fundTenants.value[idx], float_balance: res.data.float_balance };
     fundKey = null; // confirmed — next funding gets a fresh key
     toast.show(t('adminWallet.fundSuccess'));
@@ -744,26 +765,35 @@ const voucherPillClass = (v) => {
 const revokingVoucherId = ref(null);
 
 const revokeVoucher = async (v) => {
+  // heavy51-a: single revokingVoucherId — serialize across rows and arm
+  // it before the confirm (a second row used to overwrite the lock and
+  // the first finally re-enabled it mid-POST).
+  if (revokingVoucherId.value !== null) return;
+  const voucherId = v.id;
+  const seqAtStart = vouchersSeq;
+  revokingVoucherId.value = voucherId;
   const ok = await confirm({
     title: t('adminWallet.voucherRevokeTitle', { code: v.code }),
     body: t('adminWallet.voucherRevokeBody', { amount: fmtBalance(v.amount) }),
     confirmLabel: t('adminWallet.voucherRevoke'),
     danger: true,
   });
-  if (!ok) return;
-  revokingVoucherId.value = v.id;
+  if (!ok) { revokingVoucherId.value = null; return; }
   try {
-    await api.post(`/admin/wallet/vouchers/${v.id}/revoke/`, {});
+    await api.post(`/admin/wallet/vouchers/${voucherId}/revoke/`, {});
+    if (vouchersSeq === seqAtStart) { vouchersSeq += 1; loadingVouchers.value = false; }
     v.is_revoked = true;
     toast.show(t('adminWallet.voucherRevokedDone'), 'success');
   } catch (err) {
     toast.show(err?.response?.data?.detail || t('adminWallet.voucherRevokeFailed'), 'error');
   } finally {
-    revokingVoucherId.value = null;
+    if (revokingVoucherId.value === voucherId) revokingVoucherId.value = null;
   }
 };
 
+let customersSeq = 0;
 const fetch = async () => {
+  const seq = ++customersSeq;
   loading.value = true;
   fetchError.value = false;
   try {
@@ -774,12 +804,14 @@ const fetch = async () => {
     };
     if (search.value.trim()) params.search = search.value.trim();
     const res = await api.get('/admin/wallets/', { params });
+    if (seq !== customersSeq) return;
     customers.value = res.data?.results || [];
     total.value = res.data?.total || 0;
   } catch {
+    if (seq !== customersSeq) return;
     fetchError.value = true;
   } finally {
-    loading.value = false;
+    if (seq === customersSeq) loading.value = false;
   }
 };
 
@@ -861,26 +893,37 @@ const settingsSaving = ref(false);
 const settingsError = ref('');
 const settingsLoadError = ref(false);
 
+let settingsSeq = 0;
 const fetchSettings = async () => {
   // A-19: a failed settings load used to leave the threshold blank (looking
   // "unset"). Surface it with a retry, like the fares load error on AdminRides.
+  const seq = ++settingsSeq;
   settingsLoadError.value = false;
   try {
     const res = await adminApi.get('/admin/settings/');
+    if (seq !== settingsSeq) return;
     threshold.value = res.data?.wallet_charge_approval_threshold ?? '';
   } catch {
+    if (seq !== settingsSeq) return;
     settingsLoadError.value = true;
   }
 };
 
 const saveSettings = async () => {
+  if (settingsSaving.value) return; // heavy51-a: double-tap guard
   settingsError.value = '';
   const val = parseFloat(threshold.value);
   if (!Number.isFinite(val) || val < 0) { settingsError.value = t('adminWallet.thresholdError'); return; }
+  const thresholdAtSave = threshold.value;
+  settingsSeq += 1; // a settings fetch in flight must not overwrite the save
   settingsSaving.value = true;
   try {
     const res = await adminApi.patch('/admin/settings/', { wallet_charge_approval_threshold: val.toFixed(2) });
-    threshold.value = res.data?.wallet_charge_approval_threshold ?? threshold.value;
+    // heavy51-a: only echo the saved value back if the field was not
+    // edited again while the PATCH was in flight.
+    if (threshold.value === thresholdAtSave) {
+      threshold.value = res.data?.wallet_charge_approval_threshold ?? threshold.value;
+    }
     toast.show(t('adminWallet.thresholdSaved'), 'success');
   } catch (err) {
     settingsError.value = err?.response?.data?.detail || t('adminWallet.thresholdError');
