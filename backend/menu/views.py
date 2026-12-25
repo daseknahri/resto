@@ -1148,6 +1148,7 @@ class CategoryViewSet(PublishAccessMixin, viewsets.ModelViewSet):
                 "dishes__options",
                 "dishes__option_groups__options",
                 "dishes__combo_components__component",
+                "dishes__combo_components__component__category__super_category",
             )
             .all()
         )
@@ -1265,7 +1266,8 @@ class DishViewSet(PublishAccessMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = Dish.objects.select_related("category", "category__super_category").prefetch_related(
-            "options", "option_groups__options", "combo_components__component"
+            "options", "option_groups__options", "combo_components__component",
+            "combo_components__component__category__super_category",
         ).all()
         category_slug = self.request.query_params.get("category")
         if category_slug:

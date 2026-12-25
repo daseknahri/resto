@@ -341,7 +341,7 @@ def _dish_stub(slug="burger", *, schedule=None, component_ids=()):
         price=Decimal("10.00"), currency="MAD", image_url="", tags=[], allergens=[], is_available=True,
         availability_schedule=schedule, category=cat, position=0,
         option_groups=SimpleNamespace(all=lambda: []),
-        combo_components=SimpleNamespace(all=lambda: [SimpleNamespace(component_id=c) for c in component_ids]),
+        combo_components=SimpleNamespace(all=lambda: [SimpleNamespace(component_id=c, qty=1) for c in component_ids]),
     )
 
 
@@ -404,6 +404,7 @@ class DishFlagsLiveOnCacheHitTests(_MktMenuCacheBase):
             for d in by_slug.values():
                 self.assertNotIn("_availability_schedule", d)
                 self.assertNotIn("_combo_component_ids", d)
+                self.assertNotIn("_combo_components", d)
 
     def test_malformed_schedule_degrades_to_available(self):
         """A garbage schedule must never hide a dish or 500 the menu (matches the serializer)."""
@@ -414,11 +415,37 @@ class DishFlagsLiveOnCacheHitTests(_MktMenuCacheBase):
 
     def test_combo_unavailable_reflects_live_component_state_on_a_cache_hit(self):
         """A component selling out mid-TTL must grey the combo out on the CACHE HIT — not up to 60s late."""
-        fake_menu, dish_qs = _fake_menu_with([_dish_stub("combo", component_ids=(7,))])
+        combo_stub = _dish_stub("combo", component_ids=(7,))
+        fake_menu, dish_qs = _fake_menu_with([combo_stub])
         profile = _make_profile()
+        state = {"components": [], "calls": 0, "chain": None}
+
+        def _select_related(*args, **kwargs):
+            state["calls"] += 1
+            if state["calls"] == 1:
+                chain = MagicMock()
+                chain.prefetch_related.return_value \
+                    .order_by.return_value = [combo_stub]
+                state["chain"] = chain
+                return chain
+            return list(state["components"])
+
+        dish_qs.select_related.side_effect = _select_related
 
         def drive(rows):
-            dish_qs.values_list.return_value = rows
+            # Heavy49 C: the live read returns component rows judged
+            # with the full truth predicate (unpublished / blocked /
+            # stock<qty), not (id, is_available, stock) tuples.
+            state["components"] = [
+                SimpleNamespace(
+                    id=cid, is_available=avail, is_published=True,
+                    stock_qty=stock, name="Component", slug="component",
+                    name_i18n={}, description="", description_i18n={},
+                    tags=[], allergens=[], attributes={}, category=None,
+                    combo_components=[], image_url="", gallery_urls=[],
+                    currency="MAD")
+                for cid, avail, stock in rows
+            ]
             resp = self._drive(slug="combo", fake_menu=fake_menu, profile=profile)
             self.assertEqual(resp.status_code, status.HTTP_200_OK)
             return _all_dishes(resp)[0]["combo_unavailable"]
@@ -427,18 +454,46 @@ class DishFlagsLiveOnCacheHitTests(_MktMenuCacheBase):
         self.assertIs(drive([(7, False, None)]), True)    # component 86'd
         self.assertIs(drive([(7, True, 0)]), True)        # finite stock sold out
         self.assertIs(drive([(7, True, None)]), False)    # unlimited stock → fine
-        self.assertEqual(dish_qs.order_by.call_count, 1, "every request after the 1st is a cache hit")
+        self.assertEqual(
+            state["chain"].prefetch_related.return_value
+            .order_by.call_count, 1,
+            "every request after the 1st is a cache hit")
 
     def test_combo_state_read_failure_degrades_to_available(self):
-        fake_menu, dish_qs = _fake_menu_with([_dish_stub("combo", component_ids=(7,))])
-        dish_qs.values_list.side_effect = RuntimeError("db down")
+        combo_stub = _dish_stub("combo", component_ids=(7,))
+        fake_menu, dish_qs = _fake_menu_with([combo_stub])
+        calls = {"n": 0}
+
+        def _select_related(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                chain = MagicMock()
+                chain.prefetch_related.return_value \
+                    .order_by.return_value = [combo_stub]
+                return chain
+            raise RuntimeError("db down")
+
+        dish_qs.select_related.side_effect = _select_related
         resp = self._drive(slug="combofail", fake_menu=fake_menu, profile=_make_profile())
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIs(_all_dishes(resp)[0]["combo_unavailable"], False)
 
     def test_menu_without_combos_makes_no_component_query(self):
-        fake_menu, dish_qs = _fake_menu_with([_dish_stub("plain")])
-        dish_qs.values_list.side_effect = AssertionError("must not query component state without combos")
+        plain_stub = _dish_stub("plain")
+        fake_menu, dish_qs = _fake_menu_with([plain_stub])
+        calls = {"n": 0}
+
+        def _select_related(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                chain = MagicMock()
+                chain.prefetch_related.return_value \
+                    .order_by.return_value = [plain_stub]
+                return chain
+            raise AssertionError(
+                "must not query component state without combos")
+
+        dish_qs.select_related.side_effect = _select_related
         resp = self._drive(slug="nocombo", fake_menu=fake_menu, profile=_make_profile())
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
 

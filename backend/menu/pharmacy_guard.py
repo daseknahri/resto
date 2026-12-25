@@ -419,6 +419,31 @@ def happy_hour_block_reason(rule):
     return None
 
 
+def flash_sale_block_reason(sale):
+    """MEDICINE_CODE when a platform flash sale names a medicine.
+
+    Heavy49 C: the sale name ships in the public marketplace
+    flash_sale payload, the discount transacts at marketplace
+    checkout, and the directory lights flash_sale_active -- a
+    medicine-named sale ("Doliprane -20%") advertised and
+    discounted online even though it is platform-created, not
+    owner evasion. Same lane as promo_block_reason; parapharmacy
+    sales pass. Sale may be a PlatformFlashSale row or a dict.
+    """
+    try:
+        if isinstance(sale, dict):
+            values = (sale.get("name"), sale.get("description"))
+        else:
+            values = (getattr(sale, "name", ""),
+                      getattr(sale, "description", ""))
+        for value in values:
+            if _text_is_medicine(value):
+                return MEDICINE_CODE
+    except Exception:
+        return None
+    return None
+
+
 def option_group_block_reason(name, name_i18n=None):
     """MEDICINE_CODE when an option GROUP name is a medicine.
 

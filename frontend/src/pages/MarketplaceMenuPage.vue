@@ -871,7 +871,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '../composables/useI18n';
 import { useVocabulary } from '../composables/useVocabulary';
 import { showsAllergens } from '../lib/verticals';
-import { closedLabelKey } from '../lib/deliveryVocab';
+import { closedLabelKey, soldOutToastKey } from '../lib/deliveryVocab';
 import { useCustomerStore } from '../stores/customer';
 import CustomerAuthModal from '../components/CustomerAuthModal.vue';
 import MarketplaceOptionGroupSheet from '../components/MarketplaceOptionGroupSheet.vue';
@@ -1530,7 +1530,7 @@ const isScheduleOnlyUnavailable = (dish) =>
 const dishUnavailableLabel = (dish) =>
   isScheduleOnlyUnavailable(dish) ? t('mktMenu.notAvailableNow') : t('mktMenu.soldOut');
 const dishUnavailableToast = (dish) =>
-  isScheduleOnlyUnavailable(dish) ? t('mktMenu.notAvailableNow') : t('menu.soldOutToast');
+  isScheduleOnlyUnavailable(dish) ? t('mktMenu.notAvailableNow') : t(soldOutToastKey(restaurant.value?.business_type));
 
 const openOptionPanel = (dish) => {
   if (isQuoteMode(dish) || isPriceOnRequest(dish)) { toastStore.show(t('menu.quoteRequest'), 'info'); return; }
