@@ -549,6 +549,18 @@ def price_line_options(dish, option_ids, options_map, base_unit_price):
             invalid_option_ids.append(oid)
             continue
         bound_options.append(opt)
+    # Next58 B fresh: direct checkout caps option_ids at 25 per
+    # line (OrderItemInputSerializer), but this shared helper --
+    # the marketplace / staff-append lane -- folded an unbounded
+    # distinct selection into the unit price + snapshot. Distinct
+    # selections past 25 refuse; duplicates still dedupe above.
+    if len(_seen) > 25:
+        return None, None, {
+            "detail": f"Some selected options are no longer valid for '{dish.name}'.",
+            "code": "stale_options",
+            "dish_slug": dish.slug,
+            "invalid_option_ids": sorted(_seen)[25:50],
+        }
     if invalid_option_ids:
         return None, None, {
             "detail": f"Some selected options are no longer valid for '{dish.name}'.",

@@ -666,7 +666,15 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
         # thermal / PDF lines. Refuse instead; the serializer
         # max_length already refuses overlong over HTTP, this
         # keeps the validator itself honest on every door.
-        text = str(value or "").strip()
+        # Next58 A: str() coerced 123/True/["x"] into a stored
+        # fiscal legal name / RC / IF / patente -- real text only
+        # (None keeps blank). Union of both strictness lanes.
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise serializers.ValidationError(
+                f"{label} must be text.", code="text_invalid")
+        text = value.strip()
         if len(text) > max_length:
             raise serializers.ValidationError(
                 f"{label} must be at most {max_length} characters.",
@@ -687,7 +695,15 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
         # Moroccan ICE is exactly 15 digits. Blank stays allowed (menu-only
         # tenants never issue factures); a partial ICE on a printed facture
         # is worse than none, so reject malformed values at the write.
-        v = "".join(str(value or "").split())
+        # Next58 A fresh: a 15-digit int str()-coerced into a
+        # valid stored ICE; real text only.
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise serializers.ValidationError(
+                "ICE must be exactly 15 digits.", code="ice_invalid"
+            )
+        v = "".join(value.split())
         # Next54 A fresh: Arabic-Indic digits passed isdigit() as a
         # valid 15-digit fiscal ICE for printed factures.
         if v and not (v.isascii() and v.isdigit() and len(v) == 15):
@@ -708,21 +724,38 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
     def validate_patente_number(self, value):
         return self._validate_fiscal_text(value, 40, "Patente number")
 
+    def _validate_strict_int(self, value, default, lo, hi, message, code):
+        # Next58 A fresh: int() truncated 1.9/True to 1, mapped
+        # Arabic-Indic digits and crashed on a huge digit string
+        # at the service boundary. Real int / ASCII digit string
+        # only; None keeps the default.
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            raise serializers.ValidationError(message, code=code)
+        if isinstance(value, str):
+            text = value.strip()
+            digits = text[1:] if text[:1] in ("+", "-") else text
+            if not (digits and len(digits) <= 10
+                    and digits.isascii() and digits.isdigit()):
+                raise serializers.ValidationError(message, code=code)
+            value = int(text)
+        if not isinstance(value, int) or not (lo <= value <= hi):
+            raise serializers.ValidationError(message, code=code)
+        return value
+
     def validate_winback_inactive_weeks(self, value):
-        v = int(value) if value is not None else 4
-        if not (1 <= v <= 52):
-            raise serializers.ValidationError("winback_inactive_weeks must be between 1 and 52.", code="winback_weeks_range")
-        return v
+        return self._validate_strict_int(
+            value, 4, 1, 52,
+            "winback_inactive_weeks must be between 1 and 52.",
+            "winback_weeks_range")
 
     def validate_service_day_cutover_hour(self, value):
         # Valid range is 0..11: no venue's service day rolls over at noon or later.
-        v = int(value) if value is not None else 0
-        if not (0 <= v <= 11):
-            raise serializers.ValidationError(
-                "service_day_cutover_hour must be between 0 (midnight) and 11.",
-                code="cutover_hour_range",
-            )
-        return v
+        return self._validate_strict_int(
+            value, 0, 0, 11,
+            "service_day_cutover_hour must be between 0 (midnight) and 11.",
+            "cutover_hour_range")
 
     def validate_business_hours_schedule(self, value):
         if value in (None, ""):
