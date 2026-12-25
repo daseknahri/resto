@@ -28,6 +28,32 @@ from .views import (
 from .throttles import GuestTableSessionActionThrottle, GuestTableSessionReadThrottle
 
 
+def _parse_pay_amount(raw_amount):
+    """Decimal pay amount or None; raises InvalidOperation.
+
+    Next70 B fresh (next69 residual): staff pay + guest pay-wallet
+    parsed Decimal(str(raw)), so respelled text -- underscore
+    (1_0), exponent (1e1), Arabic-Indic/fullwidth digits -- paid a
+    table session at an amount never typed in plain form. Plain
+    decimal text only for string amounts; JSON numbers unchanged.
+    """
+    if raw_amount is None:
+        return None
+    if isinstance(raw_amount, bool):
+        raise InvalidOperation
+    # Heavy49 integrate union: heavy37/48-B house regex at both
+    # pay doors is the strict superset of the next70-B
+    # ascii/digit/dot-count guard (also refuses ".5"/"10."
+    # shorthand); helper keeps next70 None/bool/finite handling.
+    if isinstance(raw_amount, str) and not re.fullmatch(
+            r"[+-]?[0-9]+(\.[0-9]+)?", raw_amount.strip()):
+        raise InvalidOperation
+    amount = Decimal(str(raw_amount))
+    if not amount.is_finite():
+        raise InvalidOperation
+    return amount
+
+
 def _err(exc: svc.SessionError):
     return Response({"detail": exc.detail, "code": exc.code}, status=exc.http_status)
 
@@ -421,16 +447,7 @@ class StaffTableSessionPayView(APIView):
         amount = None
         if raw_amount is not None:
             try:
-                # Heavy37 B: respelled tender (see _finite_money).
-                # Heavy48 B: exponent/".5"/"10." shorthand tender
-                # (Decimal() here loses the spelling before
-                # pay_session, so judge the text at this door).
-                if isinstance(raw_amount, str) and not re.fullmatch(
-                        r"[+-]?[0-9]+(\.[0-9]+)?", raw_amount.strip()):
-                    raise InvalidOperation
-                amount = Decimal(str(raw_amount))
-                if not amount.is_finite() or isinstance(raw_amount, bool):
-                    raise InvalidOperation
+                amount = _parse_pay_amount(raw_amount)
             except InvalidOperation:
                 return Response({"detail": "amount must be a decimal.",
                                  "code": "bad_amount"},
@@ -663,15 +680,7 @@ class GuestTableSessionActionView(APIView):
             if _bad is not None:
                 return _bad
             raw_amount = request.data.get("amount")
-            # Heavy37 B: respelled tender (see _finite_money).
-            # Heavy48 B: exponent/".5"/"10." shorthand tender.
-            if isinstance(raw_amount, str) and not re.fullmatch(
-                    r"[+-]?[0-9]+(\.[0-9]+)?", raw_amount.strip()):
-                raise InvalidOperation
-            amount = Decimal(str(raw_amount)) if raw_amount is not None else None
-            if amount is not None and (not amount.is_finite()
-                                       or isinstance(raw_amount, bool)):
-                raise InvalidOperation
+            amount = _parse_pay_amount(raw_amount)
             payment, _ = svc.pay_session(
                 session, method="wallet", amount=amount,
                 split_mode=str(request.data.get("split_mode") or "full"),

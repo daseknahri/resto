@@ -11002,6 +11002,9 @@ def _valid_polygon(polygon) -> bool:
             return False
         # Heavy47 B: respelled/exponent polygon coords float()-
         # parsed onto a delivery-zone boundary never typed plain.
+        # Heavy49 integrate union: house regex is the strict
+        # superset of the next70-C ascii/digit/dot-count guard
+        # (also refuses ".5"/"10." shorthand); pins unchanged.
         import re as _re_poly
 
         for _coord in (lat, lng):
