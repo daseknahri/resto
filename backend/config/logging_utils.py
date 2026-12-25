@@ -32,13 +32,20 @@ _HOMOGLYPHS = str.maketrans({
     "\u0280": "r", "\ua731": "s", "\u1d1b": "t", "\u1d1c": "u",
     "\u1d20": "v", "\u1d21": "w", "\u028f": "y", "\u1d22": "z",
     "\u3002": ".", "\uff61": ".",
+    # Heavy50-D: o-slash / ae-ligature / eth / stroke letters
+    # (passw\u00f8rd, em\u00e6il) dodged the diacritic strip.
+    "\u00f8": "o", "\u00d8": "O", "\u00e6": "a",
+    "\u00c6": "A", "\u00f0": "d", "\u0111": "d",
+    "\u0142": "l",
 })
 _FORMAT_CHARS = "\u200b\u200c\u200d\ufeff\u2060\u00ad"
 # Heavy49-D: leet spellings (passw0rd, t0ken, ph0ne) dodged every
 # key judge. Leet folding is opt-in for KEY judging only: folding
 # a VALUE would eat the digits the phone-shape checks count.
+# Heavy50-D: symbol leet (p@ssword, pa$$word, $ecret, @pi_key)
+# dodged the digit-only leet fold.
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a",
-                       "5": "s", "7": "t"})
+                       "5": "s", "7": "t", "@": "a", "$": "s"})
 
 
 def fold_key_text(text, leet=False) -> str:
@@ -205,6 +212,8 @@ _SENSITIVE_KEY_MARKERS = (
     # Heavy47-D: encryption/signing key compounds (compact check
     # below catches dashed/dotted spellings).
     "encryption_key", "signing_key",
+    # Heavy50-D: passphrase key logged verbatim.
+    "passphrase",
 )
 
 # Heavy43-D: part-matched query keys (substring would over-hit:
@@ -252,6 +261,15 @@ def _is_pii_query_value(value) -> bool:
     text = fold_key_text(value).strip()
     if not text:
         return False
+    # Heavy50-D: literal escape email value (alice\u0040...).
+    text = re.sub(
+        r"\\u([0-9a-fA-F]{4})",
+        lambda m: chr(int(m.group(1), 16))
+        if not 0xD800 <= int(m.group(1), 16) <= 0xDFFF else " ",
+        text)
+    text = re.sub(
+        r"\\x([0-9a-fA-F]{2})",
+        lambda m: chr(int(m.group(1), 16)), text)
     # Heavy48-D: double-encoded (alice%2540example.com) and
     # (at)/(dot) / word at-dot email values under benign keys.
     decoded = unquote(unquote(text))
@@ -265,17 +283,31 @@ def _is_pii_query_value(value) -> bool:
     if re.search(r"[A-Za-z0-9._%+\-]+\s+at\s+[A-Za-z0-9\-]+"
                  r"\s+dot\s+[A-Za-z]{2,}", decoded, re.IGNORECASE):
         return True
+    # Heavy50-D: named-entity (alice&commat;example&period;com),
+    # at-plus-dotword (alice@example(dot)com), word-at with a
+    # literal dot, spaced dot and middot/bullet domain emails
+    # under a benign key logged verbatim.
+    if re.search(r"[^\s/@]+(?:&commat;?|@)\s*[A-Za-z0-9\-]+"
+                 r"(?:\s*\.\s*|\s*\(dot\)\s*|\s*\[dot\]\s*"
+                 r"|\s*\{dot\}\s*|\s+dot\s+|&period;?"
+                 r"|\u00b7|\u2022)[A-Za-z]{2,}",
+                 decoded, re.IGNORECASE):
+        return True
+    if re.search(r"[A-Za-z0-9._%+\-]+\s+at\s+[A-Za-z0-9\-]+"
+                 r"\.[a-z]{2,}", decoded):
+        return True
     if re.fullmatch(r"[0-9a-fA-F]{32,}", text):
         return True
     # Heavy49-D: a standalone long mixed-alphanumeric token
     # (base64-shaped, beyond the hex alphabet) under a benign key.
-    if re.fullmatch(r"[A-Za-z0-9_+/=-]{32,}", text) and any(
+    # Heavy50-D: dotted/tilde long mixed token value.
+    if re.fullmatch(r"[A-Za-z0-9_+/=.~-]{32,}", text) and any(
             c.isdigit() for c in text) and any(
             c.isalpha() for c in text):
         return True
     # Heavy48-D: grouped-hex token (abcd1234-ef567890-...) and an
     # embedded phone run (call0612345678now) under a benign key.
-    if re.fullmatch(r"[0-9a-fA-F]{4,}(?:[-_ ][0-9a-fA-F]{4,}){3,}",
+    if re.fullmatch(r"[0-9a-fA-F]{4,}(?:[-_ .][0-9a-fA-F]{4,}){3,}",
                     text) and sum(c.isdigit() or c in "abcdefABCDEF"
                                   for c in text) >= 32:
         return True
@@ -287,11 +319,13 @@ def _is_pii_query_value(value) -> bool:
     # Heavy49-D: hash/en-dash/bullet/middot/apostrophe grouped
     # phones (06#12#..., 06\u201312\u2013...) dodged the separator set.
     if all(c.isdigit()
-           or c in "+()-. _,;:|~*\\#\u2013\u2014\u2022\u00b7'"
+           or c in "+()-. _,;:|~*\\#^%&=@\u00b0\u2010\u2011"
+                   "\u2212\u2013\u2014\u2022\u00b7'"
            for c in text):
         return True
     # Heavy48-D: separator letter-phone (06a-12b-34c-56d-78).
-    match = re.search(r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", text)
+    # Heavy50-D: hash/space/dot separator letter-phone.
+    match = re.search(r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d", text)
     return bool(match) and sum(
         c.isdigit() for c in match.group(0)) >= 9
 _TOKEN_PATH_PREFIXES = (
@@ -348,6 +382,22 @@ def redact_path(path: str) -> str:
     # (/api/./track/..., /x/../api/track/...) dodged the prefix
     # match the same way. Fold backslashes, resolve dot segments
     # lexically, then judge.
+    # Heavy50-D: a percent-separator phone segment
+    # (06%12%34%56%78) decodes to control/digit soup (%34 is
+    # "4") and dodged the decoded-segment judge, logging the
+    # original verbatim. Judge raw segments first.
+    _raw_segs = str(path).replace("\\", "/").split("/")
+    _raw_changed = False
+    for _i, _seg in enumerate(_raw_segs):
+        if sum(c.isdigit() for c in _seg) >= 9 and all(
+                c.isdigit()
+                or c in "+()-. _,;:|~*#^%&=@\u00b0\u2010\u2011"
+                        "\u2212\u2013\u2014\u2022\u00b7'"
+                for c in _seg):
+            _raw_segs[_i] = REDACTED
+            _raw_changed = True
+    if _raw_changed:
+        path = "/".join(_raw_segs)
     raw = unquote(unquote(str(path))).replace("\\", "/")
     parts = []
     for seg in raw.split("/"):
@@ -382,12 +432,12 @@ def redact_path(path: str) -> str:
             continue
         _digits = "".join(c for c in _seg if c.isdigit())
         _letter_seg = re.search(
-            r"(?:\d{1,3}[A-Za-z][-_]?){3,}\d", _seg)
+            r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d", _seg)
         if ("@" in _seg or re.search(
                 r"[^\s/@]+(?:\[at\]|\(at\)|\{at\})[^\s/@]+", _seg,
                 re.IGNORECASE)
                 # Heavy49-D: long mixed token segment.
-                or (re.fullmatch(r"[A-Za-z0-9_+/=-]{32,}", _seg)
+                or (re.fullmatch(r"[A-Za-z0-9_+/=.~-]{32,}", _seg)
                     and any(c.isdigit() for c in _seg)
                     and any(c.isalpha() for c in _seg))
                 # Heavy48-D: separator letter-phone / grouped-hex
@@ -395,12 +445,16 @@ def redact_path(path: str) -> str:
                 or (_letter_seg and sum(
                     c.isdigit() for c in _letter_seg.group(0)) >= 9)
                 or (re.fullmatch(
-                    r"[0-9a-fA-F]{4,}(?:[-_][0-9a-fA-F]{4,}){3,}",
+                    r"[0-9a-fA-F]{4,}(?:[-_.][0-9a-fA-F]{4,}){3,}",
                     _seg) and len(_seg.replace("-", "").replace(
                         "_", "")) >= 32)
+                # Heavy50-D: percent-decoded control separator
+                # (06%1212...) broke the alphabet and the
+                # original segment logged verbatim.
                 or (len(_digits) >= 9 and all(
-                    c.isdigit()
-                    or c in "+()-. _,;:|~*#\u2013\u2014\u2022\u00b7'"
+                    c.isdigit() or ord(c) < 0x20
+                    or c in "+()-. _,;:|~*#^%&=@\u00b0\u2010"
+                            "\u2011\u2212\u2013\u2014\u2022\u00b7'"
                     for c in _seg))):
             _segs[_i] = REDACTED
             _changed = True
@@ -428,9 +482,15 @@ def redact_query_string(raw_qs: str) -> str:
         # Heavy43-D: pipe-joined params (|phone=...) hid the same
         # way; split only where a key= follows so benign pipe
         # values (filter=a|b) stay readable.
+        # Heavy50-D: &commat;/&period; entities contain the
+        # param separators themselves -- encode them first so
+        # the pair (and its email value) stays intact to judge.
+        _qs = re.sub(r"&commat;?", "%40", str(raw_qs),
+                     flags=re.IGNORECASE)
+        _qs = re.sub(r"&period;?", "%2E", _qs, flags=re.IGNORECASE)
         pairs = parse_qsl(
             re.sub(r"\|(?=[A-Za-z_][\w.-]*=)", "&",
-                   str(raw_qs).replace(";", "&")),
+                   _qs.replace(";", "&")),
             keep_blank_values=True)
     except Exception:
         return ""
