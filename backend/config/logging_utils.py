@@ -75,6 +75,67 @@ def fold_key_text(text, leet=False) -> str:
     if leet:
         folded = folded.translate(_LEET)
     return folded
+
+
+# Heavy53-D: schwa-as-o/a respellings (passw\u0259rd, em\u0259il,
+# p\u0259ssw\u0259rd, t\u0259k\u0259n) dodged every key judge --
+# the fold maps \u0259->e only, so passw\u0259rd folded to the
+# non-keyword "passwerd". Schwa is ambiguous (e/o/a), so key
+# judging must try every reading; a single fold cannot. Variants
+# are generated only when a schwa is present (normal keys keep
+# the one-variant fast path).
+_SCHWA_MARKERS = ("\ue000", "\ue001")
+_SCHWA_READINGS = (("e", "o", "a"), ("E", "O", "A"))
+
+
+def fold_key_variants(text, leet=False) -> tuple:
+    raw = str(text or "")
+    if "\u0259" not in raw and "\u018f" not in raw:
+        return (fold_key_text(raw, leet=leet),)
+    marked = raw.replace("\u0259", _SCHWA_MARKERS[0]).replace(
+        "\u018f", _SCHWA_MARKERS[1])
+    folded = fold_key_text(marked, leet=leet)
+    count = sum(folded.count(m) for m in _SCHWA_MARKERS)
+    if count == 0:
+        return (folded,)
+    if count > 5:
+        # Bound the product: uniform readings only (a key with
+        # 6+ schwas is not a respelled keyword in practice).
+        return tuple(
+            folded.replace(_SCHWA_MARKERS[0], lo).replace(
+                _SCHWA_MARKERS[1], hi)
+            for lo, hi in zip(*_SCHWA_READINGS))
+    variants = [folded]
+    for marker, readings in zip(_SCHWA_MARKERS, _SCHWA_READINGS):
+        while any(marker in v for v in variants):
+            variants = [
+                v.replace(marker, r, 1) if marker in v else v
+                for v in variants for r in readings]
+            variants = list(dict.fromkeys(variants))
+    return tuple(variants)
+
+
+# Assignment-shaped free text (passw\u0259rd=...) canonicalises
+# the keyword token before the assignment regex anchors it; with
+# schwa the canonical form must be the sensitive reading, or the
+# token becomes a non-keyword and the value rides verbatim.
+_ASSIGNMENT_MARKERS = (
+    "password", "passwd", "passphrase", "passcode", "passkey",
+    "secret", "token", "otp", "pin", "code", "credential",
+    "authorization", "cookie", "session", "signature", "sig",
+    "jwt", "totp", "mnemonic", "hmac", "digest", "email",
+    "phone", "whatsapp", "apikey", "privatekey", "seedphrase",
+    "masterkey", "recoverykey",
+)
+
+
+def canonical_assignment_key(text, leet=True) -> str:
+    variants = fold_key_variants(text, leet=leet)
+    for variant in variants:
+        compact = re.sub(r"[^a-z0-9]", "", variant.lower())
+        if any(marker in compact for marker in _ASSIGNMENT_MARKERS):
+            return variant
+    return variants[0]
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 
@@ -248,12 +309,18 @@ _SENSITIVE_QUERY_PARTS = frozenset({
 
 
 def _is_sensitive_query_key(key) -> bool:
+    # Heavy53-D: judge every schwa reading (passw\u0259rd).
+    return any(_is_sensitive_query_variant(v)
+               for v in fold_key_variants(key, leet=True))
+
+
+def _is_sensitive_query_variant(folded) -> bool:
     # Heavy46-D: camelCase keys (nationalId, bankAccount, staffId,
     # remoteIp) dodged the part-matched set -- only snake_case was
     # split. Split camel humps (incl. IPAddress) before judging.
     _spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_",
                      re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_",
-                            fold_key_text(key, leet=True).strip()))
+                            folded.strip()))
     lowered = _spaced.lower()
     if lowered in SENSITIVE_QUERY_PARAMS or lowered == "ip":
         return True

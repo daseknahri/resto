@@ -222,20 +222,24 @@ class OGView(View):
             # Heavy48-D: fullwidth/homoglyph keys
             # (ｐａｓｓｗｏｒｄ=, tokеn=) dodged the ASCII
             # fragment judge; fold before judging (log parity).
-            from config.logging_utils import fold_key_text as _fold
+            from config.logging_utils import fold_key_variants
+            # Heavy53-D: judge every schwa reading (passw\u0259rd=).
+            def _og_key_dropped(k):
+                for variant in fold_key_variants(k, leet=True):
+                    lowered = variant.lower()
+                    if lowered in ("t", "lat", "lng", "q"):
+                        return True
+                    if any(f in lowered for f in _drop_fragments):
+                        return True
+                    compact = re.sub(r"[^a-z0-9]", "", lowered)
+                    if any(f.replace("_", "") in compact
+                           for f in _drop_fragments):
+                        return True
+                return False
+
             _kept = [
                 (k, v) for k, v in parse_qsl(_qs, keep_blank_values=True)
-                # Heavy46-D: exact lat/lng/q (fragments would
-                # over-hit "related"/"plate").
-                # Heavy49-D: leet/accent keys (passw0rd=) dodged
-                # the fragment judge; leet-fold before judging.
-                if _fold(k, leet=True).lower() not in ("t", "lat", "lng", "q")
-                and not any(f in _fold(k, leet=True).lower()
-                            for f in _drop_fragments)
-                and not any(
-                    f.replace("_", "") in re.sub(
-                        r"[^a-z0-9]", "", _fold(k, leet=True).lower())
-                    for f in _drop_fragments)
+                if not _og_key_dropped(k)
                 and not _og_value_is_pii(v)
             ]
             path = _base + (f"?{urlencode(_kept)}" if _kept else "")

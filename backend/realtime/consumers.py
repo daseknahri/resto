@@ -89,12 +89,109 @@ def _is_tenant_staff(user, tenant):
     return row["role"] in (User.Roles.TENANT_OWNER, User.Roles.TENANT_STAFF)
 
 
+# Heavy53-D: socket absolute-lifetime. ASGI connect does not run
+# AbsoluteSessionLifetimeMiddleware, so a socket opened before
+# the 30-day cap (or before a logout/flush elsewhere) kept
+# streaming -- ownership was re-checked per frame, session age
+# and liveness never. Mirror the HTTP rule on the socket: a
+# present stamp that is malformed / future-dated / past the cap
+# refuses connect and stops frames; a missing stamp is the
+# fresh-login case HTTP stamps on first request, so it passes.
+# When the scope session carries a session_key (production),
+# each frame also re-reads the live session row, so a flush /
+# logout / identity change elsewhere stops the stale socket.
+# Guest tracking-token sockets carry no session identity and
+# are not gated here (the signed token is their credential).
+
+
+def _session_stamp_ok(stamp) -> bool:
+    if stamp is None:
+        return True
+    from datetime import datetime, timezone
+
+    from django.conf import settings
+    from django.utils import timezone as dj_timezone
+
+    if isinstance(stamp, datetime):
+        started = stamp
+    elif isinstance(stamp, str):
+        try:
+            started = datetime.fromisoformat(stamp)
+        except ValueError:
+            return False
+    else:
+        return False
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    now = dj_timezone.now()
+    timeout = getattr(
+        settings, "SESSION_ABSOLUTE_TIMEOUT_SECONDS", 30 * 24 * 3600)
+    return ((now - started).total_seconds() <= timeout
+            and (started - now).total_seconds() <= 300)
+
+
+def _capture_session(consumer):
+    session = consumer.scope.get("session") or {}
+    try:
+        consumer.session_started_at = session.get(
+            "_session_started_at")
+    except Exception:
+        consumer.session_started_at = None
+    consumer.session_key = getattr(session, "session_key", None)
+    return consumer.session_started_at
+
+
+@database_sync_to_async
+def _load_live_session(session_key):
+    try:
+        from importlib import import_module
+
+        from django.conf import settings
+
+        store = import_module(settings.SESSION_ENGINE).SessionStore(
+            session_key)
+        return store.load() or {}
+    except Exception:
+        return {}
+
+
+async def _session_still_live(consumer, identity_key, identity_value):
+    """Per-frame session age + liveness for an authenticated socket.
+
+    ``identity_value`` None = no session identity (guest token);
+    not gated. Without a session_key (unit-test scope doubles)
+    only the captured stamp age is judged."""
+    if identity_value is None:
+        return True
+    if not _session_stamp_ok(
+            getattr(consumer, "session_started_at", None)):
+        return False
+    session_key = getattr(consumer, "session_key", None)
+    if not session_key:
+        return True
+    live = await _load_live_session(session_key)
+    if not live:
+        return False
+    if identity_key == "customer_id":
+        from accounts.authentication import strict_session_customer_id
+
+        if strict_session_customer_id(
+                live.get("customer_id")) != identity_value:
+            return False
+    elif str(live.get(identity_key)) != str(identity_value):
+        return False
+    return _session_stamp_ok(live.get("_session_started_at"))
+
+
 class OwnerConsumer(AsyncJsonWebsocketConsumer):
     async def connect(self):
         tenant = self.scope.get("tenant")
         user = self.scope.get("user")
         if not await _is_tenant_staff(user, tenant):
             await self.close(code=4403)  # unauthorized / wrong tenant
+            return
+        if not _session_stamp_ok(_capture_session(self)):
+            await self.close(code=4403)  # session past absolute cap
             return
         self.tenant = tenant
         self.user = user
@@ -119,6 +216,10 @@ class OwnerConsumer(AsyncJsonWebsocketConsumer):
         # pings on the stale socket (product re-check alone kept them).
         if not await _is_tenant_staff(
                 getattr(self, "user", None), getattr(self, "tenant", None)):
+            return
+        if not await _session_still_live(
+                self, "_auth_user_id",
+                getattr(getattr(self, "user", None), "pk", None)):
             return
         # Product re-checked live on every event: a downgrade (incl. to
         # P1, which gets no pings) revokes an already-open socket.
@@ -181,6 +282,9 @@ class AdminConsumer(AsyncJsonWebsocketConsumer):
         if not await _is_platform_admin(user):
             await self.close(code=4403)  # unauthorized / not a platform admin
             return
+        if not _session_stamp_ok(_capture_session(self)):
+            await self.close(code=4403)  # session past absolute cap
+            return
         self.user = user
         self.group = ADMIN_GROUP
         await self.channel_layer.group_add(self.group, self.channel_name)
@@ -195,6 +299,10 @@ class AdminConsumer(AsyncJsonWebsocketConsumer):
         # Next3-C: admin flag re-checked live -- a demoted/deactivated
         # admin's stale socket must stop receiving platform pings.
         if not await _is_platform_admin(getattr(self, "user", None)):
+            return
+        if not await _session_still_live(
+                self, "_auth_user_id",
+                getattr(getattr(self, "user", None), "pk", None)):
             return
         # Group → socket. Only forward the server-authored event + payload.
         await self.send_json({"event": message.get("event"), "payload": message.get("payload", {})})
@@ -336,6 +444,17 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
             tenant, order_number, session_customer_id, None,
             tracking_token_claim,
         )
+        # Heavy53-D: an authenticated customer session past the
+        # absolute cap does not open the socket (guest token
+        # sockets carry no customer identity and stay ungated).
+        from accounts.authentication import strict_session_customer_id
+
+        _strict_cid = strict_session_customer_id(session_customer_id)
+        if _strict_cid is not None and not _session_stamp_ok(
+                _capture_session(self)):
+            allowed = False
+        else:
+            _capture_session(self)
         if not allowed:
             await self.close(code=4403)
             return
@@ -363,6 +482,13 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
                 getattr(self, "order_number", ""),
                 getattr(self, "session_customer_id", None), None,
                 getattr(self, "tracking_token_claim", None)):
+            return
+        from accounts.authentication import strict_session_customer_id
+
+        if not await _session_still_live(
+                self, "customer_id",
+                strict_session_customer_id(
+                    getattr(self, "session_customer_id", None))):
             return
         await self.send_json({"event": message.get("event"), "payload": message.get("payload", {})})
 
@@ -474,6 +600,10 @@ class DriverConsumer(AsyncJsonWebsocketConsumer):
         if driver_id is None:
             await self.close(code=4403)  # not an approved driver session
             return
+        if not _session_stamp_ok(_capture_session(self)):
+            await self.close(code=4403)  # session past absolute cap
+            return
+        self.session_customer_id = session_customer_id
         from .groups import DRIVERS_POOL_GROUP, driver_group
 
         self.driver_id = driver_id
@@ -504,6 +634,13 @@ class DriverConsumer(AsyncJsonWebsocketConsumer):
         # (a revoked driver holding a job must still stand down);
         # unknown events fail closed on full eligibility + online.
         event = message.get("event")
+        from accounts.authentication import strict_session_customer_id
+
+        if not await _session_still_live(
+                self, "customer_id",
+                strict_session_customer_id(
+                    getattr(self, "session_customer_id", None))):
+            return
         if event in ("offer_cancelled", "job_cancelled",
                      "hand_in_confirmed"):
             if not await _driver_not_suspended(

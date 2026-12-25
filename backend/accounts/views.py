@@ -90,28 +90,14 @@ from .throttles import (
     ReferralLookupThrottle,
     StaffChangePasswordThrottle,
     StaffPinSwitchThrottle,
+    # Heavy53-D: canonical voucher-redeem throttle imported
+    # directly; the dead ImportError fallback (raw session cid +
+    # spoofable get_ident) is deleted -- accounts.throttles has
+    # carried the class since OPS-5g, so the fallback could only
+    # ever mask a real import break with a weaker throttle.
+    VoucherRedeemThrottle,
     WalletTransferThrottle,
 )
-try:
-    # OPS-5g: the dedicated voucher-redeem throttle (scope "voucher_redeem") lives in
-    # accounts.throttles. Imported defensively so this module still loads if the
-    # throttle hasn't landed yet — the redeem view always has a working throttle either
-    # way (a redeemed voucher code maps straight to wallet credit → brute-force target).
-    from .throttles import VoucherRedeemThrottle
-except ImportError:  # pragma: no cover - fallback only until the canonical class lands
-    from rest_framework.throttling import SimpleRateThrottle
-
-    class VoucherRedeemThrottle(SimpleRateThrottle):
-        """Per-signed-in-customer throttle on voucher redemption (fallback: IP)."""
-        scope = "voucher_redeem"
-
-        def get_cache_key(self, request, view):
-            try:
-                cid = request.session.get("customer_id")
-            except Exception:
-                cid = None
-            ident = f"c{cid}" if cid else self.get_ident(request)
-            return self.cache_format % {"scope": self.scope, "ident": ident}
 from .serializers import (
     ActivationSerializer,
     LoginSerializer,

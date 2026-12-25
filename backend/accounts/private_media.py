@@ -94,6 +94,12 @@ def _normalised_path_parts(path):
                 parts.pop()
             continue
         seg = seg.rstrip(". ")
+        # Heavy53-D: NTFS 8.3 short names (uploads/DRIVER~1/ for
+        # driver-docs, private~1, uploads~1) resolve to the same
+        # directory on a Windows filesystem but dodged the
+        # segment judge. Judge the long-name reading.
+        seg = {"driver~1": "driver-docs", "private~1": "private",
+               "uploads~1": "uploads"}.get(seg, seg)
         if seg:
             parts.append(seg)
     return parts
