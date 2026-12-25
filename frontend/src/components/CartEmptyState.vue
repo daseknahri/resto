@@ -4,7 +4,7 @@
     <p class="text-base font-semibold text-slate-100">{{ t('cartPage.cartEmpty') }}</p>
     <p class="text-sm text-slate-400">{{ t('cartPage.cartEmptyBody') }}</p>
     <RouterLink :to="{ name: 'menu' }" class="ui-btn-primary mt-4 inline-flex items-center gap-1.5 px-6 py-2.5 text-sm font-semibold tracking-wide">
-      <AppIcon name="menu" class="h-4 w-4" />{{ t('cartPage.browseMenu') }}
+      <AppIcon name="menu" class="h-4 w-4" />{{ t(browseCatalogLabelKey(tenant.businessType)) }}
     </RouterLink>
   </div>
 </template>
@@ -17,6 +17,9 @@
 import { RouterLink } from 'vue-router';
 import AppIcon from './AppIcon.vue';
 import { useI18n } from '../composables/useI18n';
+import { useTenantStore } from '../stores/tenant';
+import { browseCatalogLabelKey } from '../lib/deliveryVocab';
 
 const { t } = useI18n();
+const tenant = useTenantStore();
 </script>

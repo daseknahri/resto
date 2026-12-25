@@ -1062,6 +1062,13 @@ class SuperCategoryViewSet(PublishAccessMixin, viewsets.ModelViewSet):
     serializer_class = SuperCategorySerializer
     permission_classes = [IsTenantEditorOrReadOnly]
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        # Heavy46 C: serializer strips the owner-only disabled_note
+        # from public reads; preview keeps it for editing.
+        ctx["can_preview"] = self._can_preview_unpublished()
+        return ctx
+
     def get_queryset(self):
         qs = SuperCategory.objects.annotate(category_count=Count("categories")).all().order_by("position", "name")
         if self.request.method in ("GET", "HEAD", "OPTIONS") and not self._can_preview_unpublished():
@@ -3299,8 +3306,20 @@ class OrderHandoffView(APIView):
                     _when = _profile_now(profile)
             else:
                 _when = _profile_now(profile)
+            # Heavy46 C: medicine/expired/age lines are
+            # information-only in the message (below) -- their
+            # pack/stock/variant state must not 400 the whole cart.
+            from menu.pharmacy_guard import (
+                product_block_reason as _handoff_block_reason,
+            )
+            _info_only_slugs = {
+                _slug for _slug, _d in dishes_by_slug.items()
+                if _handoff_block_reason(_d)
+            }
             _qty_by_slug = {}
             for _item in requested_items:
+                if _item["slug"] in _info_only_slugs:
+                    continue
                 _qty_by_slug[_item["slug"]] = (
                     _qty_by_slug.get(_item["slug"], 0) + int(_item["qty"]))
             _blocked = []
@@ -3360,6 +3379,8 @@ class OrderHandoffView(APIView):
             # per option across lines (same variant twice counts twice).
             _opt_need = {}
             for _item in requested_items:
+                if _item["slug"] in _info_only_slugs:
+                    continue
                 for _oid in dict.fromkeys(
                         int(o) for o in _item.get("option_ids", [])):
                     _opt_need[_oid] = _opt_need.get(_oid, 0) + int(_item["qty"])
@@ -3442,6 +3463,25 @@ class OrderHandoffView(APIView):
         for item in requested_items:
             dish = dishes_by_slug[item["slug"]]
             qty = int(item["qty"])
+            # Heavy46 C: judge the dish-level block BEFORE option
+            # pricing/pack validation -- a sold-out variant or a
+            # below-pack qty on a medicine/expired/age line used to
+            # 400 the cart instead of the information-only line.
+            from menu.pharmacy_guard import (
+                MEDICINE_CODE as _MED_CODE_EARLY,
+                product_block_reason as _block_reason_early,
+            )
+            _blocked_early = _block_reason_early(dish)
+            if _blocked_early:
+                quote_lines += 1
+                if currency is None:
+                    currency = dish.currency or "USD"
+                _info = (L.get("medicine_info")
+                         if _blocked_early == _MED_CODE_EARLY
+                         else L.get("unavailable_info"))
+                lines.append(
+                    f"- {dish.name} ({_info or 'information only'})")
+                continue
             unique_option_ids = list(dict.fromkeys(int(opt_id) for opt_id in item.get("option_ids", [])))
             base_unit_price, _ = effective_unit_price(dish, active_happy_hours)
             unit_price, option_snapshots, line_err = price_line_options(
