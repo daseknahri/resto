@@ -12354,6 +12354,27 @@ def _serialize_promotion(p) -> dict:
     }
 
 
+def _strict_promo_text(raw, max_length, upper=False):
+    """Cleaned promo text or None when non-text/overlong.
+
+    Next61 B fresh (next60 residual): name/description/code
+    truncated at 100/200/20 on create+PATCH -- a typed code was
+    silently shortened (duplicate guard judged the truncated
+    code, customers typing the full code never matched).
+    Refuse overlong at the column bound, never truncate.
+    """
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if upper:
+        text = text.upper()
+    if len(text) > max_length:
+        return None
+    return text
+
+
 def _strict_promo_decimal(raw):
     """Decimal or None when unparseable/non-finite/bool/list.
 
@@ -12499,7 +12520,9 @@ class OwnerPromotionListCreateView(APIView):
         if ("is_active" in request.data
                 and not isinstance(request.data.get("is_active"), bool)):
             return Response({"detail": "is_active must be a boolean.", "code": "invalid_is_active"}, status=status.HTTP_400_BAD_REQUEST)
-        name = (request.data.get("name") or "").strip()[:100]
+        name = _strict_promo_text(request.data.get("name"), 100)
+        if name is None:
+            return Response({"detail": "name must be 100 characters or fewer.", "code": "invalid_text"}, status=status.HTTP_400_BAD_REQUEST)
         if not name:
             return Response({"detail": "name is required.", "code": "missing_name"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -12533,7 +12556,14 @@ class OwnerPromotionListCreateView(APIView):
         if not _max_ok:
             return Response({"detail": "max_uses must be a positive integer.", "code": "invalid_max_uses"}, status=status.HTTP_400_BAD_REQUEST)
 
-        raw_code = (request.data.get("code") or "").strip().upper()[:20]
+        raw_code = _strict_promo_text(
+            request.data.get("code"), 20, upper=True)
+        if raw_code is None:
+            return Response({"detail": "code must be 20 characters or fewer.", "code": "invalid_text"}, status=status.HTTP_400_BAD_REQUEST)
+        _description = _strict_promo_text(
+            request.data.get("description"), 200)
+        if _description is None:
+            return Response({"detail": "description must be 200 characters or fewer.", "code": "invalid_text"}, status=status.HTTP_400_BAD_REQUEST)
 
         # Gap round c: money/time validation — a negative fixed discount
         # raised the checkout total, a >100% promo stored nonsense, and
@@ -12570,7 +12600,7 @@ class OwnerPromotionListCreateView(APIView):
 
         promo = Promotion.objects.create(
             name=name,
-            description=(request.data.get("description") or "").strip()[:200],
+            description=_description,
             promo_type=promo_type,
             discount_value=discount_value,
             min_order_amount=min_order_amount,
@@ -12623,6 +12653,18 @@ class OwnerPromotionDetailView(APIView):
                 return Response({"detail": f"{_field} must be text.", "code": "invalid_text"}, status=status.HTTP_400_BAD_REQUEST)
         if "is_active" in data and not isinstance(data["is_active"], bool):
             return Response({"detail": "is_active must be a boolean.", "code": "invalid_is_active"}, status=status.HTTP_400_BAD_REQUEST)
+        # Next61 B: refuse overlong promo text before applying
+        # anything (create parity), never truncate.
+        _promo_text = {}
+        for _field, _bound, _upper in (
+                ("name", 100, False), ("description", 200, False),
+                ("code", 20, True)):
+            if _field in data:
+                _cleaned = _strict_promo_text(
+                    data[_field], _bound, upper=_upper)
+                if _cleaned is None:
+                    return Response({"detail": f"{_field} must be {_bound} characters or fewer.", "code": "invalid_text"}, status=status.HTTP_400_BAD_REQUEST)
+                _promo_text[_field] = _cleaned
         for _field in ("discount_value", "min_order_amount"):
             if _field in data and _strict_promo_decimal(data[_field]) is None:
                 return Response({"detail": f"{_field} must be a number.", "code": "invalid_discount"}, status=status.HTTP_400_BAD_REQUEST)
@@ -12642,9 +12684,9 @@ class OwnerPromotionDetailView(APIView):
                 {"detail": _window_error, "code": "invalid_window"},
                 status=status.HTTP_400_BAD_REQUEST)
         if "name" in data:
-            p.name = (data["name"] or "").strip()[:100]
+            p.name = _promo_text["name"]
         if "description" in data:
-            p.description = (data["description"] or "").strip()[:200]
+            p.description = _promo_text["description"]
         if "promo_type" in data:
             pt = (data["promo_type"] or "").strip()
             if pt in ("percentage", "fixed", "free_delivery"):
@@ -12676,7 +12718,7 @@ class OwnerPromotionDetailView(APIView):
             elif raw != "":
                 p.max_uses = _strict_promo_max_uses(raw)[0]
         if "code" in data:
-            p.code = (data["code"] or "").strip().upper()[:20]
+            p.code = _promo_text["code"]
 
         # Gap round c: same money/time/name validation as create, checked
         # on the post-patch state BEFORE save (a refused patch mutates
