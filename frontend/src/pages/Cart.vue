@@ -1041,6 +1041,7 @@ import { pickBestAutoPromo, promoDiscountAmount, promoMeetsMinimum } from '../li
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { storeTrackingToken, trackingQuery } from '../lib/trackingToken';
 import { isQuoteLine } from '../lib/shopCatalog';
+import { contactMissingLabelKey } from '../lib/deliveryVocab';
 
 const router = useRouter();
 const cart = useCartStore();
@@ -2545,7 +2546,7 @@ const mapOrderApiError = (err, fallback) => {
     return scheduleMsg;
   }
   if (code === 'contact_missing') {
-    return t('cartPage.restaurantContactNotConfigured');
+    return t(contactMissingLabelKey(tenant.businessType));
   }
   if (code === 'table_unavailable') {
     return t('cartPage.tableQrUnavailable');

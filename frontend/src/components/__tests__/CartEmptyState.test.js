@@ -6,6 +6,11 @@ import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 
 vi.mock("../../composables/useI18n", () => ({ useI18n: () => ({ t: (k) => k }) }));
+// Heavy46 C: browse label branches on tenant business type;
+// restaurant default keeps the browse-menu wording.
+vi.mock("../../stores/tenant", () => ({
+  useTenantStore: () => ({ businessType: "restaurant" }),
+}));
 vi.mock("../AppIcon.vue", () => ({
   default: { name: "AppIcon", props: ["name"], template: "<span />" },
 }));

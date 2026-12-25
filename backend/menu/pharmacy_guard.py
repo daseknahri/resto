@@ -240,6 +240,16 @@ def medicine_block_reason(dish):
         # generic product name ("Boite 30", brand "Doliprane").
         if _text_is_medicine(_attrs(dish).get("brand")):
             return MEDICINE_CODE
+        # Heavy46 C: sku/unit are customer-visible text (catalogue +
+        # WhatsApp quote line) and the slug is the public URL -- a
+        # medicine named only there ("DOLIPRANE-1000" sku,
+        # "boite paracetamol" unit, /doliprane-1000 slug) under a
+        # generic product name transacted online.
+        for _key in ("sku", "unit"):
+            if _text_is_medicine(_attrs(dish).get(_key)):
+                return MEDICINE_CODE
+        if _text_is_medicine(getattr(dish, "slug", "")):
+            return MEDICINE_CODE
         # Heavy45 C: customer-visible lanes the guard never judged --
         # a medicine named only in the description (+i18n) or in
         # public tags under a generic product name displayed and
@@ -269,6 +279,22 @@ def medicine_block_reason(dish):
                 for value in cat_i18n.values():
                     if _text_is_medicine(value, category=True):
                         return MEDICINE_CODE
+            # Heavy46 C: category description (+i18n) and slug are
+            # customer-visible prose/URL the guard never judged --
+            # "Doliprane en stock" under a generic category sold.
+            # Description is prose like the dish description, so the
+            # full lexicon applies (not the category-name subset).
+            if _text_is_medicine(
+                    getattr(category, "description", "")):
+                return MEDICINE_CODE
+            cat_desc_i18n = getattr(
+                category, "description_i18n", None)
+            if isinstance(cat_desc_i18n, dict):
+                for value in cat_desc_i18n.values():
+                    if _text_is_medicine(value):
+                        return MEDICINE_CODE
+            if _text_is_medicine(getattr(category, "slug", "")):
+                return MEDICINE_CODE
             # Heavy45 C: the section (super-category) above the
             # category was never judged -- "Medicaments" section +
             # generic "Douleur" category sold past the guard.
@@ -283,6 +309,20 @@ def medicine_block_reason(dish):
                     for value in sc_i18n.values():
                         if _text_is_medicine(value, category=True):
                             return MEDICINE_CODE
+                # Heavy46 C: section description (+i18n) and slug,
+                # same unjudged customer-visible lanes as category.
+                if _text_is_medicine(
+                        getattr(super_category, "description", "")):
+                    return MEDICINE_CODE
+                sc_desc_i18n = getattr(
+                    super_category, "description_i18n", None)
+                if isinstance(sc_desc_i18n, dict):
+                    for value in sc_desc_i18n.values():
+                        if _text_is_medicine(value):
+                            return MEDICINE_CODE
+                if _text_is_medicine(
+                        getattr(super_category, "slug", "")):
+                    return MEDICINE_CODE
         # A combo containing a medicine is a medicine sale.
         components = getattr(dish, "combo_components", None)
         if components is not None:
@@ -333,6 +373,8 @@ def selected_options_block_reason(options):
                 name = opt.get("name")
                 name_i18n = opt.get("name_i18n")
                 brand = opt.get("brand")
+                sku = opt.get("sku")
+                unit_label = opt.get("unit_label")
                 # Heavy45 C: snapshot dicts carry group_name (see
                 # price_line_options); legacy snapshots may nest it.
                 group = opt.get("group")
@@ -345,10 +387,18 @@ def selected_options_block_reason(options):
                 name = getattr(opt, "name", "")
                 name_i18n = getattr(opt, "name_i18n", None)
                 brand = getattr(opt, "brand", "")
+                sku = getattr(opt, "sku", "")
+                unit_label = getattr(opt, "unit_label", "")
                 group = getattr(opt, "group", None)
                 group_name = getattr(group, "name", None)
                 group_i18n = getattr(group, "name_i18n", None)
             if _text_is_medicine(name) or _text_is_medicine(brand):
+                return MEDICINE_CODE
+            # Heavy46 C: variant sku/unit_label are customer-visible
+            # (catalogue + WhatsApp line + order snapshot) -- a
+            # medicine named only there sold under a generic variant.
+            if _text_is_medicine(sku) \
+                    or _text_is_medicine(unit_label):
                 return MEDICINE_CODE
             if isinstance(name_i18n, dict):
                 for value in name_i18n.values():

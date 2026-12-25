@@ -213,6 +213,12 @@ class SuperCategorySerializer(LocalizedContentMixin, StrictModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         data["name"] = self._localized_text(data.get("name"), data.get("name_i18n"))
+        # Heavy46 C: disabled_note is the owner's internal reason
+        # for pausing a section; it shipped in the public payload
+        # (stale notes on enabled sections included). Owner preview
+        # keeps it for editing.
+        if not self.context.get("can_preview"):
+            data["disabled_note"] = ""
         return data
 
 
@@ -1245,6 +1251,14 @@ class CategorySerializer(LocalizedContentMixin, StrictModelSerializer):
         data["name"] = self._localized_text(data.get("name"), data.get("name_i18n"))
         data["description"] = self._localized_text(data.get("description"), data.get("description_i18n"))
         data["image_url"] = _normalize_local_media_url(data.get("image_url", ""), self.context.get("request"))
+        # Heavy46 C: station/course are kitchen routing and
+        # tva_rate is owner tax setup -- all three shipped in the
+        # public catalogue payload. Owner preview keeps them for
+        # the builder (same pattern as cost_price, heavy44 C).
+        if not self.context.get("can_preview"):
+            data["station"] = ""
+            data["course"] = 0
+            data["tva_rate"] = None
         return data
 
 

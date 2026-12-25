@@ -92,6 +92,31 @@ export function shareLabelKey(businessType) {
     : 'mktMenu.shareRestaurant';
 }
 
+/**
+ * Heavy46 C: customer-storefront shop vocab. Empty-cart CTA read
+ * "Browse menu", the product page loading label read "Loading
+ * dish..." and the cart contact-missing error read "Restaurant
+ * contact is not configured yet." for shops. Shops reuse existing
+ * neutral copy; restaurant, cafe and blank/legacy keep theirs.
+ */
+export function browseCatalogLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'vocabulary.shop.catalog'
+    : 'cartPage.browseMenu';
+}
+
+export function loadingItemLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'common.loading'
+    : 'dishPage.loadingDish';
+}
+
+export function contactMissingLabelKey(businessType) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'cartPage.checkoutNotConfigured'
+    : 'cartPage.restaurantContactNotConfigured';
+}
+
 export function callLabelKey(businessType) {
   return isShopBusinessType((businessType || '').toLowerCase())
     ? 'common.call'
