@@ -10853,7 +10853,9 @@ def _validate_fee_tiers(tiers):
             # underscore spellings onto a fee/km never typed in
             # ASCII (heavy36/37 sibling lanes refuse).
             # Heavy48 B: exponent ("1e1") and ".5"/"10." shorthand
-            # parsed too -- plain decimal text only.
+            # parsed too -- plain decimal text only. Heavy48
+            # integrate union: this house regex is the strict
+            # superset of the next68-C ascii/digit/dot-count guard.
             if not re.fullmatch(
                     r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
                 return None
@@ -10881,6 +10883,8 @@ def _validate_fee_tiers(tiers):
         fee = _num(tier["fee"])
         if fee is None:
             return None, f"fee_tiers[{i}].fee must be a number."
+        # (Next68-C sub-cent check unioned into the heavy44-B
+        # cent-exact + cap check below at heavy48 integrate.)
         if fee < 0:
             return None, f"fee_tiers[{i}].fee must be 0 or more."
         # Heavy44 B: a sub-cent tier fee (10.015) was stored and

@@ -66,6 +66,10 @@ def _amount(value):
     if isinstance(value, bool) or not isinstance(
             value, (int, float, str, Decimal)):
         raise WalletError("invalid amount")
+    # Heavy48 integrate union: parse_cent_exact_amount (heavy47-B
+    # house regex) is the strict superset of the next68-B
+    # ascii/digit/dot-count guard -- it refuses underscore/exponent/
+    # Arabic-Indic/fullwidth plus ".5"/"10." shorthand, cent-exact.
     from .wallet_service import parse_cent_exact_amount
 
     try:
