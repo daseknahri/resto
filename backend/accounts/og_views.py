@@ -142,11 +142,33 @@ class OGView(View):
         # benign params (lang, utm_*) for the canonical/redirect.
         if "?" in path:
             _base, _qs = path.split("?", 1)
-            _drop = {"token", "t", "phone", "code", "otp", "secret",
-                     "password", "email", "auth", "signature", "sig",
-                     "key", "session"}
-            _kept = [(k, v) for k, v in parse_qsl(_qs, keep_blank_values=True)
-                     if k.lower() not in _drop]
+            # Heavy45-D: exact-key drop missed tracking_token /
+            # access_token / voucher / delivery_code respellings
+            # and ;-joined params hid inside the previous value;
+            # the bearer rode into the public-cached canonical.
+            # Part-match credential/PII key fragments (log-scrub
+            # parity); benign keys (lang, utm_*) survive.
+            _drop_fragments = (
+                "token", "phone", "code", "otp", "secret",
+                "password", "passwd", "email", "auth", "signature",
+                "sig", "key", "session", "voucher", "pin",
+                "credential", "bearer", "tracking", "recipient",
+                "customer", "location", "address", "latitude",
+                "longitude", "iban", "rib", "cvv", "cvc", "card",
+                "jwt", "nonce", "device", "endpoint", "username",
+                "user_id", "owner", "client", "member", "employee",
+                "visitor", "geo", "city", "ip", "mail", "whatsapp",
+                "national_id", "street", "town", "district",
+                "quarter", "gsm", "msisdn", "imei", "account",
+                "wallet", "bank", "dob", "birth", "plate",
+                "order_number", "tel", "mobile", "name",
+            )
+            _qs = _qs.replace(";", "&")
+            _kept = [
+                (k, v) for k, v in parse_qsl(_qs, keep_blank_values=True)
+                if k.lower() != "t"
+                and not any(f in k.lower() for f in _drop_fragments)
+            ]
             path = _base + (f"?{urlencode(_kept)}" if _kept else "")
         path = path.split("#", 1)[0]
 

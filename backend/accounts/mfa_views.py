@@ -242,6 +242,13 @@ def _resolve_mfa_actor(request):
         pending_user = User.objects.get(pk=pending_pk)
     except User.DoesNotExist:
         return None, False
+    # Heavy45-D: same stale-identity rule for the enrollment
+    # challenge (setup/confirm can complete login).
+    if getattr(pending_user, "is_active", True) is False or (
+            getattr(pending_user, "tenant_id", None)
+            and not getattr(getattr(pending_user, "tenant", None),
+                            "is_active", True)):
+        return None, False
     if pending_user.role not in getattr(settings, "MFA_REQUIRED_ROLES", []):
         return None, False
     if UserTOTPDevice.objects.filter(user=pending_user, confirmed=True).exists():
@@ -533,6 +540,20 @@ class MFAVerifyView(APIView):
         try:
             user = User.objects.get(pk=pending_pk)
         except User.DoesNotExist:
+            request.session.pop("_mfa_pending_user_id", None)
+            request.session.pop("_mfa_pending_ts", None)
+            return Response(
+                {"detail": "Invalid session. Please log in again."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        # Heavy45-D: deactivated / tenant-suspended between the
+        # password step and MFA still completed login -- the
+        # pending challenge is not a standing credential.
+        if getattr(user, "is_active", True) is False or (
+                getattr(user, "tenant_id", None)
+                and not getattr(getattr(user, "tenant", None),
+                                "is_active", True)):
             request.session.pop("_mfa_pending_user_id", None)
             request.session.pop("_mfa_pending_ts", None)
             return Response(

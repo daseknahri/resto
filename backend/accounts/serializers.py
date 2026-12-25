@@ -196,10 +196,17 @@ class LoginSerializer(serializers.Serializer):
                 ip_count = cache_counter(cache, ip_key, where="login_lockout_check")
                 global_count = cache_counter(cache, global_key, where="login_lockout_check")
             except CacheUnavailable:
+                # Heavy45-D: hash before refusing (heavy44 parity
+                # for unknown users) -- a fast refusal enumerated
+                # existing accounts by timing.
+                User().set_password(password)
                 raise serializers.ValidationError(
                     "Authentication is temporarily unavailable. Please try again shortly."
                 )
             if ip_count >= LOGIN_MAX_FAILURES or global_count >= LOGIN_GLOBAL_MAX_FAILURES:
+                # Heavy45-D: locked accounts returned before any
+                # hashing; timing confirmed existence + lock state.
+                User().set_password(password)
                 raise serializers.ValidationError(
                     "Too many failed attempts. Please try again in a few minutes."
                 )
