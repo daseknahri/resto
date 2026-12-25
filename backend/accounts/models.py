@@ -1515,15 +1515,49 @@ class DeliveryZone(models.Model):
         # zone row with a bad tier (missing/non-numeric fee) must not 500 the
         # fee lookup at admin job creation. New tiers are validated at write
         # time by _validate_fee_tiers; this is the read-side belt.
+        # Next74 C fresh (next73 residual): float() coerced
+        # respelled stored tier text (underscore 1_0, exponent
+        # 1e1, Arabic-Indic/fullwidth digits) into a fee/km cap,
+        # a bool fee read as 1.0, and NaN/Infinity fee/km passed
+        # the fee<0 / km<=0 checks (NaN compares False) and could
+        # be returned as the delivery fee -- while
+        # _validate_fee_tiers (next68) refuses respelled tiers at
+        # write time. Plain decimal text only for string tier
+        # values; respelled/bool/non-finite tiers are skipped
+        # like other malformed tiers. Numbers/plain unchanged.
+        def _plain(value):
+            if isinstance(value, bool) or value is None:
+                return None
+            if isinstance(value, str):
+                text = value.strip()
+                if not text or not text.isascii():
+                    return None
+                body = text[1:] if text[:1] in "+-" else text
+                if body.count(".") > 1 \
+                        or not body.replace(".", "", 1).isdigit():
+                    return None
+                value = text
+            elif not isinstance(value, (int, float, Decimal)):
+                return None
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError):
+                return None
+            if parsed != parsed or parsed in (
+                    float("inf"), float("-inf")):
+                return None
+            return parsed
+
         valid = []
         for tier in self.fee_tiers:
             if not isinstance(tier, dict):
                 continue
-            try:
-                km_up_to = tier.get("km_up_to")
-                km_up_to = None if km_up_to is None else float(km_up_to)
-                fee = float(tier.get("fee"))
-            except (TypeError, ValueError):
+            km_raw = tier.get("km_up_to")
+            km_up_to = None if km_raw is None else _plain(km_raw)
+            if km_raw is not None and km_up_to is None:
+                continue
+            fee = _plain(tier.get("fee"))
+            if fee is None:
                 continue
             if (km_up_to is not None and km_up_to <= 0) or fee < 0:
                 continue
