@@ -120,6 +120,15 @@ def mask_recipient(recipient) -> tuple[str, str]:
     _wa = re.search(r"(?:wa\.me/|whatsapp\.com/send\?phone=)\+?(\d{7,15})", raw)
     if _wa:
         return _mask_phone_value(_wa.group(1)), recipient_hash_for(_wa.group(1))
+    # Heavy50 integrate: comma/semicolon list containing an email
+    # must mask EACH part -- the plain-email _word lane below
+    # otherwise returns only the first address and drops the rest
+    # (admin alert list). Comma-grouped single phones have no @
+    # and keep the phone lanes below.
+    if "," in raw or ";" in raw:
+        _lparts = [p.strip() for p in re.split(r"[,;]", raw) if p.strip()]
+        if len(_lparts) > 1 and any("@" in p for p in _lparts):
+            return ", ".join(mask_recipient(p)[0] for p in _lparts), ""
     # Heavy43-D: [at]/[dot] email recipient stored verbatim; hash
     # the canonical address so erase/export still match.
     _at = re.search(
