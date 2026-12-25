@@ -58,7 +58,13 @@ def _csv_safe(value) -> str:
         "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a"
         "\x1b\x1c\x1d\x1e\x1f\x7f\u00ad\u034f"
         "\ufe00\ufe0f\u2061\u2062\u2063\u2064"
-        "\u180b\u180c\u180d\ufff9\ufffa\ufffb")
+        "\u180b\u180c\u180d\ufff9\ufffa\ufffb"
+        # Heavy51-D: braille blank / hangul filler / halfwidth
+        # filler / choseong filler / deprecated format / tag
+        # padding before a formula trigger.
+        "\u2800\u3164\uffa0\u115f\u1160"
+        "\u206a\u206b\u206c\u206d\u206e\u206f"
+        "\U000e0020\U000e0001")
     # Heavy42-D: fullwidth trigger spellings (\uff1d etc.) are
     # normalised by some spreadsheet importers.
     if stripped and (stripped[0] in _CSV_FORMULA_TRIGGERS
@@ -1961,7 +1967,9 @@ def _analytics_slug(value, max_len, drop_token=False):
     # Heavy47-D: a letter-interleaved phone (call-06a12b34c56d78)
     # broke every digit-run check and stored reconstructable.
     # Heavy48-D: separator letter-phone (call-06a-12b-34c-56d-78).
-    _letter = re.search(r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d", raw)
+    _letter = re.search(
+        r"(?:\d{1,3}[A-Za-z][-_ #.^+$!?<>\[\]{}"
+        r"\u00d7\u00f7\u00a7\u2026\\]?){3,}\d", raw)
     if _letter and sum(c.isdigit() for c in _letter.group(0)) >= 9:
         return ""
     # Heavy49-D: word-form slug email (alice-at-example-dot-com)
@@ -2011,13 +2019,20 @@ def _analytics_value_has_pii(value) -> bool:
         # Heavy38-D: underscore/hyphen-separated phones
         # (06_12_34_56_78) broke the run at every separator.
         # Heavy43-D: comma/colon/pipe/star-grouped phones.
-        run = run + 1 if c.isdigit() or c in "+-.() _,;:|~*" else 0
+        # Heavy51-D: caret/hash/bang/angle/bracket/times phone
+        # separators broke the run (path-lane parity).
+        run = run + 1 if c.isdigit() or c in (
+            "+-.() _,;:|~*#^%&=@!$?<>[]{}"
+            "\\\u00d7\u00f7\u00a7\u2026\u00b0\u2010"
+            "\u2011\u2212\u2013\u2014\u2022\u00b7'") else 0
         longest = max(longest, run)
     if len(digits) >= 9 and longest >= 9:
         return True
     # Heavy47-D: letter-interleaved phone value (06a12b34c56d78)
     # broke the run at every letter. Heavy48-D: separator form.
-    _letter = re.search(r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d", text)
+    _letter = re.search(
+        r"(?:\d{1,3}[A-Za-z][-_ #.^+$!?<>\[\]{}"
+        r"\u00d7\u00f7\u00a7\u2026\\]?){3,}\d", text)
     return bool(_letter) and sum(
         c.isdigit() for c in _letter.group(0)) >= 9
 
@@ -2072,7 +2087,8 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
         if len(_raw_digits) >= 9 and all(
                 c.isdigit()
                 # Heavy50-D: caret/degree/unicode-dash split phone.
-                or c in "+()-. _/\\,;:|~*#^%&=@\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
+                or c in "+()-. _/\\,;:|~*#^%&=@!$?<>[]{}"
+                "\u00d7\u00f7\u00a7\u2026\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
                 for c in raw):
             return "/_"
         segments = []
@@ -2116,7 +2132,8 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # verbatim owner-visible. Digit-like shape counts.
             is_phone = len(digits) >= 9 and all(
                 c.isdigit()
-                or c in "+()-. _#^%&=@\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
+                or c in "+()-. _#^%&=@!$?<>[]{}"
+                "\\\u00d7\u00f7\u00a7\u2026\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
                 for c in decoded)
             _chunks = _re.split(r"[-_]", decoded)
             is_token = (
@@ -2167,9 +2184,13 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             _at_email = bool(_re.search(
                 # Heavy49-D: brace {at}/{dot} and word-form
                 # slug email segments stored verbatim.
-                r"[^\s/@\uff20]+(?:\[at\]|\(at\)|\{at\}|&#x40;|\uff20)"
+                # Heavy51-D: angle <at>/<dot> and leading-zero
+                # entity email path segment.
+                r"[^\s/@\uff20]+(?:\[at\]|\(at\)|\{at\}|<at>"
+                r"|&#x0*40;|&#0*64;|\uff20)"
                 r"[^\s/@\uff20]+"
-                r"(?:\.|\[dot\]|\(dot\)|\{dot\}|&#x2e;|\uff0e)"
+                r"(?:\.|\[dot\]|\(dot\)|\{dot\}|<dot>"
+                r"|&#x0*2e;|&#0*46;|\uff0e)"
                 r"[^\s/@\uff0e]+",
                 decoded, _re.IGNORECASE)) or bool(_re.search(
                 r"[-_]at[-_].+[-_]dot[-_]", decoded, _re.IGNORECASE)
@@ -2178,13 +2199,15 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
                     r"[-_]at[-_].+[-_](?:com|net|org|io|ma|fr|info|biz)$",
                     decoded, _re.IGNORECASE))
             _letter_phone_m = _re.search(
-                r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d", decoded)
+                r"(?:\d{1,3}[A-Za-z][-_ #.^+$!?<>\[\]{}"
+                r"\u00d7\u00f7\u00a7\u2026\\]?){3,}\d", decoded)
             _letter_phone = bool(_letter_phone_m) and sum(
                 c.isdigit()
                 for c in _letter_phone_m.group(0)) >= 9
             _sep_phone = len(digits) >= 9 and all(
                 c.isdigit()
-                or c in "+()-. _,;:|~*#^%&=@\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
+                or c in "+()-. _,;:|~*#^%&=@!$?<>[]{}"
+                "\\\u00d7\u00f7\u00a7\u2026\u00b0\u2010\u2011\u2212\u2013\u2014\u2022\u00b7'"
                 for c in decoded)
             segments.append("_" if (is_uuid or is_phone or is_token
                                     or is_dotted_token
@@ -2247,6 +2270,10 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # (gclid/fbclid/idfa/android_id) stored owner-visible.
             # Heavy50-D: passphrase metadata key stored raw.
             "passphrase",
+            # Heavy51-D: passkey/seed/mnemonic/master/recovery/
+            # hmac/digest metadata keys stored raw.
+            "passkey", "seed_phrase", "mnemonic", "master_key",
+            "recovery_key", "hmac", "digest",
             "gclid", "fbclid", "msclkid", "ttclid", "yclid",
             "idfa", "aaid", "android", "advertising", "click_id",
             "clickid",

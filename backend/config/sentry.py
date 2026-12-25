@@ -39,10 +39,23 @@ _SENSITIVE_KEY_FRAGMENTS = (
     "api_key", "apikey", "session", "backup_code", "totp",
     # Heavy50-D: passphrase key rode verbatim.
     "passphrase",
+    # Heavy51-D: passkey/seed/mnemonic/master/recovery/hmac/
+    # digest keys rode verbatim.
+    "passkey", "seed_phrase", "mnemonic", "master_key",
+    "recovery_key", "hmac", "digest",
     # Heavy43-D: whats_app compacted is whatsapp (see compact check).
     "whatsapp",
 )
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+# Heavy51-D: quoted-local ("alice smith"@...), IP-literal
+# (alice@[192.168.1.1]) and unicode local/domain emails rode
+# verbatim -- the ASCII alphabet broke at the quote/bracket/
+# accented letter.
+_EMAIL_RE = re.compile(
+    r"(?:\"[^\"]+\"|[A-Za-z0-9._%+\-"
+    r"\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff]+)"
+    r"@(?:\[[0-9.]+\]|[A-Za-z0-9.\-"
+    r"\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff]+"
+    r"\.[A-Za-z]{2,})")
 # Heavy41-D: dotted / parenthesised / underscore / slash phone
 # respellings (06.12.34.56.78) dodged the space/hyphen alphabet.
 # Heavy43-D: */|/~-grouped and superscript-digit phones dodged the
@@ -57,7 +70,10 @@ _PHONE_RE = re.compile(
     # Heavy50-D: caret/percent/ampersand/equals/at/degree and
     # unicode-dash (minus/hyphen) phone separators.
     r"\s\-()./_,;:|~*\\#^%&=@\u00b0\u2010\u2011\u2212"
-    r"\u2013\u2014\u2022\u00b7']{7,}"
+    # Heavy51-D: plus/bang/dollar/question/angle/bracket/brace/
+    # times/divide/section/ellipsis phone separators.
+    r"\u2013\u2014\u2022\u00b7'+!$?<>\[\]{}"
+    r"\u00d7\u00f7\u00a7\u2026]{7,}"
     + _PHONE_DIGIT)
 # Heavy42-D: bearer/JWT/[at]-email free-text shapes rode verbatim.
 # Heavy46-D: "Bearer: <v>" colon form dodged the whitespace anchor.
@@ -71,10 +87,14 @@ _AT_EMAIL_RE = re.compile(
     # Heavy48-D: entity without semicolon (&#64 / &#x40) and
     # double-encoded (%2540 / %252e) spellings dodged.
     # Heavy50-D: named entities (&commat; / &period;).
-    r"[^\s/@\uff20]+\s*(?:\[at\]|\(at\)|\{at\}|%2540|%40|&#64;?"
-    r"|&#x40;?|&commat;?|\uff20)\s*"
+    # Heavy51-D: angle <at>/<dot>, leading-zero entities and
+    # triple-percent spellings dodged.
+    r"[^\s/@\uff20]+\s*(?:\[at\]|\(at\)|\{at\}|<at>"
+    r"|%252540|%2540|%40|&#0*64;?"
+    r"|&#x0*40;?|&commat;?|\uff20)\s*"
     r"([^\s/@\uff20]+?)(?:\s*\.\s*|\s*\[dot\]\s*|\s*\(dot\)\s*"
-    r"|\s*\{dot\}\s*|%252e|%2e|&#46;?|&#x2e;?|&period;?|\uff0e)"
+    r"|\s*\{dot\}\s*|\s*<dot>\s*|%25252e|%252e|%2e|&#0*46;?"
+    r"|&#x0*2e;?|&period;?|\uff0e)"
     r"([^\s/@.,;\uff0e]+)", re.IGNORECASE)
 # Heavy49-D: spaced-@ email (alice @ example . com) rode verbatim.
 _SPACED_EMAIL_RE = re.compile(
@@ -96,6 +116,14 @@ _AT_DOTWORD_RE = re.compile(
     r"([A-Za-z]{2,})", re.IGNORECASE)
 _WORD_AT_LITERAL_RE = re.compile(
     r"[A-Za-z0-9._%+\-]+\s+at\s+([A-Za-z0-9\-]+)\.([a-z]{2,})")
+# Heavy51-D: slug email (alice-at-example-dot-com /
+# alice_at_example_dot_com / alice-at-example-com) rode
+# verbatim in free text -- analytics already dropped it.
+# TLD tail required so meet-at-noon stays.
+_SLUG_EMAIL_RE = re.compile(
+    r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*[-_]at[-_]"
+    r"([A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*?)[-_](?:dot[-_])?"
+    r"(com|net|org|io|info|biz)\b", re.IGNORECASE)
 # Heavy43-D: secret assignments / Basic auth / token URLs in free
 # text (exception + breadcrumb messages) rode verbatim -- only
 # Bearer/JWT/email/phone shapes were scrubbed.
@@ -110,7 +138,11 @@ _WORD_AT_LITERAL_RE = re.compile(
 # and arrow/pipe/percent-encoded separators rode verbatim.
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)\b((?:[A-Za-z0-9]+[_.-])*"
+    # Heavy51-D: passkey/seed_phrase/mnemonic/master_key/
+    # recovery_key/hmac/digest assignments rode verbatim.
     r"(?:password|passwd|pass[_.-]?word|passphrase|passcode|"
+    r"passkey|seed[_.-]?phrase|mnemonic|master[_.-]?key|"
+    r"recovery[_.-]?key|hmac|digest|"
     r"secret|api[_.-]?key|"
     r"access[_.-]?token|refresh[_.-]?token|session[_.-]?token|"
     r"csrf[_.-]?token|reset[_.-]?token|auth[_.-]?token|"
@@ -128,11 +160,18 @@ _SECRET_ASSIGN_RE = re.compile(
     r"signature|sig|session|jwt|totp|response|"
     r"token|otp|pin|code|credential|authorization)"
     r"(?:[_.-][A-Za-z0-9]+)*)\b"
-    r"([\"']?\s*(?:=|:|->|\||%3D|%3A)\s*[\"']?)([^\s\"',;]{4,})")
+    # Heavy51-D: fat-arrow/double-colon/unicode-arrow/entity/
+    # double-percent separators and backtick/paren values.
+    r"([\"']?\s*(?:=>|::|=|:|->|\u2192|\u21d2|\||%253D|%253A"
+    r"|%3D|%3A|&#0*61;?|&#x0*3d;?|&equals;?)\s*[\"\'`(]?)"
+    r"([^\s\"',;\`)]{4,})")
 # Heavy50-D: XML element form (<password>v</password>).
+# Heavy51-D: CDATA-wrapped XML secret and passkey/seed names.
 _XML_SECRET_RE = re.compile(
-    r"(?i)(<(?:password|passwd|passphrase|secret|token|api[_.-]?key|"
-    r"credential|otp|pin|signature)>)([^<\s]{4,})(</)")
+    r"(?i)(<(?:password|passwd|passphrase|passkey|seed[_.-]?phrase|"
+    r"mnemonic|secret|token|api[_.-]?key|"
+    r"credential|otp|pin|signature)>(?:<!\[CDATA\[)?)"
+    r"([^<\s]{4,})(?:\]\]>)?(</)")
 # Heavy47-D: a standalone long-hex token (activation/reset tokens
 # are 48 hex) and a letter-interleaved phone (06a12b34c56d78)
 # rode verbatim -- only anchored/shaped forms were scrubbed.
@@ -143,8 +182,10 @@ _GROUPED_HEX_RE = re.compile(
     r"[0-9a-fA-F]{4,}(?:[-_ .][0-9a-fA-F]{4,}){3,}")
 # Heavy48-D: separator letter-phone (06a-12b-34c-56d-78).
 # Heavy50-D: hash/space/dot separator letter-phone.
+# Heavy51-D: caret/plus/bang separator letter-phone.
 _LETTER_PHONE_RE = re.compile(
-    r"(?:\d{1,3}[A-Za-z][-_ #.]?){3,}\d{1,3}")
+    r"(?:\d{1,3}[A-Za-z][-_ #.^+$!?<>\[\]{}"
+    r"\u00d7\u00f7\u00a7\u2026\\]?){3,}\d{1,3}")
 # Heavy49-D: standalone long mixed-case alphanumeric token
 # (base64-shaped) rode verbatim -- only hex shapes were scrubbed.
 # Mixed case + digit required so snake_case identifiers stay.
@@ -153,8 +194,10 @@ _LONG_MIXED_RE = re.compile(r"[A-Za-z0-9_+/=.~-]{32,}")
 # Heavy49-D: space/is/dash assignment forms (token <v>,
 # password is <v>, secret - <v>) dodged the =/: anchor. The
 # value must be token-shaped (digit+alpha) so prose stays.
+# Heavy51-D: passphrase/signature/passkey/mnemonic space forms.
 _SECRET_SPACE_RE = re.compile(
     r"(?i)\b(password|passwd|secret|token|credential|"
+    r"passphrase|signature|passkey|mnemonic|"
     r"api[_.-]?key|session[_.-]?id|cookie)"
     r"(\s+(?:is\s+|-\s+)?)"
     r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
@@ -162,9 +205,15 @@ _SECRET_SPACE_RE = re.compile(
 _BASIC_RE = re.compile(r"(?i)\bBasic[\s:]+[A-Za-z0-9+/=]{8,}")
 # Heavy50-D: non-http DSN userinfo (redis://user:pass@host)
 # rode verbatim -- only https? URLs were redacted.
+# Heavy51-D: generic-scheme DSN userinfo (ftp/amqps/
+# mongodb+srv/postgres+psycopg/redis+tls/ldap/nats) and
+# token-only userinfo rode verbatim; any scheme carrying
+# userinfo is judged, benign @ path segments stay.
 _URL_TEXT_RE = re.compile(
     r"(?:https?|postgres(?:ql)?|redis|amqp|mongodb|mysql)"
     r"://[^\s\"'<>()]+"
+    r"|[A-Za-z][A-Za-z0-9+.-]*://[^\s/@\"']+"
+    r"(?::[^\s/@\"']*)?@[^\s\"'<>()]*"
     r"|/(?:activate|reset-password|api/track|track|r)/[^\s\"'<>()]+")
 # Heavy41-D: identity/bearer key PARTS (customer_name, delivery_code,
 # latitude, iban...) rode to Sentry verbatim -- only the fragment
@@ -233,8 +282,12 @@ def _scrub_text(value: str) -> str:
     # chars, NFKC-fold, and fold homoglyphs in assignment-shaped
     # tokens before scrubbing (log text only).
     import unicodedata as _ud
+    # Heavy51-D: bidi/format marks inside an email/phone.
     value = "".join(c for c in value
-                    if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad")
+                    if c not in "\u200b\u200c\u200d\ufeff\u2060\u00ad"
+                    "\u200e\u200f\u061c\u202a\u202b\u202c"
+                    "\u202d\u202e\u2064\u2066\u2067\u2068"
+                    "\u2069\u180e")
     value = _ud.normalize("NFKC", value)
     # Heavy49-D: ideographic full stop in an email domain.
     value = value.replace("\u3002", ".").replace("\uff61", ".")
@@ -256,7 +309,8 @@ def _scrub_text(value: str) -> str:
         r"[A-Za-z\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff"
         r"\u1d00-\u1d2f][\w.\-%\u0300-\u036f]*"
         r"(?=\s*(?:=|:|%3D|%3A))",
-        lambda m: fold_key_text(_unquote(m.group(0)), leet=True),
+        lambda m: fold_key_text(
+            _unquote(_unquote(m.group(0))), leet=True),
         value)
     value = _URL_TEXT_RE.sub(lambda m: redact_url(m.group(0)), value)
     value = _EMAIL_RE.sub(lambda m: mask_email(m.group(0)), value)
@@ -270,6 +324,16 @@ def _scrub_text(value: str) -> str:
         lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(), value)
     value = _WORD_AT_LITERAL_RE.sub(
         lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(), value)
+    value = _SLUG_EMAIL_RE.sub(
+        lambda m: "***@" + (m.group(1).replace("-", ".")
+                            .replace("_", ".") + "."
+                            + m.group(2)).lower(), value)
+    # Heavy51-D: slug-at with a literal-dot domain
+    # (alice_at_example.com).
+    value = re.sub(
+        r"[A-Za-z0-9]+[-_]at[-_]([A-Za-z0-9\-]+)\.([a-z]{2,})",
+        lambda m: "***@" + (m.group(1) + "." + m.group(2)).lower(),
+        value)
     # Basic/Bearer first: the assignment regex would otherwise eat
     # the scheme word and leave the credential behind.
     value = _BASIC_RE.sub("Basic ***", value)
@@ -288,10 +352,33 @@ def _scrub_text(value: str) -> str:
         lambda m: "***" if sum(
             c.isdigit() or c in "abcdefABCDEF"
             for c in m.group(0)) >= 32 else m.group(0), value)
-    value = _LONG_MIXED_RE.sub(
-        lambda m: "***" if any(c.isdigit() for c in m.group(0))
-        and any(c.isupper() for c in m.group(0))
-        and any(c.islower() for c in m.group(0)) else m.group(0),
+    # Heavy51-D: single-case long mixed token (lowercase or
+    # uppercase base36) rode verbatim -- mixed case was
+    # required. Digit-run count keeps snake_case identifiers
+    # and word slugs readable.
+    def _long_mixed_repl(match):
+        token = match.group(0)
+        if not (any(c.isdigit() for c in token)
+                and any(c.isalpha() for c in token)):
+            return token
+        if (any(c.isupper() for c in token)
+                and any(c.islower() for c in token)):
+            return "***"
+        digit_runs = len(re.findall(r"\d+", token))
+        if "_" not in token and digit_runs >= 3:
+            return "***"
+        return token
+
+    value = _LONG_MIXED_RE.sub(_long_mixed_repl, value)
+    # Heavy51-D: semicolon/colon grouped token dodged every
+    # alphabet (colon groups also leet-mangled above, still
+    # reconstructable).
+    value = re.sub(
+        r"[A-Za-z0-9]{4,}(?:[;:][A-Za-z0-9]{4,}){3,}",
+        lambda m: "***" if sum(
+            c.isalnum() for c in m.group(0)) >= 32
+        and any(c.isdigit() for c in m.group(0))
+        and any(c.isalpha() for c in m.group(0)) else m.group(0),
         value)
     value = _LETTER_PHONE_RE.sub(
         lambda m: "***" if sum(c.isdigit() for c in m.group(0)) >= 9

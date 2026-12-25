@@ -23,8 +23,12 @@ _ANCHORED_TOKEN_RE = re.compile(
     # Heavy50-D: signature/sig/passphrase/passcode/session/
     # jwt/totp/response names and suffixed compounds
     # (token_value) rode verbatim.
+    # Heavy51-D: passkey/seed_phrase/mnemonic/master_key/
+    # recovery_key/hmac/digest assignments rode verbatim.
     r"(?i)((?:token|password|passwd|pass[_.-]?word|passphrase|"
-    r"passcode|signature|sig|session|jwt|totp|response|secret|"
+    r"passcode|passkey|seed[_.-]?phrase|mnemonic|"
+    r"master[_.-]?key|recovery[_.-]?key|hmac|digest|"
+    r"signature|sig|session|jwt|totp|response|secret|"
     r"api[_.-]?key|otp[_.-]?code|delivery[_.-]?code|"
     r"pickup[_.-]?code|verification[_.-]?code|"
     r"backup[_.-]?code|private[_.-]?key|encryption[_.-]?key|"
@@ -37,8 +41,12 @@ _ANCHORED_TOKEN_RE = re.compile(
     # Heavy48-D: quoted value after = (secret = 'v') dodged --
     # only the colon lane allowed a quote before the value.
     r"(?:[_.-][A-Za-z0-9]+)*"
-    r"[\"']?\s*(?:=\s*[\"']?|%3D|:\s*[\"']?|%3A(?:\+|%20)?"
-    r"|->\s*|\|\s*)"
+    # Heavy51-D: fat-arrow/double-colon/unicode-arrow/entity/
+    # double-percent separators and backtick/paren values.
+    r"[\"']?\s*(?:=>\s*[\"\'`(]?|=\s*[\"\'`(]?|%253D|%3D"
+    r"|::\s*[\"\'`(]?|:\s*[\"\'`(]?|%253A|%3A(?:\+|%20)?"
+    r"|->\s*|\u2192\s*|\u21d2\s*|\|\s*"
+    r"|&#0*61;?|&#x0*3d;?|&equals;?)"
     # Heavy49-D: Set-Cookie value carries its own sid= pair;
     # "=" in the value alphabet so the anchor reaches the secret.
     r"|/(?:activate|reset-password)/)([A-Za-z0-9_.=-]{4,})"
@@ -65,16 +73,26 @@ _GROUPED_HEX_RE = re.compile(
 _LONG_MIXED_RE = re.compile(r"[A-Za-z0-9_+/=.~-]{32,}")
 # Heavy50-D: DSN/URL userinfo password (redis://user:pass@host)
 # and XML element secrets stored verbatim.
+# Heavy51-D: generic-scheme DSN userinfo (ftp/amqps/
+# mongodb+srv/postgres+psycopg/redis+tls/ldap/nats) and
+# token-only userinfo stored verbatim.
 _DSN_USERINFO_RE = re.compile(
-    r"((?:https?|postgres(?:ql)?|redis|amqp|mongodb|mysql)"
-    r"://[^:\s/@]+:)([^\s/@]+)(@)", re.IGNORECASE)
+    r"([A-Za-z][A-Za-z0-9+.-]*://[^:\s/@]+:)([^\s/@]+)(@)",
+    re.IGNORECASE)
+_TOKEN_USERINFO_RE = re.compile(
+    r"([A-Za-z][A-Za-z0-9+.-]*://)([^\s/@:]{8,})(@)")
+# Heavy51-D: CDATA-wrapped XML secret and passkey/seed names.
 _XML_SECRET_RE = re.compile(
-    r"(?i)(<(?:password|passwd|passphrase|secret|token|"
-    r"api[_.-]?key|credential|otp|pin|signature)>)([^<\s]{4,})(</)")
+    r"(?i)(<(?:password|passwd|passphrase|passkey|seed[_.-]?phrase|"
+    r"mnemonic|secret|token|"
+    r"api[_.-]?key|credential|otp|pin|signature)>"
+    r"(?:<!\[CDATA\[)?)([^<\s]{4,})(?:\]\]>)?(</)")
 # Heavy49-D: space/is/dash assignment forms beyond token-space
 # (password is <v>, secret - <v>); token-shaped value only.
+# Heavy51-D: passphrase/signature/passkey/mnemonic space forms.
 _SECRET_SPACE_RE = re.compile(
-    r"(?i)\b((?:password|passwd|secret|credential|"
+    r"(?i)\b((?:password|passwd|secret|credential|passphrase|"
+    r"signature|passkey|mnemonic|"
     r"api[_.-]?key|session[_.-]?id|cookie)\s+(?:is\s+|-\s+)?)"
     r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
     r"([A-Za-z0-9_.-]{6,})")
@@ -127,13 +145,17 @@ def redact_tokens(text):
         r"[A-Za-z\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff"
         r"\u1d00-\u1d2f][\w.\-%\u0300-\u036f]*"
         r"(?=\s*(?:=|:|%3D|%3A))",
-        lambda m: fold_key_text(_unquote(m.group(0)), leet=True),
+        lambda m: fold_key_text(
+            _unquote(_unquote(m.group(0))), leet=True),
         text)
     # Basic/Bearer first: the anchored regex would otherwise eat
     # the scheme word and leave the credential behind.
     text = _BASIC_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
     text = _BEARER_RE.sub(lambda m: m.group(1) + mask_secret(m.group(2)), text)
     text = _DSN_USERINFO_RE.sub(
+        lambda m: m.group(1) + mask_secret(m.group(2)) + m.group(3),
+        text)
+    text = _TOKEN_USERINFO_RE.sub(
         lambda m: m.group(1) + mask_secret(m.group(2)) + m.group(3),
         text)
     text = _XML_SECRET_RE.sub(
@@ -148,11 +170,28 @@ def redact_tokens(text):
                   lambda m: m.group(1) + m.group(2) + mask_secret(m.group(3)),
                   text)
     text = _LONG_HEX_RE.sub(lambda m: mask_secret(m.group(0)), text)
-    text = _LONG_MIXED_RE.sub(
-        lambda m: mask_secret(m.group(0)) if any(
-            c.isdigit() for c in m.group(0)) and any(
-            c.isupper() for c in m.group(0)) and any(
-            c.islower() for c in m.group(0)) else m.group(0), text)
+    # Heavy51-D: single-case long mixed token and semicolon/
+    # colon grouped token stored verbatim (sentry parity).
+    def _long_mixed_repl(match):
+        token = match.group(0)
+        if not (any(c.isdigit() for c in token)
+                and any(c.isalpha() for c in token)):
+            return token
+        if (any(c.isupper() for c in token)
+                and any(c.islower() for c in token)):
+            return mask_secret(token)
+        if "_" not in token and len(re.findall(r"\d+", token)) >= 3:
+            return mask_secret(token)
+        return token
+
+    text = _LONG_MIXED_RE.sub(_long_mixed_repl, text)
+    text = re.sub(
+        r"[A-Za-z0-9]{4,}(?:[;:][A-Za-z0-9]{4,}){3,}",
+        lambda m: mask_secret(m.group(0)) if sum(
+            c.isalnum() for c in m.group(0)) >= 32
+        and any(c.isdigit() for c in m.group(0))
+        and any(c.isalpha() for c in m.group(0)) else m.group(0),
+        text)
     return _GROUPED_HEX_RE.sub(
         lambda m: mask_secret(m.group(0)) if sum(
             c.isdigit() or c in "abcdefABCDEF"
@@ -193,7 +232,12 @@ def redact_tokens_in(value):
                         "signature", "private", "phone", "email",
                         "whatsapp",
                         # Heavy50-D: passphrase/jwt dict keys.
-                        "passphrase", "jwt")):
+                        "passphrase", "jwt",
+                        # Heavy51-D: passkey/seed/mnemonic/
+                        # master/recovery/hmac/digest keys.
+                        "passkey", "seedphrase", "mnemonic",
+                        "masterkey", "recoverykey", "hmac",
+                        "digest")):
                 out[key] = (mask_secret(item)
                             if isinstance(item, str)
                             else mask_secret(str(item))
