@@ -281,7 +281,21 @@ class RequestLoggingMiddleware:
             return path
 
     @staticmethod
-    def _client_ip(request) -> str:
+    def _valid_ip(value) -> str:
+        # Heavy52-D: any XFF string rode verbatim as client_ip
+        # (garbage/long/port/zone spellings) into structured logs.
+        # Only a real IP shape stays, canonicalised.
+        import ipaddress as _ipaddress
+        text = str(value or "").strip()
+        if not text or "%" in text or len(text) > 45:
+            return ""
+        try:
+            return str(_ipaddress.ip_address(text))
+        except ValueError:
+            return ""
+
+    @classmethod
+    def _client_ip(cls, request) -> str:
         """Return the real client IP using the same trusted-proxy logic as sales.audit.
 
         Reads TRUSTED_PROXY_COUNT from settings (default 1 for single Nginx proxy).
@@ -293,16 +307,19 @@ class RequestLoggingMiddleware:
         if forwarded:
             trusted_count = max(0, int(getattr(_cfg, "TRUSTED_PROXY_COUNT", 1)))
             if trusted_count == 0:
-                return request.META.get("REMOTE_ADDR", "")
+                return cls._valid_ip(request.META.get("REMOTE_ADDR", ""))
             ips = [ip.strip() for ip in forwarded.split(",") if ip.strip()]
             if ips:
                 idx = len(ips) - trusted_count
                 if idx >= 0:
-                    return ips[idx]
+                    # Heavy52-D: a garbage trusted entry falls
+                    # back to REMOTE_ADDR, never verbatim.
+                    return cls._valid_ip(ips[idx]) or cls._valid_ip(
+                        request.META.get("REMOTE_ADDR", ""))
                 # OPS-5c item 5: count exceeds XFF length — fall back to
                 # REMOTE_ADDR, not XFF[0] (which is client-spoofable).
-                return request.META.get("REMOTE_ADDR", "")
-        return request.META.get("REMOTE_ADDR", "")
+                return cls._valid_ip(request.META.get("REMOTE_ADDR", ""))
+        return cls._valid_ip(request.META.get("REMOTE_ADDR", ""))
 
     def __call__(self, request):
         # Newwork23-D: X-Request-ID is client-controlled and reflected into
@@ -392,7 +409,24 @@ class AbsoluteSessionLifetimeMiddleware:
     def __call__(self, request):
         session = getattr(request, "session", None)
         user = getattr(request, "user", None)
-        if session is not None and user is not None and user.is_authenticated:
+        # Heavy52-D: customer identity lives in
+        # session["customer_id"], never request.user (Anonymous
+        # until DRF auth), so the cap claimed to cover customer
+        # sessions but never stamped/flushed one -- a stolen
+        # customer cookie rode the 90-day sliding window forever.
+        # A strict customer_id is an authenticated session too.
+        _customer_session = False
+        if session is not None:
+            try:
+                from accounts.authentication import (
+                    strict_session_customer_id)
+                _customer_session = strict_session_customer_id(
+                    session.get("customer_id")) is not None
+            except Exception:
+                _customer_session = False
+        if session is not None and (
+                (user is not None and user.is_authenticated)
+                or _customer_session):
             from django.utils import timezone
 
             now = timezone.now()

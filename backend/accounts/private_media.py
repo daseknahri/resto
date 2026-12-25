@@ -68,10 +68,44 @@ def storage_path_from_url(url):
     return None
 
 
+def _normalised_path_parts(path):
+    """Lexically resolved, case-folded path segments.
+
+    Heavy52-D: the guarded handler prefix-checked the raw path,
+    so uploads/./private/, uploads//private/, public/../uploads/
+    private/, UPLOADS/PRIVATE/, percent-encoded and trailing
+    dot/space (Windows) spellings bypassed it while the static
+    serve resolved them to the private file. Judge the resolved
+    segments, never the raw spelling.
+    """
+    raw = str(path or "")
+    for _ in range(3):
+        decoded = unquote(raw)
+        if decoded == raw:
+            break
+        raw = decoded
+    parts = []
+    for seg in raw.replace("\\", "/").split("/"):
+        seg = seg.split(":", 1)[0].lower()
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if parts:
+                parts.pop()
+            continue
+        seg = seg.rstrip(". ")
+        if seg:
+            parts.append(seg)
+    return parts
+
+
 def is_private_media_path(path):
     # Next6-C: backslash form must not bypass the guarded handler.
-    rel = (path or "").replace("\\", "/").lstrip("/")
-    return any(rel.startswith(p) for p in PRIVATE_PREFIXES)
+    # Heavy52-D: resolved-segment judge (see above); the bare
+    # directory (uploads/private) is private too.
+    parts = _normalised_path_parts(path)
+    return parts[:2] in (["uploads", "private"],
+                         ["uploads", "driver-docs"])
 
 
 def delete_stored_media(url):

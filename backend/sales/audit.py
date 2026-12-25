@@ -8,6 +8,25 @@ from .models import AdminAuditLog
 logger = logging.getLogger(__name__)
 
 
+def _valid_ip(value) -> str | None:
+    """Canonical IP string, or None for any non-IP spelling.
+
+    Heavy52-D: the trusted XFF entry (and REMOTE_ADDR) rode
+    verbatim -- garbage/long/port/zone spellings poisoned audit
+    ip_address rows (GenericIPAddressField create failed and the
+    audit row was swallowed) and minted throttle buckets.
+    """
+    import ipaddress
+
+    text = str(value or "").strip()
+    if not text or "%" in text or len(text) > 45:
+        return None
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return None
+
+
 def get_request_ip(request) -> str | None:
     """Return the real client IP, trusted-proxy-aware.
 
@@ -29,7 +48,7 @@ def get_request_ip(request) -> str | None:
         trusted_count = max(0, int(getattr(settings, "TRUSTED_PROXY_COUNT", 1)))
         if trusted_count == 0:
             # Admin has disabled XFF processing — use REMOTE_ADDR only.
-            return request.META.get("REMOTE_ADDR")
+            return _valid_ip(request.META.get("REMOTE_ADDR"))
         ips = [ip.strip() for ip in forwarded_for.split(",") if ip.strip()]
         if ips:
             # The proxy appended the real client IP at the end; skip the last
@@ -37,12 +56,15 @@ def get_request_ip(request) -> str | None:
             # With a single proxy (count=1) the client IP is at index -1.
             idx = len(ips) - trusted_count
             if idx >= 0:
-                return ips[idx]
+                # Heavy52-D: a garbage trusted entry falls back
+                # to REMOTE_ADDR, never verbatim.
+                return _valid_ip(ips[idx]) or _valid_ip(
+                    request.META.get("REMOTE_ADDR"))
             # OPS-5c item 5: TRUSTED_PROXY_COUNT exceeds the XFF list length —
             # misconfiguration or a bare internal call.  Fall back to REMOTE_ADDR
             # rather than XFF[0] which is the leftmost (client-spoofable) entry.
-            return request.META.get("REMOTE_ADDR")
-    return request.META.get("REMOTE_ADDR")
+            return _valid_ip(request.META.get("REMOTE_ADDR"))
+    return _valid_ip(request.META.get("REMOTE_ADDR"))
 
 
 def log_admin_action(

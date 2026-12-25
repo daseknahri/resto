@@ -576,11 +576,11 @@ class TestAuditIPTrust(SimpleTestCase):
 
     def test_two_proxy_count_skips_two(self):
         """TRUSTED_PROXY_COUNT=2 with 3-entry XFF returns index 3-2=1."""
-        req = self._req(xff="real_client, proxy1_added, proxy2_added")
+        req = self._req(xff="198.51.100.1, 10.0.0.2, 10.0.0.3")
         with patch("sales.audit.settings") as mock_settings:
             mock_settings.TRUSTED_PROXY_COUNT = 2
             ip = self.get_ip(req)
-        self.assertEqual(ip, "proxy1_added")
+        self.assertEqual(ip, "10.0.0.2")  # Heavy52-D: real IP (garbage XFF now rejected)
 
     def test_zero_count_disables_xff(self):
         """TRUSTED_PROXY_COUNT=0 disables XFF processing; falls back to REMOTE_ADDR."""
