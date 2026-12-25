@@ -211,15 +211,21 @@ def _strict_invoice_id(invoice_id):
     float id (12.9 -> invoice 12, True -> invoice 1), so a payment
     or void could land on the wrong invoice. Only int / digit-string
     ids are judged; anything else is not found."""
+    # Next59 A fresh: a >4300-digit string crashed int(), a
+    # >bigint id overflowed the pk lookup and 0/negative judged
+    # as real ids (next57/58 C delivery bound, billing missed).
     if isinstance(invoice_id, bool) or isinstance(invoice_id, float):
         raise ValueError("Invoice not found.")
-    if isinstance(invoice_id, int):
-        return invoice_id
     if isinstance(invoice_id, str):
         text = invoice_id.strip()
-        if text and text.isascii() and text.isdigit():
-            return int(text)
-    raise ValueError("Invoice not found.")
+        if not (text and len(text) <= 19
+                and text.isascii() and text.isdigit()):
+            raise ValueError("Invoice not found.")
+        invoice_id = int(text)
+    if not isinstance(invoice_id, int) \
+            or not 1 <= invoice_id <= 2 ** 63 - 1:
+        raise ValueError("Invoice not found.")
+    return invoice_id
 
 
 def _strict_reason(reason, message) -> str:
