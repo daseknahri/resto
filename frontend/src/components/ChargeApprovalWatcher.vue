@@ -150,10 +150,19 @@ watch(activeCharge, (next, prev) => {
 // declines; initial focus stays Decline.
 useFocusTrap(panelRef, activeCharge, { onEscape: () => declineCharge(activeCharge.value), initialFocus: declineRef });
 
+// Heavy48-A: fetch sequence guard — the 5s poll raced with no
+// ordering: a poll started before an approve/decline landed after
+// the charge was removed and resurrected the prompt, and a fetch
+// landing after sign-out repopulated charges for a signed-out
+// customer. Only the latest fetch may apply, removal invalidates
+// polls in flight, and sign-out invalidates everything pending.
+let _fetchSeq = 0;
 const fetchChargeRequests = async () => {
   if (!customerStore.isAuthenticated) return;
+  const seq = ++_fetchSeq;
   try {
     const { data } = await api.get('/customer/wallet/charge-requests/');
+    if (seq !== _fetchSeq || !customerStore.isAuthenticated) return;
     pendingCharges.value = Array.isArray(data?.requests) ? data.requests : [];
   } catch {
     /* transient — keep the last known list */
@@ -169,6 +178,7 @@ const approveCharge = async (req) => {
     if (data?.new_balance !== undefined && customerStore.customer) {
       customerStore.setCustomer({ ...customerStore.customer, wallet_balance: data.new_balance });
     }
+    _fetchSeq += 1;
     pendingCharges.value = pendingCharges.value.filter((r) => r.id !== req.id);
     toast.show(t('chargeRequest.approved', { amount: formatPrice(req.amount) }), 'success');
   } catch (err) {
@@ -178,12 +188,13 @@ const approveCharge = async (req) => {
       chargeError.value = t('chargeRequest.insufficient', { balance: formatPrice(d.balance) });
     } else if (d?.code === 'expired') {
       chargeError.value = t('chargeRequest.expired');
+      _fetchSeq += 1;
       pendingCharges.value = pendingCharges.value.filter((r) => r.id !== req.id);
     } else {
       chargeError.value = d?.detail || t('chargeRequest.failed');
     }
   } finally {
-    chargeBusy.value = null;
+    if (chargeBusy.value === req.id) chargeBusy.value = null;
   }
 };
 
@@ -194,8 +205,9 @@ const declineCharge = async (req) => {
   try {
     await api.post(`/customer/wallet/charge-requests/${req.id}/decline/`);
   } catch { /* drop locally even if the call fails */ }
+  _fetchSeq += 1;
   pendingCharges.value = pendingCharges.value.filter((r) => r.id !== req.id);
-  chargeBusy.value = null;
+  if (chargeBusy.value === req.id) chargeBusy.value = null;
 };
 
 const start = () => {
@@ -209,7 +221,7 @@ const stop = () => {
 
 watch(() => customerStore.isAuthenticated, (auth) => {
   if (auth) start();
-  else { stop(); pendingCharges.value = []; }
+  else { stop(); _fetchSeq += 1; pendingCharges.value = []; }
 });
 
 onMounted(() => { if (customerStore.isAuthenticated) start(); });

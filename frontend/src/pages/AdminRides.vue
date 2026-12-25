@@ -448,7 +448,15 @@ const fmtDate = (iso) => {
   }
 };
 
+// Heavy48-A: fetch sequence guard — the 20s poll, visibility
+// refresh, filter and page fetches raced with no ordering, so a slow
+// earlier response overwrote the newer filter board and a poll
+// started before a force-resolve resurrected the resolved ride.
+// Only the latest fetch may apply; a successful resolve invalidates
+// polls already in flight.
+let _fetchSeq = 0;
 const fetchRides = async ({ background = false } = {}) => {
+  const seq = ++_fetchSeq;
   // A-07: background polls (20s timer, tab-visible) must not flash the skeleton
   // board — they only flip `refreshing`, and a failed poll keeps the last loaded
   // rows with a retry banner instead of swapping in the full error panel.
@@ -459,17 +467,21 @@ const fetchRides = async ({ background = false } = {}) => {
     const params = { page: page.value, page_size: PAGE_SIZE };
     if (statusFilter.value !== 'all') params.status = statusFilter.value;
     const res = await api.get('/admin/rides/', { params });
+    if (seq !== _fetchSeq) return;
     rides.value = Array.isArray(res.data) ? res.data : (res.data?.results || []);
     // A-08: the envelope total is the count chip + cap note; a bare array has no
     // total, so fall back to the rows actually returned.
     total.value = typeof res.data?.total === 'number' ? res.data.total : rides.value.length;
     refreshFailed.value = false;
   } catch {
+    if (seq !== _fetchSeq) return;
     if (background) refreshFailed.value = true;
     else fetchError.value = true;
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (seq === _fetchSeq) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 };
 
@@ -492,6 +504,9 @@ const nextPage = () => {
 };
 
 const openResolve = (ride) => {
+  // Heavy48-A: switching the panel mid-save reset the reason/action
+  // under the in-flight resolve and let a second resolve start.
+  if (resolveSaving.value) return;
   resolveRideId.value = ride.id;
   resolveAction.value = 'cancel';
   resolveReason.value = '';
@@ -499,30 +514,36 @@ const openResolve = (ride) => {
 };
 
 const cancelResolve = () => {
+  if (resolveSaving.value) return;
   resolveRideId.value = null;
   resolveReason.value = '';
   resolveError.value = '';
 };
 
 const confirmResolve = async (ride) => {
+  if (resolveSaving.value) return;
   const action = resolveAction.value === 'complete' ? 'complete' : 'cancel';
+  const reason = resolveReason.value.trim();
   const ok = await confirm({
     title: t('adminRides.resolveConfirmTitle', { id: ride.id }),
     body: t('adminRides.resolveConfirmBody'),
     confirmLabel: t('adminRides.resolveConfirm'),
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || resolveSaving.value || resolveRideId.value !== ride.id) return;
   resolveSaving.value = true;
   resolveError.value = '';
   try {
     await api.post(`/admin/rides/${ride.id}/force-resolve/`, {
       action,
-      reason: resolveReason.value.trim(),
+      reason,
     });
+    _fetchSeq += 1; // in-flight poll must not resurrect this ride
     ride.status = action === 'complete' ? 'completed' : 'cancelled';
     if (action === 'complete') ride.completed_at = new Date().toISOString();
-    cancelResolve();
+    resolveRideId.value = null;
+    resolveReason.value = '';
+    resolveError.value = '';
     toast.show(t('adminRides.resolveDone'), 'success');
   } catch (err) {
     resolveError.value = err?.response?.data?.detail || t('adminRides.resolveFailed');
@@ -563,6 +584,7 @@ const fetchFares = async () => {
 };
 
 const saveFares = async () => {
+  if (faresSaving.value) return;
   faresSaveError.value = '';
   faresErrorField.value = '';
   // Build partial payload — only send fields that changed
@@ -597,7 +619,7 @@ const saveFares = async () => {
     confirmLabel: t('adminRides.faresSave'),
     danger: true,
   });
-  if (!okFares) return;
+  if (!okFares || faresSaving.value) return;
   faresSaving.value = true;
   try {
     const res = await adminApi.patch('/admin/settings/', changed);
