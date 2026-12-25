@@ -1,6 +1,8 @@
 import base64
 import hashlib
 import hmac
+import math
+import re
 import secrets
 from datetime import timedelta
 from decimal import Decimal
@@ -1629,15 +1631,44 @@ class DeliveryZone(models.Model):
         # zone row with a bad tier (missing/non-numeric fee) must not 500 the
         # fee lookup at admin job creation. New tiers are validated at write
         # time by _validate_fee_tiers; this is the read-side belt.
+        # Heavy51 B fresh (next72 C residual): the read belt
+        # float()-coerced respelled stored tier text --
+        # Arabic-Indic/fullwidth, underscore, exponent,
+        # ".5"/"10." shorthand -- plus bool tiers (True -> 1),
+        # inf/nan and sub-cent fees into the fee charged, while
+        # _validate_fee_tiers refuses all of these at write time.
+        # Plain decimal text only (fee cent-exact); a respelled
+        # tier is skipped like any other malformed tier.
+        def _tier_number(value, *, cent_exact):
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float, str, Decimal)):
+                return None
+            if isinstance(value, str) and not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+                return None
+            try:
+                amount = Decimal(str(value).strip())
+                if not amount.is_finite():
+                    return None
+                if cent_exact and amount != amount.quantize(
+                        Decimal("0.01")):
+                    return None
+                number = float(amount)
+            except Exception:
+                return None
+            return number if math.isfinite(number) else None
+
         valid = []
         for tier in self.fee_tiers:
             if not isinstance(tier, dict):
                 continue
-            try:
-                km_up_to = tier.get("km_up_to")
-                km_up_to = None if km_up_to is None else float(km_up_to)
-                fee = float(tier.get("fee"))
-            except (TypeError, ValueError):
+            km_raw = tier.get("km_up_to")
+            km_up_to = None if km_raw is None else _tier_number(
+                km_raw, cent_exact=False)
+            if km_raw is not None and km_up_to is None:
+                continue
+            fee = _tier_number(tier.get("fee"), cent_exact=True)
+            if fee is None:
                 continue
             if (km_up_to is not None and km_up_to <= 0) or fee < 0:
                 continue

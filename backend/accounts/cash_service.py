@@ -36,6 +36,7 @@ hand-in is recorded/confirmed; prepaid jobs still flow. No liability or
 earnings deduction is created — short cash stays reason-only.
 """
 import logging
+import re
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 
@@ -69,10 +70,26 @@ def _finite_positive_expr(field):
 def _row_money(value) -> Decimal:
     if isinstance(value, bool):
         return _ZERO
-    try:
-        amount = Decimal(str(value if value is not None else "0"))
-    except Exception:
-        return _ZERO
+    # Heavy51 B fresh (next72 C residual): Decimal(str(...))
+    # coerced respelled stored text -- Arabic-Indic/fullwidth,
+    # underscore, exponent, ".5"/"10." shorthand, sub-cent --
+    # into held COD cash at an amount never typed in plain form.
+    # Plain cent-exact decimal text only for strings; stored
+    # Decimal/int/float rows unchanged.
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return _ZERO
+        try:
+            amount = Decimal(value.strip())
+            if amount != amount.quantize(_CENT):
+                return _ZERO
+        except Exception:
+            return _ZERO
+    else:
+        try:
+            amount = Decimal(str(value if value is not None else "0"))
+        except Exception:
+            return _ZERO
     return amount if amount.is_finite() and amount > 0 else _ZERO
 # Daily-readiness: a pending hand-in reservation expires after 2h
 # (sweep_delivery_jobs) — long enough to reach the counter, short
