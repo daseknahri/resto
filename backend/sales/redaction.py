@@ -18,10 +18,13 @@ _ANCHORED_TOKEN_RE = re.compile(
     # session assignments dodged the token-only anchor.
     # Heavy46-D: otp_code/delivery_code/private_key/encryption_key
     # compound names dodged the bare otp anchor.
-    r"(?i)((?:token|password|passwd|pass_word|secret|api[_-]?key|"
-    r"otp[_-]?code|delivery[_-]?code|pickup[_-]?code|"
-    r"verification[_-]?code|backup[_-]?code|private[_-]?key|"
-    r"encryption[_-]?key|secret[_-]?key|"
+    # Heavy47-D: dashed/dotted compounds (pass-word, api.key,
+    # otp.code) dodged the [_-] separator alphabet.
+    r"(?i)((?:token|password|passwd|pass[_.-]?word|secret|"
+    r"api[_.-]?key|otp[_.-]?code|delivery[_.-]?code|"
+    r"pickup[_.-]?code|verification[_.-]?code|"
+    r"backup[_.-]?code|private[_.-]?key|encryption[_.-]?key|"
+    r"signing[_.-]?key|secret[_.-]?key|"
     r"otp|pin|credential|bearer|auth|session|authorization)"
     r"[\"']?\s*(?:=|%3D|:\s*[\"']?|%3A(?:\+|%20)?)"
     r"|/(?:activate|reset-password)/)([A-Za-z0-9_.-]{4,})"

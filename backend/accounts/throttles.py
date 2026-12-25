@@ -556,6 +556,13 @@ class MFASetupThrottle(SimpleRateThrottle):
             pending_pk = request.session.get("_mfa_pending_user_id")
         except Exception:
             pending_pk = None
+        # Heavy47-D: a respelled pending pk (True/"3"/huge) must
+        # not mint its own throttle ident (aliasing / key bloat);
+        # fall back to IP like an absent challenge.
+        if isinstance(pending_pk, bool) or not isinstance(
+                pending_pk, int) or not (
+                1 <= pending_pk <= 9223372036854775807):
+            pending_pk = None
         if pending_pk:
             return self.cache_format % {"scope": self.scope, "ident": f"mfasetup:pending:{pending_pk}"}
         ident = get_request_ip(request) or self.get_ident(request)

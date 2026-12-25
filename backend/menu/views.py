@@ -1956,6 +1956,11 @@ def _analytics_slug(value, max_len):
     # the near-all-digit check above only caught bare numbers.
     if re.search(r"(?:\d[-_]?){8,}\d", raw):
         return ""
+    # Heavy47-D: a letter-interleaved phone (call-06a12b34c56d78)
+    # broke every digit-run check and stored reconstructable.
+    _letter = re.search(r"(?:\d{1,3}[A-Za-z]){3,}\d", raw)
+    if _letter and sum(c.isdigit() for c in _letter.group(0)) >= 9:
+        return ""
     return raw
 
 
@@ -1975,7 +1980,13 @@ def _analytics_value_has_pii(value) -> bool:
         # Heavy43-D: comma/colon/pipe/star-grouped phones.
         run = run + 1 if c.isdigit() or c in "+-.() _,;:|~*" else 0
         longest = max(longest, run)
-    return len(digits) >= 9 and longest >= 9
+    if len(digits) >= 9 and longest >= 9:
+        return True
+    # Heavy47-D: letter-interleaved phone value (06a12b34c56d78)
+    # broke the run at every letter.
+    _letter = re.search(r"(?:\d{1,3}[A-Za-z]){3,}\d", text)
+    return bool(_letter) and sum(
+        c.isdigit() for c in _letter.group(0)) >= 9
 
 
 class AnalyticsEventInputSerializer(serializers.Serializer):
@@ -2114,16 +2125,25 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             # Heavy42-D: comma/colon-separated phones and
             # [at]/(at) emails dodged every shape above.
             # Heavy43-D: [at][dot] email + */|/~ phone segments.
+            # Heavy47-D: hex-entity/fullwidth [at] email and
+            # letter-interleaved phone segments stored verbatim.
             _at_email = bool(_re.search(
-                r"[^\s/@]+(?:\[at\]|\(at\))[^\s/@]+"
-                r"(?:\.|\[dot\]|\(dot\))[^\s/@]+",
+                r"[^\s/@\uff20]+(?:\[at\]|\(at\)|&#x40;|\uff20)"
+                r"[^\s/@\uff20]+"
+                r"(?:\.|\[dot\]|\(dot\)|&#x2e;|\uff0e)"
+                r"[^\s/@\uff0e]+",
                 decoded, _re.IGNORECASE))
+            _letter_phone_m = _re.search(
+                r"(?:\d{1,3}[A-Za-z]){3,}\d", decoded)
+            _letter_phone = bool(_letter_phone_m) and sum(
+                c.isdigit()
+                for c in _letter_phone_m.group(0)) >= 9
             _sep_phone = len(digits) >= 9 and all(
                 c.isdigit() or c in "+()-. _,;:|~*" for c in decoded)
             segments.append("_" if (is_uuid or is_phone or is_token
                                     or is_dotted_token
                                     or is_signed_token or _at_email
-                                    or _sep_phone
+                                    or _sep_phone or _letter_phone
                                     or "@" in decoded) else seg)
         return "/".join(segments)[:320]
 
@@ -2177,6 +2197,11 @@ class AnalyticsEventInputSerializer(serializers.Serializer):
             "api_key", "apikey", "contact", "recipient", "endpoint",
             "webhook", "subscription", "signature", "private",
             "ipaddress",
+            # Heavy47-D: ad click-id / device-id correlators
+            # (gclid/fbclid/idfa/android_id) stored owner-visible.
+            "gclid", "fbclid", "msclkid", "ttclid", "yclid",
+            "idfa", "aaid", "android", "advertising", "click_id",
+            "clickid",
         )
         _key_re = _re.compile(r"^[a-z][a-z0-9_]{0,47}$")
         _slug_re = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")

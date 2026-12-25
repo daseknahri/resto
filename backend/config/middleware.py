@@ -407,17 +407,23 @@ class AbsoluteSessionLifetimeMiddleware:
                         started = datetime.fromisoformat(started_at)
                     except (TypeError, ValueError):
                         started = None
-                if started is not None:
-                    if started.tzinfo is None:
-                        started = started.replace(tzinfo=timezone.utc)
-                    timeout = getattr(
-                        settings, "SESSION_ABSOLUTE_TIMEOUT_SECONDS", 30 * 24 * 3600
-                    )
-                    if (now - started).total_seconds() > timeout:
-                        session.flush()
-                        from django.contrib.auth.models import AnonymousUser
+                if started is not None and started.tzinfo is None:
+                    started = started.replace(tzinfo=timezone.utc)
+                timeout = getattr(
+                    settings, "SESSION_ABSOLUTE_TIMEOUT_SECONDS", 30 * 24 * 3600
+                )
+                # Heavy47-D: a malformed stamp ("garbage"/12345)
+                # was kept forever, so the absolute cap never
+                # applied; a future-dated stamp likewise never
+                # ages out. Both are written only as now-isoformat
+                # -- fail closed (flush), small clock skew kept.
+                if started is None or (
+                        now - started).total_seconds() > timeout or (
+                        started - now).total_seconds() > 300:
+                    session.flush()
+                    from django.contrib.auth.models import AnonymousUser
 
-                        request.user = AnonymousUser()
+                    request.user = AnonymousUser()
         return self.get_response(request)
 
 
@@ -446,7 +452,13 @@ class MFAAdminMiddleware:
         if request.path == prefix or request.path.startswith(prefix + "/"):
             user = getattr(request, "user", None)
             if user is not None and getattr(user, "is_authenticated", False):
-                if not request.session.get("mfa_verified_at"):
+                # Heavy47-D: the flag is written only as an int
+                # epoch (MFA verify/confirm); truthiness let
+                # "yes"/True/1/a future stamp pass the admin gate.
+                _verified = request.session.get("mfa_verified_at")
+                if isinstance(_verified, bool) or not isinstance(
+                        _verified, int) or not (
+                        1_600_000_000 <= _verified <= time.time() + 300):
                     return _redirect(f"/signin?next={_quote(request.get_full_path(), safe='')}")
         return self.get_response(request)
 
