@@ -228,10 +228,26 @@ const reset = () => {
   error.value = "";
 };
 
+// Heavy46-A: force-close/reopen session guard. The close path itself
+// is busy-guarded, but a parent can still flip `open` false->true
+// mid-extract/confirm; reset() then no-opped while busy, trapping the
+// reopened dialog in the old session and landing its result there.
+// Reopening while busy starts a new session: the in-flight request is
+// epoch-invalidated (its stage/error/busy-clear no longer land here;
+// a confirm that already reached the server still emits `imported`
+// once so the parent refreshes). A second import from the new session
+// is a fresh explicit action, never a duplicate of the old payload.
+let _session = 0;
 watch(
   () => props.open,
   (open) => {
-    if (open) reset();
+    if (!open) return;
+    if (extracting.value || confirming.value) {
+      _session += 1;
+      extracting.value = false;
+      confirming.value = false;
+    }
+    reset();
   }
 );
 
@@ -254,6 +270,7 @@ const onDrop = (e) => pickFile(e.dataTransfer?.files?.[0]);
 
 const extract = async () => {
   if (!selectedFile.value || extracting.value) return;
+  const session = _session;
   extracting.value = true;
   error.value = "";
   try {
@@ -263,16 +280,18 @@ const extract = async () => {
       headers: { "Content-Type": "multipart/form-data" },
       timeout: 90000,
     });
+    if (session !== _session) return;
     categories.value = data.categories || [];
     stage.value = "review";
   } catch (e) {
+    if (session !== _session) return;
     const code = e?.response?.data?.code;
     if (code === "not_configured") error.value = t("photoImport.notConfigured");
     else if (code === "no_dishes") error.value = t("photoImport.noDishes");
     else if (code === "throttled") error.value = t("photoImport.throttled");
     else error.value = e?.response?.data?.detail || t("photoImport.readFailed");
   } finally {
-    extracting.value = false;
+    if (session === _session) extracting.value = false;
   }
 };
 
@@ -284,6 +303,7 @@ const removeDish = (ci, di) => {
 
 const confirmImport = async () => {
   if (confirming.value) return;
+  const session = _session;
   confirming.value = true;
   error.value = "";
   try {
@@ -298,13 +318,15 @@ const confirmImport = async () => {
       })),
     };
     const { data } = await api.post("/owner/menu/photo-import/confirm/", payload);
+    emit("imported", data);
+    if (session !== _session) return;
     result.value = data;
     stage.value = "done";
-    emit("imported", data);
   } catch (e) {
+    if (session !== _session) return;
     error.value = e?.response?.data?.detail || t("photoImport.confirmFailed");
   } finally {
-    confirming.value = false;
+    if (session === _session) confirming.value = false;
   }
 };
 </script>

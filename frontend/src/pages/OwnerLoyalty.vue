@@ -452,8 +452,20 @@ const form = reactive({
 
 // Heavy40 A: dirty baseline — onActivated revalidate must not overwrite
 // unsaved edits on revisit. applyConfig (load/save success) re-baselines.
-const savedSnapshot = ref(JSON.stringify({ ...form }));
-const isDirty = computed(() => JSON.stringify({ ...form }) !== savedSnapshot.value);
+// Heavy46-A: canonical snapshot — numeric fields compare by value, so
+// reverting to an equivalent respelling ("0.050" for saved "0.05", or a
+// string/number flip from the API) clears dirty instead of preserving
+// the form forever against revalidate (dirty-forever residual). Empty
+// or non-numeric stays a distinct marker: a cleared field is an edit.
+const _snapshot = () => JSON.stringify(Object.fromEntries(
+  Object.entries(form).map(([k, v]) => {
+    if (typeof v === 'boolean') return [k, v];
+    const n = Number(v);
+    return [k, v === '' || v == null || Number.isNaN(n) ? `raw:${v}` : n];
+  })
+));
+const savedSnapshot = ref(_snapshot());
+const isDirty = computed(() => _snapshot() !== savedSnapshot.value);
 
 const previewEarn = computed(() => {
   const pts = Number(form.points_per_unit) || 0;
@@ -480,7 +492,7 @@ const applyConfig = (data) => {
   form.first_order_bonus_points = data.first_order_bonus_points ?? 0;
   form.birthday_bonus_points = data.birthday_bonus_points ?? 0;
   if (data.stats) stats.value = data.stats;
-  savedSnapshot.value = JSON.stringify({ ...form });
+  savedSnapshot.value = _snapshot();
 };
 
 const fetchConfig = async () => {

@@ -153,6 +153,11 @@ const fetchAll = async () => {
 };
 
 const run = async (id, fn) => {
+  // Heavy46-A: serialize board actions — the single busyId was
+  // overwritten across incident/shift actions and cleared by the
+  // first action's finally, re-enabling add-shift mid-POST
+  // (duplicate shift) and letting delete race an incident action.
+  if (busyId.value !== null) return;
   busyId.value = id;
   error.value = '';
   try {
@@ -161,7 +166,7 @@ const run = async (id, fn) => {
   } catch (err) {
     error.value = extractApiErrorMessage(err, t('adminDrivers.actionFailed'));
   } finally {
-    busyId.value = null;
+    if (busyId.value === id) busyId.value = null;
   }
 };
 
