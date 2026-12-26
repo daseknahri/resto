@@ -7463,7 +7463,14 @@ class StaffAppendOrderItemsView(APIView):
             if not isinstance(entry, dict):
                 return Response({"detail": f"items[{idx}] must be an object.", "code": "invalid_items"},
                                 status=status.HTTP_400_BAD_REQUEST)
-            slug = str(entry.get("dish_slug") or "").strip()
+            # Next88 A fresh (next87 residual lane): dish_slug
+            # str()-coerced -- 123/True/list looked up as text.
+            _raw_slug = entry.get("dish_slug")
+            if _raw_slug is not None and not isinstance(
+                    _raw_slug, str):
+                return Response({"detail": f"items[{idx}].dish_slug must be text.", "code": "invalid_items"},
+                                status=status.HTTP_400_BAD_REQUEST)
+            slug = (_raw_slug or "").strip()
             if not slug:
                 return Response({"detail": f"items[{idx}].dish_slug is required.", "code": "invalid_items"},
                                 status=status.HTTP_400_BAD_REQUEST)
@@ -7475,15 +7482,37 @@ class StaffAppendOrderItemsView(APIView):
                 _raw_qty = entry.get("qty") or 1
                 # Next8 B: float qty truncated silently (1.9 -> 1
                 # dish fired); counts are strict integers.
+                # Next88 A fresh: int() also respelled text --
+                # "1_0" fired 10 dishes, "+2"/non-ASCII digits
+                # parsed. Plain int / ASCII digit text only.
                 if isinstance(_raw_qty, bool) or isinstance(_raw_qty, float):
                     raise ValueError
-                qty = int(_raw_qty)
+                if isinstance(_raw_qty, str):
+                    _qty_text = _raw_qty.strip()
+                    if not _qty_text.isascii() \
+                            or not _qty_text.isdigit():
+                        raise ValueError
+                    qty = int(_qty_text)
+                elif isinstance(_raw_qty, int):
+                    qty = _raw_qty
+                else:
+                    raise ValueError
                 if qty < 1 or qty > 99:
                     raise ValueError
             except (TypeError, ValueError):
                 return Response({"detail": f"items[{idx}].qty must be a positive integer.", "code": "invalid_items"},
                                 status=status.HTTP_400_BAD_REQUEST)
-            note = str(entry.get("note") or "")[:120]
+            # Next88 A fresh (next87 residual): per-line note
+            # str()-coerced and truncated [:120] -- a cut kitchen
+            # note / repr stored as typed. Real text within the
+            # column cap only; absent/null keeps "".
+            _raw_note = entry.get("note")
+            if _raw_note is not None and (
+                    not isinstance(_raw_note, str)
+                    or len(_raw_note) > 120):
+                return Response({"detail": f"items[{idx}].note must be text of 120 characters or fewer.", "code": "invalid_items"},
+                                status=status.HTTP_400_BAD_REQUEST)
+            note = _raw_note or ""
             option_ids = []
             for oid in (entry.get("option_ids") or []):
                 # Next8 B: bool option id meant option 1 and float
