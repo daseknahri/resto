@@ -21229,6 +21229,31 @@ class OwnerWalletChargeView(APIView):
                  "code": "bad_idempotency_key"},
                 status=status.HTTP_400_BAD_REQUEST)
 
+        # Next88 B fresh (next87 residual): note/order_number
+        # truncated [:200]/[:100] into the charge record, and
+        # amount Decimal(str(...)) respelled text ("1_0"/"1e1")
+        # debited an amount never typed plain. Refuse before
+        # any lookup/movement; JSON numbers unchanged.
+        for _field, _cap in (("note", 200),
+                             ("order_number", 100)):
+            _raw_capped = request.data.get(_field)
+            if isinstance(_raw_capped, str) and len(
+                    _raw_capped.strip()) > _cap:
+                return Response(
+                    {"detail": f"{_field} must be {_cap} "
+                               "characters or fewer.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        _raw_amt_text = request.data.get("amount")
+        if isinstance(_raw_amt_text, str):
+            _amt_text = _raw_amt_text.strip()
+            _amt_body = _amt_text[1:] if _amt_text[:1] in "+-" \
+                else _amt_text
+            if not _amt_text.isascii() \
+                    or _amt_body.count(".") > 1 \
+                    or not _amt_body.replace(".", "", 1).isdigit():
+                return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+
         token = str(request.data.get("token") or "").strip()
         if not token:
             return Response({"detail": "token is required.", "code": "missing_token"}, status=status.HTTP_400_BAD_REQUEST)
@@ -21275,8 +21300,8 @@ class OwnerWalletChargeView(APIView):
         if amount <= _Dec("0"):
             return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
 
-        order_number = str(request.data.get("order_number") or "").strip()[:100]
-        note = str(request.data.get("note") or "").strip()[:200]
+        order_number = (request.data.get("order_number") or "").strip()
+        note = (request.data.get("note") or "").strip()
 
         # R6-03: resolve the order BEFORE any money moves (both paths below).
         # A typo'd order number, an already-settled order, or an amount above
@@ -21945,6 +21970,26 @@ class OwnerWalletTopupView(APIView):
                  "code": "bad_idempotency_key"},
                 status=status.HTTP_400_BAD_REQUEST)
 
+        # Next88 B fresh (next87 residual): see charge lane --
+        # note truncated [:200], amount respelled text credited
+        # an amount never typed plain. Refuse before lookup.
+        _raw_note_topup = request.data.get("note")
+        if isinstance(_raw_note_topup, str) and len(
+                _raw_note_topup.strip()) > 200:
+            return Response(
+                {"detail": "note must be 200 characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_amt_topup = request.data.get("amount")
+        if isinstance(_raw_amt_topup, str):
+            _amt_text = _raw_amt_topup.strip()
+            _amt_body = _amt_text[1:] if _amt_text[:1] in "+-" \
+                else _amt_text
+            if not _amt_text.isascii() \
+                    or _amt_body.count(".") > 1 \
+                    or not _amt_body.replace(".", "", 1).isdigit():
+                return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+
         # Settlement (option C, 8 Dec 2026): the target is the tenant's LINKED
         # partner customer - an owner can no longer credit an arbitrary
         # customer_id gated only on order history (that was the hole). A
@@ -22016,7 +22061,7 @@ class OwnerWalletTopupView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        note = str(request.data.get("note") or "Owner credit").strip()[:200]
+        note = (request.data.get("note") or "Owner credit").strip()
         # OPS-5e: WalletTransaction/TenantFloatTransaction live in the PUBLIC schema
         # (accounts is a SHARED_APP), so idempotency_key is a GLOBAL namespace across
         # tenants. Server-namespace the body-supplied key with this tenant's schema —
