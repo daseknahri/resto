@@ -3869,6 +3869,23 @@ class CustomerWalletTransferView(APIView):
                  "code": "bad_idempotency_key"},
                 status=status.HTTP_400_BAD_REQUEST)
 
+        # Next93 C fresh (next92 residual): amount reached
+        # the recipient lookup and the server fingerprint
+        # raw -- garbage answered 404 for an unknown
+        # recipient, and a no-key retry in another
+        # representation (10.0 vs "10.00") minted a distinct
+        # fingerprint lane. Plain exact money only, belted
+        # before any lookup; fingerprint/service below use
+        # the belted Decimal. (Cash-topup amount/settle_up_to
+        # were already strict at the view + service.)
+        from decimal import Decimal as _DecAmount
+        amount = _strict_money_value(request.data.get("amount"))
+        if amount is None or amount <= _DecAmount("0"):
+            return Response(
+                {"detail": "Invalid amount.",
+                 "code": "bad_amount"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         normalized = normalize_e164(recipient_phone, getattr(settings, "WALLET_DEFAULT_DIAL_CODE", ""))
         if not normalized:
             return Response(
@@ -3897,7 +3914,7 @@ class CustomerWalletTransferView(APIView):
             from accounts.wallet_service import server_idempotency_fingerprint as _fp
             idem = _fp(
                 f"p2p:{customer_id}",
-                customer_id, recipient.id, request.data.get("amount"),
+                customer_id, recipient.id, amount,
             )
         # H-1 (S3): best-effort duplicate label; transfer_between_customers
         # writes the sender out-tx first, keyed on the raw key.
@@ -3908,7 +3925,7 @@ class CustomerWalletTransferView(APIView):
             out_tx, _in_tx = transfer_between_customers(
                 customer_id,
                 recipient.id,
-                request.data.get("amount"),
+                amount,
                 note=note,
                 idempotency_key=idem,
             )
