@@ -2712,6 +2712,29 @@ class CustomerProfileUpdateView(APIView):
                     {"detail": f"{_pref} must be a boolean."},
                     status=status.HTTP_400_BAD_REQUEST)
 
+        # Next78 B fresh (next77 residual, sibling door): the OTP
+        # doors refuse no-@ / over-254, but profile update
+        # truncated a posted email to 254 chars (storing an
+        # address never typed) and silently ignored a no-@ email
+        # with a 200. A non-blank posted email must be <=254
+        # chars, exactly one @, non-empty local/domain, no
+        # whitespace -- hard 400 before any field mutation.
+        # Clearing ("") stays allowed below.
+        _posted_email = None
+        if "email" in request.data:
+            _posted_email = (request.data.get("email") or "") \
+                .strip().lower()
+            if _posted_email:
+                _local, _sep, _domain = _posted_email.partition("@")
+                if len(_posted_email) > 254 or not _sep \
+                        or "@" in _domain or not _local \
+                        or not _domain or any(
+                            ch.isspace() for ch in _posted_email):
+                    return Response(
+                        {"detail": "A valid email address is required.",
+                         "code": "invalid_email"},
+                        status=status.HTTP_400_BAD_REQUEST)
+
         update_fields = ["updated_at"]
 
         name = (request.data.get("name") or "").strip()[:80]
@@ -2738,11 +2761,13 @@ class CustomerProfileUpdateView(APIView):
                 update_fields.append(_pref)
 
         if "email" in request.data:
-            email = (request.data.get("email") or "").strip().lower()
-            # Heavy46-D: "@" in email stored "a b@x"/"a@@x"/"a@x"
-            # unverified (and overlong silently truncated onto a
-            # different address) -- the identity a later email-OTP
-            # login would adopt. Real shape or refuse, before save.
+            email = _posted_email or ""
+            # Union (heavy56 integrate): next78-B's pre-mutation
+            # shape door above (invalid_email) plus Heavy46-D's
+            # stricter apply-point door -- "@" in email stored
+            # "a b@x"/"a@@x"/"a@x" unverified, the identity a later
+            # email-OTP login would adopt. Django-validate shape
+            # or refuse, before save; neither guard weakened.
             if email and (len(email) > 254
                           or not _is_valid_otp_email(email)):
                 return Response(
@@ -13143,18 +13168,23 @@ class DriverDestinationView(APIView):
                 update_fields.append("driver_destination_label")
             if "radius_km" in data:
                 try:
-                    if isinstance(data.get("radius_km"), bool):
-                        raise ValueError("bool radius")
-                    # Heavy47 B: respelled/exponent radius text
-                    # float()-parsed (see _validate_radius).
                     _radius_raw = data.get("radius_km")
+                    if isinstance(_radius_raw, bool):
+                        raise ValueError("bool radius")
+                    # Union (heavy56 integrate): Heavy47-B
+                    # plain-decimal regex is the strict superset
+                    # of next78-C's digit/dot check (same
+                    # respelled/underscore/exponent/non-ASCII
+                    # refusals, plus ".5"/"5." forms next78-C
+                    # would accept); next78-C's OverflowError
+                    # catch (huge JSON number) kept below.
                     if isinstance(_radius_raw, str):
                         import re as _re_dradius
 
                         if not _re_dradius.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", _radius_raw.strip()):
                             raise ValueError("respelled radius")
                     radius = float(_radius_raw)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     return Response(
                         {"detail": "radius_km must be a number.",
                          "code": "bad_radius"},
