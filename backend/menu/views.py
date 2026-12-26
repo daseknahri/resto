@@ -19503,8 +19503,25 @@ class CustomerLoyaltyRedeemView(APIView):
         # legitimate tenant-B redemption would be silently refused (credits nothing). Build
         # the namespaced key ONCE; the pre-flight read, the create, and the IntegrityError
         # refetch all use _idem.
-        _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
+        # Next85 B fresh (next84 residual): the raw key was
+        # str()-coerced and truncated to 120 before namespacing
+        # past the column, collapsing distinct keys into one
+        # replay lane. Non-string or overlong (namespaced form
+        # over the 120 column) is a hard 400 before any lookup.
+        _raw_idem_value = request.data.get("idempotency_key")
+        if _raw_idem_value is not None and not isinstance(
+                _raw_idem_value, str):
+            return Response(
+                {"detail": "idempotency_key must be text.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_idem = (_raw_idem_value or "").strip() or None
         _idem = f"loyalty:{_dbc.schema_name}:{_raw_idem}" if _raw_idem else None
+        if _idem is not None and len(_idem) > 120:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         if _idem is None:
             # W P2-7: no client key — mint a deterministic server fingerprint so a
             # double-tap (same customer, same requested points, same minute) replays
