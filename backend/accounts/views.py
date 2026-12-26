@@ -2565,8 +2565,15 @@ class OwnerStaffListCreateView(APIView):
         name, _name_err = _strict_text_value(request.data, "name", 200)
         if _name_err:
             return _name_err
+        # Next81 B fresh (next80 residual): the invite door
+        # truncated to 254 before its regex (a 255-char address
+        # was stored as a different truncated address) and the
+        # regex admits whitespace ("a b@example.com" created a
+        # staff account). Read untruncated (1000, like the OTP
+        # doors) and apply the sibling _email_shape_ok belt
+        # below; the domain-dot regex is kept.
         email, _email_err = _strict_text_value(
-            request.data, "email", 254)
+            request.data, "email", 1000)
         if _email_err:
             return _email_err
         email = email.lower()
@@ -2575,7 +2582,8 @@ class OwnerStaffListCreateView(APIView):
             return Response({"detail": "Name must be at least 2 characters.", "code": "name_required"}, status=status.HTTP_400_BAD_REQUEST)
         if not email or "@" not in email:
             return Response({"detail": "A valid email address is required.", "code": "email_required"}, status=status.HTTP_400_BAD_REQUEST)
-        if not _re.match(r"^[^@]+@[^@]+\.[^@]+$", email):
+        if not _email_shape_ok(email) or not _re.match(
+                r"^[^@]+@[^@]+\.[^@]+$", email):
             return Response({"detail": "A valid email address is required.", "code": "email_invalid"}, status=status.HTTP_400_BAD_REQUEST)
 
         from .models import User
