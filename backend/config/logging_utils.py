@@ -181,7 +181,7 @@ def fold_key_text(text, leet=False) -> str:
 # judging must try every reading; a single fold cannot. Variants
 # are generated only when a schwa is present (normal keys keep
 # the one-variant fast path).
-_SCHWA_MARKERS = tuple(chr(0xE000 + i) for i in range(22))
+_SCHWA_MARKERS = tuple(chr(0xE000 + i) for i in range(23))
 # Heavy54-D: omega readings (o/w) join the schwa readings --
 # passw\u03c9rd and pass\u03c9ord are both password respellings.
 # Heavy55-D: pi / Cyrillic pe / wynn are ambiguous the same
