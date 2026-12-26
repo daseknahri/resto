@@ -1437,6 +1437,34 @@ class HappyHourSerializer(StrictModelSerializer):
         return [c.id for c in instance.categories.all()]
 
     def to_internal_value(self, data):
+        # Next82 A fresh (next81 residual): start_time/end_time went
+        # through DRF TimeField parsing -- "16:00:30" /
+        # "16:00:00.500" landed as a discount window shifted by
+        # seconds never typed in the HH:MM form, and "6:00"
+        # respelled the hour (days/percent_off/category_ids/
+        # is_active already refuse respellings in this serializer).
+        # Plain HH:MM only (the canonical HH:MM:00 round-trip form
+        # with zero seconds/fraction still passes; a real time
+        # with zero seconds still passes), refused before DRF
+        # parses; absent (partial PATCH) unchanged.
+        if isinstance(data, dict):
+            from datetime import time as _time
+            for _field in ("start_time", "end_time"):
+                if _field not in data:
+                    continue
+                _val = data.get(_field)
+                if isinstance(_val, _time):
+                    _plain = (_val.second == 0
+                              and _val.microsecond == 0)
+                elif isinstance(_val, str):
+                    _plain = bool(re.fullmatch(
+                        r"([01][0-9]|2[0-3]):[0-5][0-9]"
+                        r"(:00(\.0{1,6})?)?", _val))
+                else:
+                    _plain = False
+                if not _plain:
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be plain HH:MM."})
         # Next81 A fresh (next80 residual): is_active went through
         # DRF BooleanField coercion -- "false"/"true"/0/1/"0"/"1"
         # landed as an active flag never sent as a real bool

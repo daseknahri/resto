@@ -6699,7 +6699,7 @@ def _plain_min_rating(raw):
     return repr(float(text))
 
 
-def _plain_coord(raw):
+def _plain_coord(raw, lo, hi):
     """Next81 C fresh (next80 residual): ?lat=&lng= were parsed
     with raw float(), so respelled text (+35.7, 035.7, 35_7,
     Arabic-Indic digits, 3.57e1, inf, nan, .5, 35.) distance-
@@ -6708,7 +6708,13 @@ def _plain_coord(raw):
     only (optional leading "-", digits, optional fraction, no
     sign/leading-zero respelling); returns the canonical repr
     string for the cache key, or None. Plain forms still
-    canonicalise ("35.70" == "35.7")."""
+    canonicalise ("35.70" == "35.7").
+    Next82 C fresh (next81 residual): plain out-of-range text
+    ("999", lat "90.1", lng "181") still distance-sorted and
+    minted its own cache lane -- coordinates that cannot exist
+    (the _parse_coord sibling doors already refuse out-of-range).
+    Plain value must lie within [lo, hi] (lat [-90, 90], lng
+    [-180, 180]); boundaries still sort."""
     text = (raw or "").strip() if isinstance(raw, str) else ""
     if not text or len(text) > 20:
         return None
@@ -6721,7 +6727,10 @@ def _plain_coord(raw):
     if dot and (not frac_part.isascii()
                 or not frac_part.isdigit()):
         return None
-    return repr(float(text))
+    _value = float(text)
+    if not lo <= _value <= hi:
+        return None
+    return repr(_value)
 
 
 def _public_list_cache_key(prefix, request):
@@ -6755,8 +6764,8 @@ def _public_list_cache_key(prefix, request):
         fulfillment = ""
     # Next81 C: only plain decimal text keys the distance lane;
     # respelled text reads as no coordinates (see below).
-    lat = _plain_coord(raw.get("lat")) or ""
-    lng = _plain_coord(raw.get("lng")) or ""
+    lat = _plain_coord(raw.get("lat"), -90, 90) or ""
+    lng = _plain_coord(raw.get("lng"), -180, 180) or ""
     if not lat or not lng:
         lat = lng = ""
     tags = ",".join(sorted({t.strip().lower() for t in (raw.get("tags") or "").split(",") if t.strip()}))
@@ -6950,8 +6959,8 @@ class MarketplaceView(APIView):
         # Next81 C: plain decimal text only (see _plain_coord);
         # respelled/garbage text reads as no coordinates, like
         # other garbage marketplace params.
-        _plain_lat = _plain_coord(lat_raw)
-        _plain_lng = _plain_coord(lng_raw)
+        _plain_lat = _plain_coord(lat_raw, -90, 90)
+        _plain_lng = _plain_coord(lng_raw, -180, 180)
         if _plain_lat is not None and _plain_lng is not None:
             user_lat = float(_plain_lat)
             user_lng = float(_plain_lng)
@@ -7948,15 +7957,26 @@ class MarketplacePlaceOrderView(APIView):
         # prior Order with this key already exists inside the tenant schema we
         # return it immediately without re-decrementing stock or re-charging the
         # wallet. This closes the timeout+retry double-order / double-charge gap.
-        # Next35 C carried + heavy27 B union: strict text only
-        # (bad_<key> 400 for non-string), then bounded whole-key
-        # hashing so long keys never truncate-alias at 64.
+        # Next35 C carried: marketplace text fields .strip()ed raw
+        # JSON (number/list = 500) and str()-coerced the idempotency
+        # key. Strict text only (bad_<key> 400).
+        # Next82 B fresh (next81 residual): the key was truncated
+        # to the 64-char Order column before lookup/store, so two
+        # distinct keys sharing a 64-char prefix collapsed into
+        # one replay lane (sibling money doors refuse overlong
+        # keys hard). Read untruncated and refuse >64 before any
+        # lookup/create.
         _mkt_idem_key, _err = _strict_text_value(
-            request.data, "idempotency_key", 100000)
+            request.data, "idempotency_key", 1000)
         if _err is not None:
             return _err
-        from accounts.wallet_service import bounded_idempotency_key as _bik
-        _mkt_idem_key = _bik(_mkt_idem_key, 64) or None
+        if len(_mkt_idem_key) > 64:
+            return Response(
+                {"detail": "idempotency_key must be 64 characters "
+                           "or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _mkt_idem_key = _mkt_idem_key or None
         from menu.order_service import (
             checkout_idempotency_fingerprint as _mkt_checkout_fingerprint,
             checkout_replay_mismatch as _mkt_checkout_mismatch,
