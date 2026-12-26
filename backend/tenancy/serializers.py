@@ -447,6 +447,34 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
             "platform_delivery_enabled",
         ]
 
+    # Next84 A fresh (next83 residual): the writable profile
+    # booleans -- the owner settings / settings-import surface --
+    # went through DRF BooleanField coercion, so "false"/"true"/
+    # 0/1/"0"/"1" respelled the toggle (an import could silently
+    # publish/close/enable COD on a string never typed as a
+    # boolean; sales/HappyHour booleans already require a real
+    # boolean). Real booleans only; absent (partial PATCH)
+    # unchanged.
+    _STRICT_BOOL_FIELDS = (
+        "delivery_enabled", "account_required_pickup_delivery",
+        "cod_enabled", "guest_cod_enabled",
+        "sms_notifications_enabled", "auto_confirm_reservations",
+        "reservation_reminders_enabled", "directory_opt_in",
+        "is_open", "is_menu_temporarily_disabled",
+        "is_menu_published", "auto_reset_availability",
+        "winback_enabled", "referral_enabled",
+        "auto_accept_orders",
+    )
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            for _field in self._STRICT_BOOL_FIELDS:
+                if _field in data and not isinstance(
+                        data.get(_field), bool):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be a boolean."})
+        return super().to_internal_value(data)
+
     def get_capabilities(self, obj) -> dict:
         """Restaurant-only capability flags derived from business_type."""
         return obj.capabilities
