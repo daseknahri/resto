@@ -113,7 +113,9 @@ describe("MarketplaceMenuHeader", () => {
   });
 
   it("shows the free-delivery label when the fee is zero", () => {
-    const w = mountComp({ restaurant: restaurant({ delivery_enabled: true, delivery_fee: 0 }) });
+    // Heavy57 C: configured-free is base-only pricing (never charged
+    // without per-km); explicit all-zero is unconfigured, not free.
+    const w = mountComp({ restaurant: restaurant({ delivery_enabled: true, delivery_fee: 0, delivery_base_fee: "5.00" }) });
     expect(w.text()).toContain("mktMenu.freeDelivery");
   });
 

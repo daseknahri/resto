@@ -609,7 +609,7 @@
                     ? t('marketplace.deliveryFrom', { amount: fmtFee(deliveryCardPricing(r).from) })
                     : t('marketplace.deliveryByDistance') }}
                 </span>
-                <span v-else class="font-medium text-emerald-400/80">{{ t('marketplace.freeDelivery') }}</span>
+                <span v-else-if="deliveryCardPricing(r).kind === 'free'" class="font-medium text-emerald-400/80">{{ t('marketplace.freeDelivery') }}</span>
                 <span v-if="deliveryCardPricing(r).freeOver > 0" class="tabular-nums text-emerald-400/80">
                   · {{ t('marketplace.freeDeliveryOver', { amount: fmtFee(deliveryCardPricing(r).freeOver) }) }}
                 </span>

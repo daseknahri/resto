@@ -73,7 +73,10 @@ export function parseCoordinatesFromMapUrl(value) {
 //   per-km > 0 → 'distance': base + per-km × km, so the cheapest possible fee is `from` (= base;
 //                0 means "priced by distance" with no floor worth quoting)
 //   flat  > 0  → 'flat': that fee
-//   otherwise  → 'free' (no per-km, no flat fee: genuinely free; base alone is never charged)
+//   otherwise  → 'free' (base alone is never charged without per-km)
+//   explicit all-zero pricing → 'unconfigured': the backend refuses
+//                checkout delivery (delivery_fee_unconfigured), so the
+//                card must not advertise "Free delivery" (heavy57 C).
 // `freeOver` (> 0) is the subtotal at which a paid delivery becomes free.
 // True when a profile/restaurant payload EXPLICITLY carries delivery pricing
 // fields and none is configured (flat, base and per-km all <= 0) — mirrors
@@ -91,6 +94,7 @@ export function deliveryFeeUnconfigured(p) {
 }
 
 export function deliveryCardPricing(r) {
+  if (deliveryFeeUnconfigured(r)) return { kind: 'unconfigured', freeOver: 0 };
   const flat = Number(r?.delivery_fee) || 0;
   const base = Number(r?.delivery_base_fee) || 0;
   const perKm = Number(r?.delivery_per_km) || 0;

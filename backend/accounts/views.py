@@ -31,7 +31,8 @@ from sales.permissions import IsPlatformAdmin, IsTenantOwner, IsTenantOwnerStaff
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from menu.pharmacy_guard import public_owner_note
+from menu.pharmacy_guard import (
+    public_owner_note, public_promotion_name)
 from menu.pharmacy_guard import (
     public_profile_tags as _public_profile_tags)
 from tenancy.cache_utils import get_or_build_single_flight
@@ -8058,9 +8059,9 @@ class MarketplacePlaceOrderView(APIView):
                                 "total": str(_existing.total),
                                 "delivery_fee": str(_existing.delivery_fee),
                                 "wallet_amount_paid": str(_existing.wallet_amount_paid),
-                                "commission_amount": str(_existing.commission_amount),
                                 "promotion_discount": str(_existing.promotion_discount),
-                                "applied_promotion_name": _existing.applied_promotion_name,
+                                "applied_promotion_name": public_promotion_name(
+                                    _existing.applied_promotion_name),
                                 "loyalty_discount": str(_existing.loyalty_discount),
                                 "redeemed_loyalty_points": _existing.redeemed_loyalty_points,
                                 "points_earned": _existing.points_earned,
@@ -9336,9 +9337,9 @@ class MarketplacePlaceOrderView(APIView):
                                     "total": str(_winner.total),
                                     "delivery_fee": str(_winner.delivery_fee),
                                     "wallet_amount_paid": str(_winner.wallet_amount_paid),
-                                    "commission_amount": str(_winner.commission_amount),
                                     "promotion_discount": str(_winner.promotion_discount),
-                                    "applied_promotion_name": _winner.applied_promotion_name,
+                                    "applied_promotion_name": public_promotion_name(
+                                    _winner.applied_promotion_name),
                                     "loyalty_discount": str(_winner.loyalty_discount),
                                     "redeemed_loyalty_points": _winner.redeemed_loyalty_points,
                                     "points_earned": _winner.points_earned,
@@ -9444,9 +9445,9 @@ class MarketplacePlaceOrderView(APIView):
             "delivery_fee": str(order.delivery_fee),
             "tip_amount": str(getattr(order, "tip_amount", "0.00")),
             "wallet_amount_paid": str(order.wallet_amount_paid),
-            "commission_amount": str(order.commission_amount),
             "promotion_discount": str(order.promotion_discount),
-            "applied_promotion_name": order.applied_promotion_name,
+            "applied_promotion_name": public_promotion_name(
+                order.applied_promotion_name),
             "loyalty_discount": str(order.loyalty_discount),
             "redeemed_loyalty_points": order.redeemed_loyalty_points,
             "points_earned": order.points_earned,
@@ -9625,7 +9626,8 @@ class MarketplaceOrderStatusView(APIView):
             "redeemed_loyalty_points": order.redeemed_loyalty_points,
             "points_earned": order.points_earned,
             "promotion_discount": str(order.promotion_discount),
-            "applied_promotion_name": order.applied_promotion_name or "",
+            "applied_promotion_name": public_promotion_name(
+                order.applied_promotion_name),
             "currency": order.currency,
             "estimated_ready_minutes": order.estimated_ready_minutes,
             # Absolute "ready by" anchor (the owner's from-now intent) — the page prefers this

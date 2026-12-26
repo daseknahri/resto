@@ -45,7 +45,7 @@
             <span v-if="restaurant.city" class="ui-chip">{{ restaurant.city }}</span>
             <!-- Same reading as the marketplace card (lib/deliveryPricing): never "free" for a
                  distance-priced restaurant whose flat fallback fee happens to be 0. -->
-            <span v-if="restaurant.delivery_enabled" class="ui-chip text-sky-300">
+            <span v-if="restaurant.delivery_enabled && deliveryPricing.kind !== 'unconfigured'" class="ui-chip text-sky-300">
               <template v-if="deliveryPricing.kind === 'distance'">
                 {{ deliveryPricing.from > 0
                   ? t('marketplace.deliveryFrom', { amount: fmtPrice(deliveryPricing.from) })

@@ -27,14 +27,18 @@ describe('deliveryCardPricing', () => {
   });
 
   it('is free only when nothing is ever charged (a base alone is not charged without per-km)', () => {
-    expect(deliveryCardPricing({ delivery_fee: '0', delivery_base_fee: '0', delivery_per_km: '0', delivery_free_over: '0' }).kind).toBe('free');
+    // Heavy57 C pin flip: explicit all-zero pricing is unconfigured
+    // (backend refuses checkout delivery), not free delivery.
+    expect(deliveryCardPricing({ delivery_fee: '0', delivery_base_fee: '0', delivery_per_km: '0', delivery_free_over: '0' }).kind).toBe('unconfigured');
     expect(deliveryCardPricing({ delivery_fee: '0', delivery_base_fee: '5', delivery_per_km: '0', delivery_free_over: '50' }))
       .toEqual({ kind: 'free', freeOver: 0 });
   });
 
   it('keeps the old flat-only reading for a row without the pricing keys', () => {
     expect(deliveryCardPricing({ delivery_fee: '12.00' }).kind).toBe('flat');
-    expect(deliveryCardPricing({ delivery_fee: '0' }).kind).toBe('free');
+    // Heavy57 C pin flip: an explicit zero fee key is unconfigured
+    // pricing (same reading as deliveryFeeUnconfigured below).
+    expect(deliveryCardPricing({ delivery_fee: '0' }).kind).toBe('unconfigured');
   });
 });
 
