@@ -2,7 +2,7 @@
   <div class="space-y-2">
     <button
       class="ui-touch-target inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-sky-500/40 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/10 disabled:opacity-40"
-      :disabled="busy"
+      :disabled="busy || disabled"
       :aria-expanded="open"
       @click="toggle"
     >{{ currentDriverId ? t('driverAssign.reassignCta') : t('driverAssign.assignCta') }}</button>
@@ -19,7 +19,7 @@
             :class="selectedId === c.id
               ? 'border-emerald-500/60 bg-emerald-900/20 text-emerald-100'
               : 'border-slate-700 bg-slate-800/50 text-slate-200 hover:border-slate-500'"
-            :disabled="busy || c.hasActiveJob || String(c.id) === String(currentDriverId)"
+            :disabled="busy || disabled || c.hasActiveJob || String(c.id) === String(currentDriverId)"
             :aria-pressed="selectedId === c.id"
             @click="selectedId = c.id"
           >
@@ -42,6 +42,7 @@
       <input
         v-if="noteBodyField"
         v-model="noteText"
+        :disabled="busy || disabled"
         maxlength="300"
         class="ui-input"
         :placeholder="notePlaceholder"
@@ -50,6 +51,7 @@
       <input
         v-if="needsOverride"
         v-model="overrideReason"
+        :disabled="busy || disabled"
         maxlength="300"
         class="ui-input"
         :placeholder="t('driverAssign.overridePlaceholder')"
@@ -59,12 +61,12 @@
       <div v-if="selected" class="flex gap-2">
         <button
           class="ui-touch-target min-h-[44px] flex-1 rounded-lg border border-emerald-500/50 bg-emerald-900/25 px-3 py-2 text-xs font-bold text-emerald-200 disabled:opacity-40"
-          :disabled="busy || (needsOverride && !overrideReason.trim()) || Boolean(noteBodyField && !noteText.trim())"
+          :disabled="busy || disabled || (needsOverride && !overrideReason.trim()) || Boolean(noteBodyField && !noteText.trim())"
           @click="confirmAssign"
         >{{ t('driverAssign.confirmCta', { name: selected.name }) }}</button>
         <button
           class="ui-touch-target min-h-[44px] rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300"
-          :disabled="busy"
+          :disabled="busy || disabled"
           @click="selectedId = null"
         >{{ t('common.cancel') }}</button>
       </div>
@@ -96,6 +98,8 @@ const props = defineProps({
   noteBodyField: { type: String, default: '' },
   notePlaceholder: { type: String, default: '' },
   fmtMoney: { type: Function, required: true },
+  /** Parent action in flight: picker cannot start a second one. */
+  disabled: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['assigned']);
@@ -153,12 +157,13 @@ watch(() => [props.loadUrl, props.assignUrl], () => {
 });
 
 const toggle = () => {
+  if (props.disabled) return;
   open.value = !open.value;
   if (open.value) load();
 };
 
 const confirmAssign = async () => {
-  if (!selected.value || busy.value) return;
+  if (!selected.value || busy.value || props.disabled) return;
   const assignUrl = props.assignUrl;
   busy.value = true;
   error.value = '';

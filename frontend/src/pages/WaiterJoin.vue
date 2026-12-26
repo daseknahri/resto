@@ -422,17 +422,23 @@ const submitMfa = async () => {
 };
 
 const submitForcePasswordChange = async () => {
+  // Heavy57-A: refuse re-entry — Enter-repeat double-posted the
+  // change and the second could fail current-password over the
+  // first's success/redirect; a submit after success re-posted too.
+  if (forcePwForm.value.loading || success.value) return;
   forcePwForm.value.error = "";
   if (!forcePwForm.value.current || !forcePwForm.value.next || !forcePwForm.value.confirm) return;
   if (forcePwForm.value.next !== forcePwForm.value.confirm) {
     forcePwForm.value.error = t("forcePasswordChange.confirmMismatch");
     return;
   }
+  const currentPassword = forcePwForm.value.current;
+  const newPassword = forcePwForm.value.next;
   forcePwForm.value.loading = true;
   try {
     await api.post("/staff/change-password/", {
-      current_password: forcePwForm.value.current,
-      new_password: forcePwForm.value.next,
+      current_password: currentPassword,
+      new_password: newPassword,
     });
     success.value = true;
     router.replace({ name: "waiter" });
