@@ -12182,10 +12182,29 @@ class DriverDestinationView(APIView):
                 update_fields.append("driver_destination_label")
             if "radius_km" in data:
                 try:
-                    if isinstance(data.get("radius_km"), bool):
+                    _radius_raw = data.get("radius_km")
+                    if isinstance(_radius_raw, bool):
                         raise ValueError("bool radius")
-                    radius = float(data.get("radius_km"))
-                except (TypeError, ValueError):
+                    # Next78 C fresh (next77 sibling): lat/lng in
+                    # this same PATCH go through the plain-decimal
+                    # _parse_coord belt, but radius_km used raw
+                    # float(), so respelled text (1_0, 1e1,
+                    # Arabic-Indic/fullwidth digits) set a radius
+                    # never typed in plain form. Plain decimal
+                    # text only for a string radius; JSON numbers
+                    # unchanged.
+                    if isinstance(_radius_raw, str):
+                        _text = _radius_raw.strip()
+                        _body = _text[1:] if _text[:1] in "+-" \
+                            else _text
+                        if not _text.isascii() \
+                                or _body.count(".") > 1 \
+                                or not _body.replace(
+                                    ".", "", 1).isdigit():
+                            raise ValueError("respelled radius")
+                        _radius_raw = _text
+                    radius = float(_radius_raw)
+                except (TypeError, ValueError, OverflowError):
                     return Response(
                         {"detail": "radius_km must be a number.",
                          "code": "bad_radius"},
