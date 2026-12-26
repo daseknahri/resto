@@ -842,6 +842,21 @@ onMounted(fetchDishes);
 // orderable → oversell).
 const _stockTimers = {};
 const _threshTimers = {};
+  // Heavy59-A: debounced stock/threshold patches must not fire
+  // after unmount (leaving the screen / switching tenant) --
+  // the search debounce was cleared, these were not.
+  onBeforeUnmount(() => {
+    Object.values(_stockTimers).forEach(clearTimeout);
+    Object.values(_threshTimers).forEach(clearTimeout);
+  });
+  // Heavy59-A: plain bounded integer text only. parseInt
+  // respelled "1e3"->1 and "5.9"->5 and lost precision on huge
+  // values; refuse anything that is not ASCII digits in bound.
+  const _strictQty = (trimmed) => {
+    if (!/^[0-9]+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n <= 999999 ? n : null;
+  };
 
 const patchDish = async (dish, payload) => {
   if (savingId.value === dish.id) return;
@@ -868,8 +883,8 @@ const patchDish = async (dish, payload) => {
 const commitStock = (dish, event) => {
   const target = event?.target ?? null;
   const trimmed = String(target?.value ?? "").trim();
-  const newQty = trimmed === "" ? null : parseInt(trimmed, 10);
-  if (newQty !== null && (isNaN(newQty) || newQty < 0)) {
+  const newQty = trimmed === "" ? null : _strictQty(trimmed);
+  if (trimmed !== "" && newQty === null) {
     // B-28: the input is :value-bound (not v-model), so a rejected value would
     // otherwise stay displayed with no message — toast and revert to the
     // stored value.
@@ -885,8 +900,8 @@ const commitStock = (dish, event) => {
 const commitThreshold = (dish, event) => {
   const target = event?.target ?? null;
   const trimmed = String(target?.value ?? "").trim();
-  const newVal = trimmed === "" ? 3 : parseInt(trimmed, 10);
-  if (isNaN(newVal) || newVal < 0) {
+  const newVal = trimmed === "" ? 3 : _strictQty(trimmed);
+  if (newVal === null) {
     // B-28: same revert as commitStock — the rejected value must not linger.
     toast.show(t("inventory.invalidQty"), "error");
     if (target) target.value = dish.low_stock_threshold ?? "";
