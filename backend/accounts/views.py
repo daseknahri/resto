@@ -9801,11 +9801,11 @@ def _format_flash_sale_discount(value):
     """Render a discount Decimal without trailing zeros ("15.00" -> "15",
     "12.50" -> "12.5"). Keeps the serializer's string type; plain str() would
     show the raw Decimal scale in the admin discount chip (A-04)."""
-    from decimal import Decimal
-    try:
-        return format(Decimal(str(value)).normalize(), "f")
-    except Exception:
-        return str(value)
+    # Heavy57 B fresh: bare Decimal(str(...)) rendered a
+    # respelled/sub-cent/bool/NaN/huge stored discount as a
+    # clean percent chip. Plain cent-exact only (the stored-
+    # money read); unreadable reads "0".
+    return format(_stored_money_value(value).normalize(), "f")
 
 
 def _serialize_flash_sale(fs, opted_in: bool = False):
