@@ -40,6 +40,13 @@ export function useCustomerActivity() {
     Object.values(errors.value).every((e) => e !== null),
   );
   let loaded = false;
+  // Heavy58-A: overlapping loads (force retry while a load flies, or a
+  // load started for the previous customer) had no sequence guard — the
+  // stale set landing last overwrote the newer data/errors and cleared
+  // `loading` while the newest load was still in flight. Only the
+  // latest load may write state; reset() invalidates in-flight loads
+  // on identity switch.
+  let loadSeq = 0;
 
   /** Vertical ids sorted by most-recent activity desc; verticals with no
    *  activity are omitted (the grid keeps its own definition order for those). */
@@ -66,21 +73,24 @@ export function useCustomerActivity() {
     return Boolean(a.orders?.length || a.ride || a.package);
   });
 
-  async function _fetchServices() {
+  async function _fetchServices(seq) {
     try {
       const { data } = await api.get("/customer/services/");
+      if (seq !== loadSeq) return false;
       serviceActivity.value = data.services || {};
       errors.value.services = null;
       return true;
     } catch (err) {
+      if (seq !== loadSeq) return false;
       errors.value.services = err?.message || "load failed";
       return false;
     }
   }
 
-  async function _fetchActive() {
+  async function _fetchActive(seq) {
     try {
       const { data } = await api.get("/customer/active/");
+      if (seq !== loadSeq) return false;
       activeItems.value = {
         orders: data.orders || [],
         ride: data.ride || null,
@@ -89,31 +99,36 @@ export function useCustomerActivity() {
       errors.value.active = null;
       return true;
     } catch (err) {
+      if (seq !== loadSeq) return false;
       errors.value.active = err?.message || "load failed";
       return false;
     }
   }
 
-  async function _fetchLastRide() {
+  async function _fetchLastRide(seq) {
     try {
       const { data } = await api.get("/rides/history/");
+      if (seq !== loadSeq) return false;
       const rides = Array.isArray(data) ? data : [];
       lastRide.value = rides[0] || null;
       errors.value.ride = null;
       return true;
     } catch (err) {
+      if (seq !== loadSeq) return false;
       errors.value.ride = err?.message || "load failed";
       return false;
     }
   }
 
-  async function _fetchRecentOrders() {
+  async function _fetchRecentOrders(seq) {
     try {
       const { data } = await api.get("/customer/orders/?page=1");
+      if (seq !== loadSeq) return false;
       recentOrders.value = data.orders || [];
       errors.value.orders = null;
       return true;
     } catch (err) {
+      if (seq !== loadSeq) return false;
       errors.value.orders = err?.message || "load failed";
       return false;
     }
@@ -125,20 +140,35 @@ export function useCustomerActivity() {
    */
   async function load({ force = false } = {}) {
     if (loaded && !force) return;
+    const seq = ++loadSeq;
     loading.value = true;
     try {
       const results = await Promise.all([
-        _fetchServices(),
-        _fetchActive(),
-        _fetchLastRide(),
-        _fetchRecentOrders(),
+        _fetchServices(seq),
+        _fetchActive(seq),
+        _fetchLastRide(seq),
+        _fetchRecentOrders(seq),
       ]);
+      if (seq !== loadSeq) return;
       // A-28: only a load with at least one working source counts as loaded —
       // a total failure stays retryable instead of silently marking done.
       if (results.some(Boolean)) loaded = true;
     } finally {
-      loading.value = false;
+      if (seq === loadSeq) loading.value = false;
     }
+  }
+
+  /** Heavy58-A: identity switch — drop the previous customer's activity
+   *  and invalidate any load still in flight for them. */
+  function reset() {
+    loadSeq += 1;
+    loaded = false;
+    loading.value = false;
+    serviceActivity.value = {};
+    activeItems.value = { orders: [], ride: null, package: null };
+    lastRide.value = null;
+    recentOrders.value = [];
+    errors.value = { services: null, active: null, ride: null, orders: null };
   }
 
   return {
@@ -153,5 +183,6 @@ export function useCustomerActivity() {
     errors,
     loadFailed,
     load,
+    reset,
   };
 }
