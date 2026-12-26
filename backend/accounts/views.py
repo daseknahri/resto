@@ -7101,10 +7101,22 @@ class MarketplacePlaceOrderView(APIView):
         # Next35 C carried: marketplace text fields .strip()ed raw
         # JSON (number/list = 500) and str()-coerced the idempotency
         # key. Strict text only (bad_<key> 400).
+        # Next82 B fresh (next81 residual): the key was truncated
+        # to the 64-char Order column before lookup/store, so two
+        # distinct keys sharing a 64-char prefix collapsed into
+        # one replay lane (sibling money doors refuse overlong
+        # keys hard). Read untruncated and refuse >64 before any
+        # lookup/create.
         _mkt_idem_key, _err = _strict_text_value(
-            request.data, "idempotency_key", 64)
+            request.data, "idempotency_key", 1000)
         if _err is not None:
             return _err
+        if len(_mkt_idem_key) > 64:
+            return Response(
+                {"detail": "idempotency_key must be 64 characters "
+                           "or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         _mkt_idem_key = _mkt_idem_key or None
         from menu.order_service import (
             checkout_idempotency_fingerprint as _mkt_checkout_fingerprint,
