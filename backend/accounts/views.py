@@ -154,6 +154,31 @@ def _strict_text_value(data, key, limit):
     return raw.strip()[:limit], None
 
 
+def _strict_capped_text(data, key, limit, default=""):
+    """Next87 B fresh (next86 residual): money-door note/
+    reference text was truncated to the column cap -- distinct
+    references sharing the prefix collapsed into one server-
+    fingerprint / receipt-uniqueness lane, notes stored as
+    text never typed. Real text within the cap only; absent/
+    null/blank keeps the door's default, as before."""
+    raw = data.get(key)
+    if raw is None:
+        return default, None
+    if not isinstance(raw, str):
+        return None, Response(
+            {"detail": f"{key} must be text.",
+             "code": f"bad_{key}"},
+            status=status.HTTP_400_BAD_REQUEST)
+    text = raw.strip()
+    if len(text) > limit:
+        return None, Response(
+            {"detail": f"{key} must be {limit} characters "
+                       "or fewer.",
+             "code": f"bad_{key}"},
+            status=status.HTTP_400_BAD_REQUEST)
+    return text or default, None
+
+
 def _strict_code_text(data, *keys):
     """Next36 C carried: pickup/handover/return/delivery codes
     str()-coerced a JSON number, so 1234 matched the digit string
@@ -3935,7 +3960,10 @@ class AdminWalletBonusView(APIView):
                 return Response(
                     {"detail": "customer_ids must be a list of positive integers."},
                     status=status.HTTP_400_BAD_REQUEST)
-        note = str(request.data.get("note") or "Bonus credits").strip()[:200]
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200, "Bonus credits")
+        if _note_err is not None:
+            return _note_err
         idempotency_key = str(request.data.get("idempotency_key") or "").strip() or None
         # Server-namespace the client key so the cache mutex and WalletTransaction
         # keys cannot collide with other server-minted key patterns.
@@ -4130,8 +4158,14 @@ class AdminFundTenantView(APIView):
                     {"detail": f"{_field} must be text."},
                     status=status.HTTP_400_BAD_REQUEST)
 
-        note = str(request.data.get("note") or "Platform funding").strip()[:200]
-        reference = str(request.data.get("reference") or "").strip()[:120]
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200, "Platform funding")
+        if _note_err is not None:
+            return _note_err
+        reference, _ref_err = _strict_capped_text(
+            request.data, "reference", 120)
+        if _ref_err is not None:
+            return _ref_err
         # H-2: reference is mandatory — aligns with the settlement spec, which
         # makes receipt_reference mandatory on the cash top-up path.
         if not reference:
@@ -4313,7 +4347,10 @@ class AdminCashTopupView(APIView):
         currency = str(request.data.get("currency") or "MAD").strip().upper()
         if currency != "MAD":
             return Response({"detail": "Only MAD is supported for settlement."}, status=status.HTTP_400_BAD_REQUEST)
-        receipt_reference = str(request.data.get("receipt_reference") or "").strip()[:120]
+        receipt_reference, _receipt_err = _strict_capped_text(
+            request.data, "receipt_reference", 120)
+        if _receipt_err is not None:
+            return _receipt_err
         if not receipt_reference:
             return Response({"detail": "receipt_reference is required."}, status=status.HTTP_400_BAD_REQUEST)
         received_at_raw = str(request.data.get("received_at") or "").strip()
@@ -4322,7 +4359,10 @@ class AdminCashTopupView(APIView):
             return Response({"detail": "received_at is required (ISO datetime)."}, status=status.HTTP_400_BAD_REQUEST)
         if _tz.is_naive(received_at):
             received_at = _tz.make_aware(received_at, _tz.utc)
-        note = str(request.data.get("note") or "").strip()[:200]
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200)
+        if _note_err is not None:
+            return _note_err
         settle_up_to = None
         if request.data.get("settle_up_to") is not None:
             settle_up_to = _strict_money_value(
@@ -4470,10 +4510,16 @@ class AdminSettleCommissionView(APIView):
                 return Response(
                     {"detail": f"{_field} must be text."},
                     status=status.HTTP_400_BAD_REQUEST)
-        reference = str(request.data.get("reference") or "").strip()[:100]
+        reference, _ref_err = _strict_capped_text(
+            request.data, "reference", 100)
+        if _ref_err is not None:
+            return _ref_err
         if not reference:
             return Response({"detail": "reference is required."}, status=status.HTTP_400_BAD_REQUEST)
-        note = str(request.data.get("note") or "").strip()[:200]
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200)
+        if _note_err is not None:
+            return _note_err
 
         raw_idem = str(request.data.get("idempotency_key") or "").strip()
         if raw_idem:
@@ -5179,7 +5225,10 @@ class AdminCustomerCreditView(APIView):
                     {"detail": f"{_field} must be a string.",
                      "code": f"bad_{_field}"},
                     status=status.HTTP_400_BAD_REQUEST)
-        note = str(request.data.get("note") or "Admin adjustment").strip()[:200]
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200, "Admin adjustment")
+        if _note_err is not None:
+            return _note_err
         raw_idem = str(request.data.get("idempotency_key") or "").strip() or None
         # Server-namespace the client key to prevent collision with server-minted
         # keys (voucher:42, earning:5, etc.) that share the same WalletTransaction
@@ -15851,6 +15900,14 @@ class AdminDriverEarningsView(APIView):
                     {"detail": f"{_key} must be a string.",
                      "code": f"bad_{_key}"},
                     status=status.HTTP_400_BAD_REQUEST)
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200)
+        if _note_err is not None:
+            return _note_err
+        reference, _ref_err = _strict_capped_text(
+            request.data, "reference", 120)
+        if _ref_err is not None:
+            return _ref_err
         if not Customer.objects.filter(pk=driver_id, is_driver=True).exists():
             return Response({"detail": "Driver not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -15858,8 +15915,6 @@ class AdminDriverEarningsView(APIView):
         from .wallet_service import WalletError
 
         method = str(request.data.get("method") or "cash").strip()
-        note = str(request.data.get("note") or "").strip()[:200]
-        reference = str(request.data.get("reference") or "").strip()[:120]
         idem = str(request.data.get("idempotency_key") or "").strip() or None
         # Next85 B: refuse overlong instead of truncating into a
         # shared replay lane.
