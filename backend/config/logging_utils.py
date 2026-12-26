@@ -396,6 +396,12 @@ _ASSIGNMENT_MARKERS = (
     "fingerprint", "customer", "guest", "driver",
     "location", "coords", "coord", "bank", "national",
     "social",
+    # Heavy58-D: fiscal/bank/identity names canonicalise too,
+    # so a respelled tax_id/ice_number assignment anchors.
+    "ssn", "tax", "vat", "ice", "cnss", "patente", "swift",
+    "bic", "routing", "imsi", "mac", "puk", "maiden",
+    "birthplace", "security", "backupcode", "recoverycode",
+    "sortcode",
 )
 
 
@@ -578,6 +584,12 @@ _SENSITIVE_QUERY_PARTS = frozenset({
     # Heavy46-D: ip as a part (remote_ip / remoteIp); "tip" is a
     # different part and stays readable.
     "ip",
+    # Heavy58-D: fiscal/bank/identity parts (tax_id, ice_number,
+    # swift_code, mac_address...); part-matched so price/service
+    # (ice), taxi (tax) and machine (mac) stay readable.
+    "ssn", "tax", "vat", "ice", "cnss", "patente", "rc",
+    "swift", "bic", "routing", "imsi", "mac", "puk", "maiden",
+    "birthplace", "security",
 })
 
 

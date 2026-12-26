@@ -150,7 +150,14 @@ _SECRET_ASSIGN_RE = re.compile(
     r"signing[_.-]?secret|signing[_.-]?key|secret[_.-]?key|"
     r"private[_.-]?key|encryption[_.-]?key|otp[_.-]?code|"
     r"delivery[_.-]?code|pickup[_.-]?code|"
-    r"verification[_.-]?code|backup[_.-]?code|"
+    r"verification[_.-]?code|backup[_.-]?codes?|"
+    # Heavy58-D: fiscal/bank/identity assignments (tax_id=,
+    # ice_number=, swift_code=, security_answer=...) rode
+    # verbatim; bare names are boundary-guarded by the suffix
+    # group, so taxi/machine/bicycle/swiftly stay readable.
+    r"ssn|tax|vat|ice|cnss|patente|rc|swift|bic|routing|imsi|"
+    r"mac|puk|maiden|birthplace|security|sort[_.-]?code|"
+    r"recovery[_.-]?code|"
     # Heavy49-D: session_id/sessionid, cookie/set-cookie,
     # csrfmiddlewaretoken, id_token and secret_access_key
     # assignments rode verbatim -- no alternative anchored them.
@@ -180,7 +187,11 @@ _XML_SECRET_RE = re.compile(
     r"mnemonic|secret|token|api[_.-]?key|"
     r"credential|otp|pin|signature|username|phone|email|"
     r"whatsapp|address|iban|passport|name|cin|dob|"
-    r"lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social)>"
+    r"lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social|"
+    # Heavy58-D: fiscal/bank/identity XML elements, compound
+    # suffix included (<tax_id>, <security_answer>).
+    r"ssn|tax|vat|ice|cnss|patente|rc|swift|bic|routing|imsi|mac|puk|maiden|birthplace|security|sort|recovery|backup)"
+    r"(?:[_.-][A-Za-z0-9]+)*>"
     r"(?:<!\[CDATA\[)?)"
     r"([^<\s]{4,})(?:\]\]>)?(</)")
 # Heavy47-D: a standalone long-hex token (activation/reset tokens
@@ -211,7 +222,12 @@ _SECRET_SPACE_RE = re.compile(
     r"passphrase|signature|passkey|mnemonic|"
     r"api[_.-]?key|session[_.-]?id|cookie|username|phone|"
     r"email|whatsapp|address|name|cin|dob|"
-    r"lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social)"
+    r"lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social|"
+    # Heavy58-D: fiscal/bank/identity space forms, compounds
+    # included (tax_id <v>, security_answer <v>).
+    r"ssn|cnss|patente|bic|imsi|maiden|birthplace|"
+    r"(?:tax|vat|ice|rc|swift|routing|mac|puk|security|sort|"
+    r"recovery|backup)(?:[_.-][A-Za-z0-9]+)*)"
     r"(\s+(?:is\s+|-\s+)?)"
     r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
     r"([A-Za-z0-9_.-]{6,})")
@@ -247,6 +263,12 @@ _SENSITIVE_KEY_PARTS = frozenset({
     # Heavy43-D: mail/street/town/device/bank identity parts.
     "mail", "street", "town", "district", "quarter", "gsm", "msisdn",
     "imei", "cell", "bank", "postal", "zip", "national", "social",
+    # Heavy58-D: fiscal/bank/identity dict parts (taxId,
+    # iceNumber, swiftCode, backupCodes...); part-matched so
+    # price/taxi/machine/bicycle stay readable.
+    "ssn", "tax", "vat", "ice", "cnss", "patente", "rc",
+    "swift", "bic", "routing", "sort", "imsi", "mac", "puk",
+    "maiden", "birthplace", "security", "backup", "recovery",
 })
 
 

@@ -31,7 +31,7 @@ _ANCHORED_TOKEN_RE = re.compile(
     r"signature|sig|session|jwt|totp|response|secret|"
     r"api[_.-]?key|otp[_.-]?code|delivery[_.-]?code|"
     r"pickup[_.-]?code|verification[_.-]?code|"
-    r"backup[_.-]?code|private[_.-]?key|encryption[_.-]?key|"
+    r"backup[_.-]?codes?|private[_.-]?key|encryption[_.-]?key|"
     r"signing[_.-]?key|secret[_.-]?key|"
     # Heavy49-D: session_id/sessionid, cookie/set-cookie,
     # id_token, secret_access_key/access_key assignments.
@@ -45,6 +45,9 @@ _ANCHORED_TOKEN_RE = re.compile(
     # Heavy57-D: PII parity names, part-guarded like name
     # (discard=/template=/cardigan= values stay readable).
     r"(?<![A-Za-z0-9])(?:lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social)|"
+    # Heavy58-D: fiscal/bank/identity assignments, part-guarded
+    # like name (price=/taxi=/machine= values stay readable).
+    r"(?<![A-Za-z0-9])(?:ssn|tax|vat|ice|cnss|patente|rc|swift|bic|routing|imsi|mac|puk|maiden|birthplace|security)|"
     # name only as its own/compound part -- filename=/
     # hostname= values stay readable (no \b anchor here).
     r"(?<![A-Za-z0-9])name|cin|dob)"
@@ -97,7 +100,10 @@ _XML_SECRET_RE = re.compile(
     r"mnemonic|secret|token|"
     r"api[_.-]?key|credential|otp|pin|signature|username|"
     r"phone|email|whatsapp|address|iban|passport|name|"
-    r"cin|dob|lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social)>"
+    r"cin|dob|lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social|"
+    # Heavy58-D: fiscal/bank/identity XML, compound suffix too.
+    r"ssn|tax|vat|ice|cnss|patente|rc|swift|bic|routing|imsi|mac|puk|maiden|birthplace|security|sort|recovery|backup)"
+    r"(?:[_.-][A-Za-z0-9]+)*>"
     r"(?:<!\[CDATA\[)?)([^<\s]{4,})(?:\]\]>)?(</)")
 # Heavy49-D: space/is/dash assignment forms beyond token-space
 # (password is <v>, secret - <v>); token-shaped value only.
@@ -107,7 +113,11 @@ _SECRET_SPACE_RE = re.compile(
     r"signature|passkey|mnemonic|"
     r"api[_.-]?key|session[_.-]?id|cookie|username|phone|"
     r"email|whatsapp|address|name|cin|dob|"
-    r"lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social)\s+(?:is\s+|-\s+)?)"
+    r"lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social|"
+    # Heavy58-D: fiscal/bank/identity space forms + compounds.
+    r"ssn|cnss|patente|bic|imsi|maiden|birthplace|"
+    r"(?:tax|vat|ice|rc|swift|routing|mac|puk|security|sort|"
+    r"recovery|backup)(?:[_.-][A-Za-z0-9]+)*)\s+(?:is\s+|-\s+)?)"
     r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
     r"([A-Za-z0-9_.-]{6,})")
 
@@ -283,6 +293,13 @@ def redact_tokens_in(value):
                 "city", "mail", "street", "town", "district",
                 "quarter", "bank", "postal", "zip",
                 "national", "social",
+                # Heavy58-D: fiscal/bank/identity dict parts
+                # (taxId/iceNumber/swiftCode/backupCodes/
+                # sortCode/recoveryCode stored raw).
+                "ssn", "tax", "vat", "ice", "cnss", "patente",
+                "rc", "swift", "bic", "routing", "sort",
+                "imsi", "mac", "puk", "maiden", "birthplace",
+                "security", "backup", "recovery",
             }
             _parts = []
             for v in fold_key_variants(key, leet=True):
