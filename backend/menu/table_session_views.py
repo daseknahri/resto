@@ -88,6 +88,21 @@ def _bad_text(request, field, cap=None):
     return None
 
 
+def _plain_pk(raw):
+    """Next92 B fresh (next91 residual): merge/move raw pk
+    lanes -- True merged into session 1, "1_0" into 10, and
+    garbage text/list 500d in the pk lookup. Plain positive
+    pk only (int or digit text); None for anything else,
+    including absent/null/empty."""
+    if isinstance(raw, str) and raw.strip().isascii() \
+            and raw.strip().isdigit():
+        raw = int(raw.strip())
+    if isinstance(raw, int) and not isinstance(raw, bool) \
+            and raw > 0:
+        return raw
+    return None
+
+
 def _err(exc: svc.SessionError):
     return Response({"detail": exc.detail, "code": exc.code}, status=exc.http_status)
 
@@ -331,7 +346,17 @@ class StaffTableSessionActionView(APIView):
                         getattr(request, "tenant", None), "id", None),
                 )
             elif action == "merge":
-                target = _get_session(request.data.get("target_session_id"))
+                _raw_target = request.data.get("target_session_id")
+                if _raw_target is None or _raw_target == "":
+                    return _not_found()
+                _target_id = _plain_pk(_raw_target)
+                if _target_id is None:
+                    return Response(
+                        {"detail": "target_session_id must be "
+                                   "a positive whole number.",
+                         "code": "bad_target_session_id"},
+                        status=status.HTTP_400_BAD_REQUEST)
+                target = _get_session(_target_id)
                 if target is None:
                     return _not_found()
                 # P0-5: merge TARGET section+branch checked too — bills,
@@ -342,8 +367,19 @@ class StaffTableSessionActionView(APIView):
                     return denied
                 session = svc.merge_sessions(session, target)
             elif action == "move":
+                _raw_table = request.data.get("table_id")
+                if _raw_table is None or _raw_table == "":
+                    return Response({"detail": "Table not found.", "code": "not_found"},
+                                    status=status.HTTP_404_NOT_FOUND)
+                _table_id = _plain_pk(_raw_table)
+                if _table_id is None:
+                    return Response(
+                        {"detail": "table_id must be a "
+                                   "positive whole number.",
+                         "code": "bad_table_id"},
+                        status=status.HTTP_400_BAD_REQUEST)
                 table = (TableLink.objects.filter(
-                    pk=request.data.get("table_id"), is_active=True)
+                    pk=_table_id, is_active=True)
                     .select_related("section").first())
                 if table is None:
                     return Response({"detail": "Table not found.", "code": "not_found"},
@@ -372,6 +408,18 @@ class StaffTableSessionSplitView(APIView):
         denied = _staff_gate(request, clock_in=False)
         if denied:
             return denied
+        # Next92 B fresh (next91 residual): mode was
+        # str()-coerced and falsy garbage silently read as
+        # "seat". Real text only, refused before lookup;
+        # absent/null/empty keeps the seat default, unknown
+        # text keeps the service error below.
+        _raw_mode = data.get("mode")
+        if _raw_mode is not None and _raw_mode != "" \
+                and not isinstance(_raw_mode, str):
+            return Response(
+                {"detail": "mode must be text.",
+                 "code": "bad_mode"},
+                status=status.HTTP_400_BAD_REQUEST)
         session = _get_session(session_id)
         if session is None:
             return _not_found()
@@ -380,7 +428,7 @@ class StaffTableSessionSplitView(APIView):
             return denied
         try:
             return Response(svc.split_preview(
-                session, str(data.get("mode") or "seat"),
+                session, data.get("mode") or "seat",
                 item_ids=data.get("item_ids"), shares=data.get("shares"),
             ))
         except svc.SessionError as exc:
