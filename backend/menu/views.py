@@ -3753,7 +3753,24 @@ class PlaceOrderView(APIView):
         # The SPA mints a UUIDv4 when the checkout modal opens and clears it on
         # confirmed success.  If an Order with that key already exists, return it
         # immediately without decrementing stock or charging the wallet again.
-        _idem_key = str(request.data.get("idempotency_key") or "").strip()[:64] or None
+        # Next82 B fresh (next81 residual): the key was
+        # str()-coerced (123 / ["k"] became a key never typed as
+        # text) and truncated to the 64-char Order column before
+        # lookup/store, so distinct keys sharing a 64-char prefix
+        # collapsed into one replay lane (sibling money doors
+        # refuse overlong/non-string keys hard). Refuse before
+        # any lookup/create.
+        _raw_idem = request.data.get("idempotency_key") \
+            if hasattr(request.data, "get") else None
+        if _raw_idem is not None and (
+                not isinstance(_raw_idem, str)
+                or len(_raw_idem.strip()) > 64):
+            return Response(
+                {"detail": "idempotency_key must be text of 64 "
+                           "characters or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _idem_key = (_raw_idem or "").strip() or None
         from menu.order_service import (
             checkout_idempotency_fingerprint as _checkout_fingerprint,
             checkout_replay_mismatch as _checkout_mismatch,
