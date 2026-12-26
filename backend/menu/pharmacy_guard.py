@@ -489,6 +489,21 @@ def public_owner_reply(text):
     return "" if broadcast_block_reason(text) else text
 
 
+def public_owner_note(text):
+    """Customer-visible order owner note, scrubbed of medicines.
+
+    Heavy56 C: owner_note is dual-use -- kitchen/staff boards read
+    it, but it also ships to the customer (direct + marketplace
+    order status, status email "Note from the team") and was never
+    judged, so "Doliprane back in stock, order online" advertised
+    a medicine. Customer emitters scrub it here; owner/staff
+    payloads keep the stored text (no write refusal: an internal
+    note recording a refused medicine request stays recordable).
+    Parapharmacy notes pass through.
+    """
+    return public_owner_reply(text)
+
+
 def public_profile_copy(text):
     """Customer-visible owner profile copy, scrubbed of medicines.
 

@@ -1001,7 +1001,16 @@ class AppManifestView(APIView):
                 "background_color": primary_color,
                 "theme_color": secondary_color,
                 "icons": tenant_icons,
-                "categories": ["food"],
+                # Heavy56 C: shops are not food -- grocery/retail/
+                # pharmacy/other (and unknown non-blank types,
+                # which fail closed to shop) categorise as
+                # shopping; restaurant/cafe/bakery/blank stay food.
+                "categories": (
+                    ["food"]
+                    if (getattr(profile, "business_type", "") or "")
+                    .strip() in ("", "restaurant", "cafe", "bakery")
+                    else ["shopping"]
+                ),
             }
 
         response = JsonResponse(manifest)

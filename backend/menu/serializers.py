@@ -1176,6 +1176,13 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
             # it shipped in every public catalogue payload. Owner
             # preview keeps it for the builder.
             data["stock_on_confirmation"] = False
+            # Heavy56 C: the raw availability_schedule (future
+            # days/windows) shipped publicly although the
+            # marketplace treats the same schedule as a private
+            # carrier and only stamps the is_schedule_available
+            # verdict; no public FE surface reads the raw schedule.
+            # Owner preview keeps it for the builder.
+            data["availability_schedule"] = None
         from .shop_pricing import price_hidden_public
         if price_hidden_public(instance) and not self.context.get("can_preview"):
             data["price"] = None
