@@ -6449,8 +6449,16 @@ class MarketplaceView(APIView):
                 flash_sale_active = bool(tenant_opted_ids & live_flash_sale_ids)
 
                 distance_km = None
-                if user_lat is not None and profile.lat and profile.lng:
-                    distance_km = round(_haversine_km(user_lat, user_lng, profile.lat, profile.lng), 1)
+                # Next83 C fresh (next82 residual): truthiness here
+                # excluded a profile stored at a real zero coordinate
+                # (lat 0 equator / lng 0 prime meridian, Decimal("0")
+                # included) from distance sorting. Present means
+                # is-not-None; missing still reads as no distance.
+                if user_lat is not None and profile.lat is not None \
+                        and profile.lng is not None:
+                    distance_km = round(_haversine_km(
+                        user_lat, user_lng,
+                        float(profile.lat), float(profile.lng)), 1)
 
                 # Prep-ETA range ("Ready in ~X–Y min") — derived without schema_context
                 # by using use_history=False (reads only profile.default_prep_minutes;
