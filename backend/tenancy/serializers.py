@@ -534,6 +534,32 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
                     raise serializers.ValidationError(
                         {_field: f"{_field} must be between "
                                  f"-{_limit:g} and {_limit:g}."})
+            # Next86 C fresh (next85 residual): an explicit
+            # half-pair (one coordinate set, the other null --
+            # in the payload or against the stored instance)
+            # stored cleanly and read as no-distance
+            # everywhere. The effective pair must be both set
+            # or both null when either key is written; a
+            # single-key write with no instance to complete
+            # the pair against is unchanged.
+            if "lat" in data or "lng" in data:
+                _known = ("lat" in data and "lng" in data) \
+                    or self.instance is not None
+                if _known:
+                    _eff = {}
+                    for _f in ("lat", "lng"):
+                        if _f in data:
+                            _eff[_f] = data.get(_f)
+                        else:
+                            _eff[_f] = getattr(
+                                self.instance, _f, None)
+                    if (_eff["lat"] is None) \
+                            != (_eff["lng"] is None):
+                        raise serializers.ValidationError(
+                            {"lat": "lat and lng must be set "
+                                    "together.",
+                             "lng": "lat and lng must be set "
+                                    "together."})
         return super().to_internal_value(data)
 
     def get_capabilities(self, obj) -> dict:

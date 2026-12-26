@@ -112,12 +112,24 @@ def haversine_km(lat1, lng1, lat2, lng2) -> float:
     coords = [_plain_float(v) for v in (lat1, lng1, lat2, lng2)]
     if any(v is None for v in coords):
         return 0.0
-    rlat1, rlng1, rlat2, rlng2 = (math.radians(v) for v in coords)
     # Next16 C fresh: NaN/Inf coords survived float() and
     # min(1.0, NaN) kept 1.0, measuring ~half the Earth's
     # circumference instead of "unparseable" 0.0.
-    if not all(math.isfinite(v) for v in (rlat1, rlng1, rlat2, rlng2)):
+    if not all(math.isfinite(v) for v in coords):
         return 0.0
+    # Next86 C fresh (next85 residual): out-of-range coords
+    # (999 degrees) still minted a bogus distance at unguarded
+    # call sites (routing factor distance), while valid_coord
+    # and accounts _haversine_km range-check. Out-of-range
+    # reads as unparseable 0.0 -- the 0.0 contract is kept
+    # (fee/dispatch callers expect a float, never a raise);
+    # (0, 0) still measures, unlike valid_coord null-island.
+    if not (-90.0 <= coords[0] <= 90.0
+            and -90.0 <= coords[2] <= 90.0
+            and -180.0 <= coords[1] <= 180.0
+            and -180.0 <= coords[3] <= 180.0):
+        return 0.0
+    rlat1, rlng1, rlat2, rlng2 = (math.radians(v) for v in coords)
     dlat = rlat2 - rlat1
     dlng = rlng2 - rlng1
     a = (
