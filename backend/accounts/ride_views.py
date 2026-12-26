@@ -519,8 +519,18 @@ class RideCreateView(APIView):
         # Parse optional scheduled_for
         scheduled_for = None
         raw_sf = request.data.get("scheduled_for")
+        # Next91 C fresh (next90 residual): scheduled_for was
+        # str()-coerced before parse, and falsy garbage
+        # (0/False/[]) silently read as an immediate trip.
+        # Real text only; absent/null/empty stays immediate.
+        if raw_sf is not None and raw_sf != "" \
+                and not isinstance(raw_sf, str):
+            return Response(
+                {"detail": "scheduled_for must be a valid ISO 8601 datetime.", "code": "bad_scheduled_for"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if raw_sf:
-            dt = parse_datetime(str(raw_sf))
+            dt = parse_datetime(raw_sf)
             if dt is None:
                 return Response(
                     {"detail": "scheduled_for must be a valid ISO 8601 datetime.", "code": "bad_scheduled_for"},
@@ -563,9 +573,15 @@ class RideCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST)
         for _addr_field in ("pickup_address", "dropoff_address"):
             _raw_addr = request.data.get(_addr_field)
-            if _raw_addr is not None and not isinstance(_raw_addr, str):
+            # Next91 C fresh (next90 residual): overlong
+            # address was truncated [:255] at create -- the
+            # driver got a cut address. Column cap only.
+            if _raw_addr is not None and (
+                    not isinstance(_raw_addr, str)
+                    or len(_raw_addr) > 255):
                 return Response(
-                    {"detail": f"{_addr_field} must be a string.",
+                    {"detail": f"{_addr_field} must be text of "
+                               f"255 characters or fewer.",
                      "code": f"bad_{_addr_field}"},
                     status=status.HTTP_400_BAD_REQUEST)
 
@@ -630,8 +646,8 @@ class RideCreateView(APIView):
                 pickup_lng=float(request.data["pickup_lng"]),
                 dropoff_lat=float(request.data["dropoff_lat"]),
                 dropoff_lng=float(request.data["dropoff_lng"]),
-                pickup_address=str(request.data.get("pickup_address") or "")[:255],
-                dropoff_address=str(request.data.get("dropoff_address") or "")[:255],
+                pickup_address=request.data.get("pickup_address") or "",
+                dropoff_address=request.data.get("dropoff_address") or "",
                 distance_km=result["distance_km"],
                 fare=fare,
                 payment_method=payment_method,
