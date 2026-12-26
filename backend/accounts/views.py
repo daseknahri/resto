@@ -4747,6 +4747,35 @@ class AdminPlatformSettingsView(APIView):
         cfg = PlatformConfig.get_solo()
         changed = []
 
+        # Next86 A fresh: BOOL_FIELDS str()-coerced garbage
+        # ("banana" -> False, 1 -> True) and INT_FIELD_RULES
+        # int()-truncated (1.9 -> 1, True -> 1, "1_0" -> 10),
+        # while serializer booleans require a real boolean
+        # (form/QueryDict lanes already hit those belts --
+        # QueryDict is a dict subclass). Real booleans and
+        # plain bounded ints only, validated before any
+        # mutation; absent/null is no change, as before.
+        for field in self.BOOL_FIELDS:
+            raw = request.data.get(field)
+            if raw is not None and not isinstance(raw, bool):
+                return Response(
+                    {"detail": f"{field} must be a boolean."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        _strict_ints = {}
+        for field, (min_val, max_val) \
+                in self.INT_FIELD_RULES.items():
+            raw = request.data.get(field)
+            if raw is None:
+                continue
+            val = _strict_count_value(
+                raw, default=None, minimum=min_val,
+                maximum=max_val)
+            if val is None:
+                return Response(
+                    {"detail": f"Invalid value for {field}."},
+                    status=status.HTTP_400_BAD_REQUEST)
+            _strict_ints[field] = val
+
         for field, (min_val, max_val) in self.FIELD_RULES.items():
             raw = request.data.get(field)
             if raw is None:
@@ -4772,22 +4801,7 @@ class AdminPlatformSettingsView(APIView):
             setattr(cfg, field, val)
             changed.append(field)
 
-        for field, (min_val, max_val) in self.INT_FIELD_RULES.items():
-            raw = request.data.get(field)
-            if raw is None:
-                continue
-            try:
-                val = int(raw)
-            except (TypeError, ValueError):
-                return Response(
-                    {"detail": f"Invalid value for {field}."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if val < min_val or val > max_val:
-                return Response(
-                    {"detail": f"{field} must be between {min_val} and {max_val}."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+        for field, val in _strict_ints.items():
             setattr(cfg, field, val)
             changed.append(field)
         for field, choices in self.CHOICE_FIELD_RULES.items():
@@ -4805,7 +4819,7 @@ class AdminPlatformSettingsView(APIView):
             raw = request.data.get(field)
             if raw is None:
                 continue
-            setattr(cfg, field, raw is True or str(raw).lower() in ("1", "true", "yes"))
+            setattr(cfg, field, raw)
             changed.append(field)
 
         if changed:

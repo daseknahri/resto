@@ -17251,6 +17251,26 @@ def _resolve_staff_names(user_ids, tenant):
     return out
 
 
+def _strict_section_position(raw):
+    """Next86 A fresh: section position int()-truncated/clamped
+    (1.9 -> 1, True -> 1, "1_0" -> 10, garbage silently
+    ignored, out-of-range clamped). Plain bounded int only
+    (digit strings from form clients); None when unusable."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not (text and len(text) <= 9 and text.isascii()
+                and text.isdigit()):
+            return None
+        value = int(text)
+    else:
+        return None
+    return value if 0 <= value <= 10000 else None
+
+
 def _serialize_section(section, server_map):
     return {
         "id": section.id,
@@ -17288,10 +17308,17 @@ class OwnerSectionListCreateView(APIView):
         if not name:
             return Response({"detail": "Name is required.", "code": "name_required"}, status=status.HTTP_400_BAD_REQUEST)
         color = str(request.data.get("color", "") or "").strip()[:9]
-        try:
-            position = min(10000, max(0, int(request.data.get("position"))))
-        except (TypeError, ValueError, OverflowError):
+        if request.data.get("position") is None:
             position = TableSection.objects.count()
+        else:
+            position = _strict_section_position(
+                request.data.get("position"))
+            if position is None:
+                return Response(
+                    {"detail": "position must be an integer "
+                               "between 0 and 10000.",
+                     "code": "invalid_position"},
+                    status=status.HTTP_400_BAD_REQUEST)
         section = TableSection.objects.create(name=name, color=color, position=position)
         return Response(_serialize_section(section, {}), status=status.HTTP_201_CREATED)
 
@@ -17306,6 +17333,26 @@ class OwnerSectionDetailView(APIView):
         section = TableSection.objects.filter(id=section_id).first()
         if section is None:
             return Response({"detail": "Section not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # Next86 A fresh: is_active bool()-coerced ("false" ->
+        # True) and position int()-clamped on this direct door,
+        # bypassing the serializer boolean belts. Real boolean
+        # and plain bounded int only, before any mutation.
+        if "is_active" in request.data and not isinstance(
+                request.data.get("is_active"), bool):
+            return Response(
+                {"detail": "is_active must be a boolean."},
+                status=status.HTTP_400_BAD_REQUEST)
+        _strict_position = None
+        if "position" in request.data:
+            _strict_position = _strict_section_position(
+                request.data.get("position"))
+            if _strict_position is None:
+                return Response(
+                    {"detail": "position must be an integer "
+                               "between 0 and 10000.",
+                     "code": "invalid_position"},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         # Gap 15 Dec: id lists must be lists BEFORE any mutation — a
         # string iterated char-by-char ("123" -> tables 1,2,3) and an
@@ -17345,13 +17392,10 @@ class OwnerSectionDetailView(APIView):
             section.color = str(request.data.get("color") or "").strip()[:9]
             fields.append("color")
         if "position" in request.data:
-            try:
-                section.position = min(10000, max(0, int(request.data.get("position"))))
-                fields.append("position")
-            except (TypeError, ValueError):
-                pass
+            section.position = _strict_position
+            fields.append("position")
         if "is_active" in request.data:
-            section.is_active = bool(request.data.get("is_active"))
+            section.is_active = request.data.get("is_active")
             fields.append("is_active")
         if fields:
             fields.append("updated_at")
