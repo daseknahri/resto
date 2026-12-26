@@ -14150,7 +14150,30 @@ class OwnerOrderStatusUpdateView(APIView):
         # never turns a cancel action into a 400/500.
         _cancel_reason_raw = (str(request.data.get("cancel_reason") or "")).strip().lower()
         _cancel_reason = _cancel_reason_raw if _cancel_reason_raw in {c.value for c in Order.CancelReason} else ""
-        _cancel_note = str(request.data.get("cancel_note") or "").strip()[:300]
+        # Next91 A fresh (next90 residual): cancel_note was
+        # str()-coerced/truncated [:300] into the audited
+        # record; owner_note the same [:500] below. Real text
+        # within cap only, refused before any lookup/mutation;
+        # absent/null unchanged. (Unknown cancel_reason code
+        # ignore above stays deliberate.)
+        _raw_cancel_note = request.data.get("cancel_note")
+        if _raw_cancel_note is not None and (
+                not isinstance(_raw_cancel_note, str)
+                or len(_raw_cancel_note) > 300):
+            return Response(
+                {"detail": "cancel_note must be text of 300 "
+                           "characters or fewer.",
+                 "code": "bad_cancel_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        if owner_note is not None and (
+                not isinstance(owner_note, str)
+                or len(owner_note) > 500):
+            return Response(
+                {"detail": "owner_note must be text of 500 "
+                           "characters or fewer.",
+                 "code": "bad_owner_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _cancel_note = (_raw_cancel_note or "").strip()
 
         # Optional client-supplied idempotency key. The BFS already covers the
         # stale-retry case ("already_at_target" / "already_advanced"), so this
@@ -14219,7 +14242,7 @@ class OwnerOrderStatusUpdateView(APIView):
             # early return, so a same-status PATCH carrying a new ETA actually
             # sticks (it used to 200 with the OLD ETA in the response).
             if owner_note is not None:
-                order.owner_note = str(owner_note).strip()[:500]
+                order.owner_note = owner_note.strip()
 
             if estimated_ready_minutes is not None:
                 try:
@@ -18816,12 +18839,37 @@ class WaitlistJoinView(APIView):
         # previously 500'd on Postgres varchar/smallint overflow for a
         # long name/phone/email or party_size > 32767, and accepted
         # past/absurd-horizon bookings the reservation path refuses.
-        name = str(request.data.get("name") or "").strip()[:150]
-        phone = str(request.data.get("phone") or "").strip()[:50]
-        email = str(request.data.get("email") or "").strip()[:254]
-        booked_for_raw = str(request.data.get("booked_for") or "").strip()
-        party_size_raw = request.data.get("party_size") or 1
-        notes = str(request.data.get("notes") or "").strip()[:1000]
+        # Next91 A fresh (next90 residual): waitlist text was
+        # str()-coerced/truncated to column caps (a cut phone
+        # or email could never be contacted) and party_size
+        # int() fell back/clamped. Real text within cap /
+        # plain party_size only, refused before any create;
+        # absent/null/empty keeps the defaults below.
+        for _field, _cap in (("name", 150), ("phone", 50),
+                             ("email", 254), ("notes", 1000)):
+            _raw_field = request.data.get(_field)
+            if _raw_field is not None and (
+                    not isinstance(_raw_field, str)
+                    or len(_raw_field) > _cap):
+                return Response(
+                    {"detail": f"{_field} must be text of "
+                               f"{_cap} characters or fewer.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        _raw_booked_for = request.data.get("booked_for")
+        if _raw_booked_for is not None and _raw_booked_for != "" \
+                and not isinstance(_raw_booked_for, str):
+            return Response(
+                {"detail": "booked_for must be an ISO-8601 "
+                           "datetime.",
+                 "code": "bad_booked_for"},
+                status=status.HTTP_400_BAD_REQUEST)
+        name = (request.data.get("name") or "").strip()
+        phone = (request.data.get("phone") or "").strip()
+        email = (request.data.get("email") or "").strip()
+        booked_for_raw = (_raw_booked_for or "").strip()
+        party_size_raw = request.data.get("party_size")
+        notes = (request.data.get("notes") or "").strip()
 
         if not name or len(name) < 2:
             return Response({"detail": "name is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -18837,10 +18885,23 @@ class WaitlistJoinView(APIView):
                 booked_for = make_aware(booked_for)
         except (ValueError, TypeError):
             return Response({"detail": "Invalid booked_for datetime."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            party_size = min(100, max(1, int(party_size_raw)))
-        except (TypeError, ValueError, OverflowError):
+        if party_size_raw is None or party_size_raw == "":
             party_size = 1
+        elif isinstance(party_size_raw, str) \
+                and party_size_raw.strip().isascii() \
+                and party_size_raw.strip().isdigit():
+            party_size = int(party_size_raw.strip())
+        elif isinstance(party_size_raw, int) \
+                and not isinstance(party_size_raw, bool):
+            party_size = party_size_raw
+        else:
+            party_size = None
+        if party_size is None or not 1 <= party_size <= 100:
+            return Response(
+                {"detail": "party_size must be a whole number "
+                           "between 1 and 100.",
+                 "code": "bad_party_size"},
+                status=status.HTTP_400_BAD_REQUEST)
         if email:
             from django.core.exceptions import ValidationError as _VE
             from django.core.validators import validate_email as _validate_email
@@ -23531,6 +23592,16 @@ class DrawerTransactionView(APIView):
                 {"detail": "idempotency_key is too long.",
                  "code": "bad_idempotency_key"},
                 status=status.HTTP_400_BAD_REQUEST)
+        # Next91 A fresh (next90 residual): drawer reason was
+        # truncated [:200] into the audited transaction row.
+        # Refuse overlong before any lookup/mutation.
+        _raw_reason = request.data.get("reason")
+        if _raw_reason is not None and len(_raw_reason) > 200:
+            return Response(
+                {"detail": "reason must be text of 200 "
+                           "characters or fewer.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
         # Next29 B carried: reserved-prefix block (see append lane).
         if _raw_idem and _raw_idem.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
@@ -23567,7 +23638,7 @@ class DrawerTransactionView(APIView):
             )
         amount = _amt.validated_data["amount"]
 
-        reason = str(request.data.get("reason") or "").strip()[:200]
+        reason = (_raw_reason or "").strip()
         user = request.user
         user_name = getattr(user, "get_full_name", lambda: "")() or getattr(user, "username", "") or ""
 
