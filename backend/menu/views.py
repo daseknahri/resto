@@ -18,6 +18,7 @@ import re
 from urllib.parse import quote_plus, urlparse
 import zipfile
 
+from menu.pharmacy_guard import public_owner_note
 from menu.pharmacy_guard import (
     public_profile_copy as _public_profile_copy)
 
@@ -3225,12 +3226,12 @@ class StorefrontBranchListView(PublishAccessMixin, APIView):
                     "address": b.address or (getattr(profile, "address", "") or ""),
                     "phone": b.phone or (getattr(profile, "phone", "") or ""),
                     "whatsapp": b.whatsapp or (getattr(profile, "whatsapp", "") or ""),
-                    "timezone": b.timezone or (getattr(profile, "timezone", "") or ""),
-                    "business_hours_schedule": (
-                        b.business_hours_schedule
-                        if b.business_hours_schedule is not None
-                        else getattr(profile, "business_hours_schedule", None)
-                    ),
+                    # Heavy56 C: per-branch timezone/hours are never
+                    # evaluated (the open/close gate reads the
+                    # Profile only; R7-19 removed them from the
+                    # owner serializer for promising what the system
+                    # does not do) and no FE surface reads them off
+                    # the branch list -- stop advertising them.
                     "is_default": b.is_default,
                 }
             )
@@ -6879,7 +6880,9 @@ class CustomerOrderStatusView(APIView):
                 if order_outstanding is not None and order_outstanding > Decimal("0")
                 else (None if order_outstanding is None else "0.00")
             ),
-            "owner_note": order.owner_note,
+            # Heavy56 C: customer-visible owner note, medicine-
+            # scrubbed (owner/staff payloads keep the stored text).
+            "owner_note": public_owner_note(order.owner_note),
             "estimated_ready_minutes": order.estimated_ready_minutes,
             # Absolute "ready by" anchor for the countdown (the owner's from-now intent). The
             # page uses this; it falls back to created_at + estimated_ready_minutes when null.
@@ -7348,8 +7351,9 @@ def _send_order_status_email(order, tenant, new_status: str) -> None:
             if _reason_phrase:
                 lines.append(f"Reason: {_reason_phrase}.")
 
-        if order.owner_note:
-            lines.append(f"\nNote from the team: {order.owner_note}")
+        _public_note = public_owner_note(order.owner_note)
+        if _public_note:
+            lines.append(f"\nNote from the team: {_public_note}")
 
         lines += ["", f"— {tenant.name}"]
 

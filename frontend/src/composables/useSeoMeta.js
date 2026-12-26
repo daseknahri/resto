@@ -6,6 +6,7 @@ import { useMenuStore } from "../stores/menu";
 import { isPlatformAdminHost, isPlatformApiHost, isPlatformPublicHost } from "../lib/runtimeHost";
 import { PLATFORM_NAME } from "../lib/brand";
 import { showsCuisine } from "../lib/verticals";
+import { seoItemOffer, seoItemType } from "../lib/seoOffer";
 
 // schema.org @type per business vertical (mirrors tenant store businessType
 // values: restaurant | cafe | bakery | grocery | retail | pharmacy).
@@ -19,9 +20,6 @@ const BUSINESS_TYPE_SCHEMA_MAP = {
   other: "Store",
 };
 
-// Canonical currency for all stored prices (see stores/currency.js BASE_CODE).
-// JSON-LD offers advertise the canonical price, not the visitor's display pick.
-const PRICE_CURRENCY = "MAD";
 
 // Locales the storefront serves, mirrored for hreflang alternates. Keep in sync
 // with i18n/config.js LOCALE_OPTIONS.
@@ -471,34 +469,19 @@ export const useSeoMeta = () => {
         const dishList = menu.dishes[categorySlug] || [];
         const dishObj = dishList.find((d) => d.slug === dishSlug) || null;
         if (dishObj && dishObj.name) {
-          const rawPrice =
-            dishObj.happy_hour && Number(dishObj.effective_price) < Number(dishObj.price)
-              ? Number(dishObj.effective_price)
-              : Number(dishObj.price);
           const dishImage = normalizeUrl(dishObj.image_url);
-          const isProductVertical = ["grocery", "retail", "pharmacy", "other"].includes(businessType);
-          const itemType = isProductVertical ? "Product" : "MenuItem";
+          // Heavy56 C: shared offer truth (quote/on-request gets
+          // no fabricated price-0 offer; combo/schedule/stock
+          // dead reads OutOfStock; bakery is a Product).
+          const offer = seoItemOffer(dishObj, canonical);
           const itemLd = {
             "@context": "https://schema.org",
-            "@type": itemType,
+            "@type": seoItemType(businessType),
             "@id": `${origin}/browse/${categorySlug}/${dishSlug}#item`,
             name: String(dishObj.name),
             ...(dishObj.description ? { description: String(dishObj.description) } : {}),
             ...(dishImage ? { image: dishImage } : {}),
-            ...(Number.isFinite(rawPrice) && rawPrice >= 0
-              ? {
-                  offers: {
-                    "@type": "Offer",
-                    price: rawPrice,
-                    priceCurrency: PRICE_CURRENCY,
-                    availability:
-                      dishObj.is_available === false
-                        ? "https://schema.org/OutOfStock"
-                        : "https://schema.org/InStock",
-                    url: canonical,
-                  },
-                }
-              : {}),
+            ...(offer ? { offers: offer } : {}),
           };
           upsertJsonLd("tenant-menuitem-jsonld", itemLd);
         } else {

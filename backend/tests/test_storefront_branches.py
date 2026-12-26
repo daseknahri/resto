@@ -116,7 +116,10 @@ class StorefrontBranchListTests(TransactionTestCase):
         by_slug = {b["slug"]: b for b in resp.data["branches"]}
         self.assertEqual(by_slug["main"]["address"], "1 Profile Street")
         self.assertEqual(by_slug["main"]["phone"], "0600000000")
-        self.assertEqual(by_slug["main"]["timezone"], "Africa/Casablanca")
+        # Heavy56 C pin flip: per-branch timezone/hours are never
+        # evaluated and no longer advertised on the public list.
+        self.assertNotIn("timezone", by_slug["main"])
+        self.assertNotIn("business_hours_schedule", by_slug["main"])
         self.assertEqual(by_slug["main"]["is_default"], True)
         # A branch's own values win over the Profile fallback.
         self.assertEqual(by_slug["annex"]["address"], "9 Annex Road")

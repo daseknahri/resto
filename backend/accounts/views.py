@@ -31,6 +31,7 @@ from sales.permissions import IsPlatformAdmin, IsTenantOwner, IsTenantOwnerStaff
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from menu.pharmacy_guard import public_owner_note
 from menu.pharmacy_guard import (
     public_profile_tags as _public_profile_tags)
 from tenancy.cache_utils import get_or_build_single_flight
@@ -9560,7 +9561,9 @@ class MarketplaceOrderStatusView(APIView):
             "restaurant_slug": slug,
             "restaurant_name": tenant.name,
             "tenant_phone": tenant_phone,
-            "owner_note": order.owner_note,
+            # Heavy56 C: customer-visible owner note, medicine-
+            # scrubbed (owner/staff payloads keep the stored text).
+            "owner_note": public_owner_note(order.owner_note),
             "receipt_message": receipt_message,
             "has_rating": existing_rating is not None,
             "rating": rating_data,
