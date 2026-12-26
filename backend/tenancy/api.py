@@ -412,10 +412,46 @@ def _meta_privilege_tier(request) -> str:
     return "public"
 
 
+# Heavy58 C: the plan/entitlements dicts shipped WHOLE to anonymous
+# and staff meta callers -- subscription price (plan.price_monthly/
+# currency/billing_period, entitlements.product_price_*) and owner
+# plan limits (max_dishes/max_staff_accounts) leaked to anyone who
+# loaded the storefront. Public/staff keep only the verdicts their
+# surfaces read (ordering/product/capabilities/max_languages);
+# OwnerBilling reads price/limits on the owner tier (full payload).
+_PUBLIC_PLAN_FIELDS = frozenset({
+    "code", "name", "tier_code", "tier_name",
+    "can_checkout", "can_whatsapp_order",
+    "max_languages", "is_active",
+})
+_PUBLIC_ENTITLEMENT_FIELDS = frozenset({
+    "product_code", "product_name", "product_capabilities",
+    "shared_wallet_enabled", "tier_code", "tier_name",
+    "ordering_mode", "can_order", "can_checkout",
+    "can_whatsapp_order", "can_in_app_order", "menu_only_mode",
+    "max_languages", "is_active",
+})
+
+
 def _redact_meta_payload(payload, tier: str):
     """Strip owner/staff-only fields from a meta response COPY."""
     if tier == "owner" or not isinstance(payload, dict):
         return payload
+    # Heavy58 C: plan price + entitlement limits are owner billing
+    # state, for staff as much as anonymous (staff billing amounts
+    # are already stripped below).
+    plan = payload.get("plan")
+    if isinstance(plan, dict):
+        payload["plan"] = {
+            k: v for k, v in plan.items()
+            if k in _PUBLIC_PLAN_FIELDS
+        }
+    entitlements = payload.get("entitlements")
+    if isinstance(entitlements, dict):
+        payload["entitlements"] = {
+            k: v for k, v in entitlements.items()
+            if k in _PUBLIC_ENTITLEMENT_FIELDS
+        }
     # Owner-only billing/deletion state (OwnerBillingView rule: staff
     # must not read amounts due; anonymous must not read any of it).
     payload["payment_overdue_since"] = None
