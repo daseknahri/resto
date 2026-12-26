@@ -40,6 +40,7 @@ from django.core.management import call_command
 
 from .authentication import (
     CustomerSessionAuthentication,
+    session_customer_id,
     strict_session_customer_id,
 )
 from .messaging import send_password_reset_email
@@ -820,8 +821,20 @@ def _staff_session_conflict(request):
     returns None for them. But a staff/owner authenticated via SessionAuthentication
     would otherwise layer a customer identity onto their privileged session — refuse it.
     """
+    # Heavy55-D: judge the raw session too -- a stale
+    # _auth_user_id with no hydrated staff user (deleted /
+    # hash-flushed staff row) passed this door and the
+    # customer login layered onto it. Fail closed.
+    try:
+        session = getattr(request, "session", None)
+        raw_staff = (session.get("_auth_user_id")
+                     if session is not None else None)
+    except Exception:
+        raw_staff = "unreadable"
     user = getattr(request, "user", None)
-    if user is not None and getattr(user, "is_authenticated", False):
+    if raw_staff not in (None, "") or (
+            user is not None
+            and getattr(user, "is_authenticated", False)):
         return Response(
             {"detail": "Sign out of your staff account first to use a customer login.",
              "code": "staff_session_conflict"},
@@ -1210,14 +1223,18 @@ class CustomerSessionView(APIView):
             "wallet_real_money_enabled": wallet_real_money_enabled(),
             "enabled_verticals": sorted(settings.VERTICALS_ENABLED),
         }
-        customer_id = strict_session_customer_id(
-            request.session.get("customer_id"))
+        # Heavy55-D: layered session returns no customer PII,
+        # and a suspended customer holds no session-me either
+        # (H-6 parity with CustomerSessionAuthentication).
+        customer_id = session_customer_id(request.session)
         if customer_id is None:
             return Response({"customer": None, "platform": platform_data})
         try:
             customer = Customer.objects.get(pk=customer_id)
         except Customer.DoesNotExist:
             request.session.pop("customer_id", None)
+            return Response({"customer": None, "platform": platform_data})
+        if customer.is_suspended:
             return Response({"customer": None, "platform": platform_data})
         return Response({"customer": _serialize_customer(customer), "platform": platform_data})
 
@@ -1717,8 +1734,7 @@ class CustomerPhoneVerifyView(APIView):
 
         # If the customer is already signed in (e.g. via Google or email), add
         # the verified phone to their existing account rather than creating a new one.
-        existing_id = strict_session_customer_id(
-            request.session.get("customer_id"))
+        existing_id = session_customer_id(request.session)
         if existing_id is not None:
             try:
                 existing = Customer.objects.get(pk=existing_id)
@@ -2488,8 +2504,7 @@ class CustomerEmailVerifyView(APIView):
         # it to THEIR row (phone-verify parity). The old path found
         # or created a different row and switched the session to
         # it, splitting the account (orders/wallet stayed behind).
-        existing_id = strict_session_customer_id(
-            request.session.get("customer_id"))
+        existing_id = session_customer_id(request.session)
         if existing_id is not None:
             try:
                 existing = Customer.objects.get(pk=existing_id)

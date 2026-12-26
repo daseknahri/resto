@@ -74,12 +74,30 @@ _HOMOGLYPHS = str.maketrans({
     "\u0282": "s", "\u0290": "z", "\u0291": "z",
     "\u0292": "z", "\u027e": "r",
     "\u03b2": "b", "\u0433": "r",
+    # Heavy55-D: sigma/final-sigma (pa\u03c3\u03c3word),
+    # Armenian seh (pa\u057d\u057dword), long-s
+    # (pa\u017f\u017fword), thorn (\u00feassword), eng
+    # (pho\u014be) and insular-s (\ua785ecret) respellings
+    # dodged every key judge (heavy54-D residual).
+    "\u03c3": "s", "\u03c2": "s", "\u057d": "s",
+    "\u054d": "S", "\u017f": "s", "\u00fe": "p",
+    "\u00de": "P", "\u014b": "n", "\u014a": "N",
+    "\ua785": "s", "\ua784": "S",
 })
 # Heavy54-D: parenthesised letters (\u24ab\u249c\u24ae...) --
 # NFKC turns them into "(p)(a)..." so the assignment token
 # regex never anchors; fold them to plain letters BEFORE NFKC.
 _HOMOGLYPHS.update(
     {0x249C + i: chr(97 + i) for i in range(26)})
+# Heavy55-D: emoji-letter respellings (negative circled /
+# negative squared / regional indicator, e.g. a
+# negative-squared P + "assword") -- NFKC leaves all
+# three ranges untouched, unlike circled/squared letters.
+_EMOJI_LETTERS = {}
+for _base in (0x1F150, 0x1F170, 0x1F1E6):
+    _EMOJI_LETTERS.update(
+        {_base + i: chr(65 + i) for i in range(26)})
+_HOMOGLYPHS.update(_EMOJI_LETTERS)
 
 
 def fold_parenthesized_letters(text) -> str:
@@ -89,8 +107,11 @@ def fold_parenthesized_letters(text) -> str:
     would shred a parenthesised keyword into "(p)(a)..." before
     the assignment canonicalisation can judge it.
     """
-    return str(text or "").translate(
-        {0x249C + i: chr(97 + i) for i in range(26)})
+    table = {0x249C + i: chr(97 + i) for i in range(26)}
+    # Heavy55-D: emoji letters fold here too, before the
+    # assignment token regex judges the keyword.
+    table.update(_EMOJI_LETTERS)
+    return str(text or "").translate(table)
 # Heavy51-D: bidi/format marks (LRM/RLM/ALM, embeddings,
 # invisible plus) inside a key/email/phone dodged the strip.
 _FORMAT_CHARS = ("\u200b\u200c\u200d\ufeff\u2060\u00ad"
@@ -132,21 +153,30 @@ def fold_key_text(text, leet=False) -> str:
 # judging must try every reading; a single fold cannot. Variants
 # are generated only when a schwa is present (normal keys keep
 # the one-variant fast path).
-_SCHWA_MARKERS = ("\ue000", "\ue001", "\ue002", "\ue003")
+_SCHWA_MARKERS = tuple(chr(0xE000 + i) for i in range(10))
 # Heavy54-D: omega readings (o/w) join the schwa readings --
 # passw\u03c9rd and pass\u03c9ord are both password respellings.
+# Heavy55-D: pi / Cyrillic pe / wynn are ambiguous the same
+# way (\u03c0in reads n, \u03c0assword reads p; pho\u043fe
+# vs \u043fassword; pass\u01bford vs \u01bfhone), so they
+# join the variant readings instead of a single fold.
 _SCHWA_READINGS = (("e", "o", "a"), ("E", "O", "A"),
-                   ("o", "w"), ("O", "W"))
+                   ("o", "w"), ("O", "W"),
+                   ("n", "p"), ("N", "P"),
+                   ("n", "p"), ("N", "P"),
+                   ("w", "p"), ("W", "P"))
+_VARIANT_CHARS = ("\u0259\u018f\u03c9\u03a9\u03c0\u03a0"
+                  "\u043f\u041f\u01bf\u01f7")
 
 
 def fold_key_variants(text, leet=False) -> tuple:
     raw = str(text or "")
-    if not any(c in raw for c in "\u0259\u018f\u03c9\u03a9"):
+    if not any(c in raw for c in _VARIANT_CHARS):
         return (fold_key_text(raw, leet=leet),)
-    marked = (raw.replace("\u0259", _SCHWA_MARKERS[0])
-              .replace("\u018f", _SCHWA_MARKERS[1])
-              .replace("\u03c9", _SCHWA_MARKERS[2])
-              .replace("\u03a9", _SCHWA_MARKERS[3]))
+    marked = raw
+    for _char, _marker in zip(_VARIANT_CHARS,
+                              _SCHWA_MARKERS):
+        marked = marked.replace(_char, _marker)
     folded = fold_key_text(marked, leet=leet)
     count = sum(folded.count(m) for m in _SCHWA_MARKERS)
     if count == 0:
