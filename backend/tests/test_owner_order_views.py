@@ -947,14 +947,16 @@ class OwnerOrderStatusUpdateViewTests(SimpleTestCase):
 
     @patch("menu.views.timezone")
     @patch("menu.views.Order.objects")
-    def test_invalid_estimated_ready_minutes_sets_none(self, objects_mock, tz_mock):
+    def test_invalid_estimated_ready_minutes_refused(self, objects_mock, tz_mock):
+        # Next92 A: hard 400 over silent ETA clear
+        # (reversible default, eye question).
         order = _make_order(order_status="confirmed")
         objects_mock.select_for_update.return_value.select_related.return_value.filter.return_value.first.return_value = order
 
         resp = self._patch(data={"estimated_ready_minutes": "bad"})
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertIsNone(order.estimated_ready_minutes)
-        self.assertIsNone(order.estimated_ready_at)  # cleared alongside the minutes
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data.get("code"),
+                         "bad_estimated_ready_minutes")
 
     @patch("menu.views.timezone")
     @patch("menu.views.Order.objects")

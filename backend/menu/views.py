@@ -14081,7 +14081,13 @@ class OwnerOrderStatusUpdateView(APIView):
         # Kitchen-only staff: forward kitchen transitions only — no
         # cancel/complete/out-for-delivery, no reschedule, no note/ETA.
         if _is_kitchen_only(request):
-            _k_status = (request.data.get("status") or "").strip().lower()
+            # Next92 A fresh: non-string status crashed
+            # .strip() here (and in the reschedule combo
+            # check below) as a 500. Non-text reads as no
+            # status, same as the main lane below.
+            _k_raw = request.data.get("status")
+            _k_status = (_k_raw.strip().lower()
+                         if isinstance(_k_raw, str) else "")
             if request.data.get("scheduled_for") is not None or _k_status not in (
                     "confirmed", "preparing", "ready"):
                 return Response(
@@ -14116,10 +14122,17 @@ class OwnerOrderStatusUpdateView(APIView):
         # by value); no idempotency-key handling is added for this path.
         _resched_raw = request.data.get("scheduled_for")
         if _resched_raw is not None:
-            if (request.data.get("status") or "").strip():
+            _combo_status = request.data.get("status")
+            if isinstance(_combo_status, str) \
+                    and _combo_status.strip():
                 return Response({"detail": "Send either a new status or a new scheduled_for, not both.", "code": "bad_request"}, status=status.HTTP_400_BAD_REQUEST)
+            # Next92 A fresh (next91 residual): scheduled_for
+            # was str()-coerced before parse. Real text only,
+            # refused before any lookup/mutation.
+            if not isinstance(_resched_raw, str):
+                return Response({"detail": "scheduled_for must be an ISO-8601 datetime.", "code": "bad_request"}, status=status.HTTP_400_BAD_REQUEST)
             from django.utils.dateparse import parse_datetime as _parse_dt
-            _new_slot = _parse_dt(str(_resched_raw))
+            _new_slot = _parse_dt(_resched_raw)
             if _new_slot is None:
                 return Response({"detail": "scheduled_for must be an ISO-8601 datetime.", "code": "bad_request"}, status=status.HTTP_400_BAD_REQUEST)
             if _new_slot.tzinfo is None:
@@ -14174,6 +14187,33 @@ class OwnerOrderStatusUpdateView(APIView):
                  "code": "bad_owner_note"},
                 status=status.HTTP_400_BAD_REQUEST)
         _cancel_note = (_raw_cancel_note or "").strip()
+        # Next92 A fresh (next91 residual): ETA int() fell
+        # back/clamped -- True read as 1, 4.9 as 4, "1_0" as
+        # 10, garbage/negative silently cleared the ETA, huge
+        # values overflowed the ready-by anchor. Plain ETA
+        # 0..180 (the FE edit max) only, refused before any
+        # lookup/mutation; absent/null unchanged, "" clears
+        # (the FE empty-number lane).
+        _eta_minutes = None
+        if estimated_ready_minutes is not None \
+                and estimated_ready_minutes != "":
+            if isinstance(estimated_ready_minutes, str) \
+                    and estimated_ready_minutes.strip().isascii() \
+                    and estimated_ready_minutes.strip().isdigit():
+                _eta_minutes = int(
+                    estimated_ready_minutes.strip())
+            elif isinstance(estimated_ready_minutes, int) \
+                    and not isinstance(
+                        estimated_ready_minutes, bool):
+                _eta_minutes = estimated_ready_minutes
+            if _eta_minutes is None \
+                    or not 0 <= _eta_minutes <= 180:
+                return Response(
+                    {"detail": "estimated_ready_minutes must "
+                               "be a whole number between 0 "
+                               "and 180.",
+                     "code": "bad_estimated_ready_minutes"},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         # Optional client-supplied idempotency key. The BFS already covers the
         # stale-retry case ("already_at_target" / "already_advanced"), so this
@@ -14245,11 +14285,7 @@ class OwnerOrderStatusUpdateView(APIView):
                 order.owner_note = owner_note.strip()
 
             if estimated_ready_minutes is not None:
-                try:
-                    mins = int(estimated_ready_minutes)
-                    order.estimated_ready_minutes = max(0, mins) if mins >= 0 else None
-                except (TypeError, ValueError):
-                    order.estimated_ready_minutes = None
+                order.estimated_ready_minutes = _eta_minutes
                 # Stamp the absolute "ready by" anchor = now + minutes (the owner's from-now
                 # intent), so the consumer countdown is right even for an ETA set/edited long
                 # after placement. Cleared to None when the ETA is cleared.
