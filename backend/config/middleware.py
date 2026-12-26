@@ -428,6 +428,37 @@ class AbsoluteSessionLifetimeMiddleware:
                     session.get("customer_id")) is not None
             except Exception:
                 _customer_session = False
+        # Heavy56-D: heavy54/55-D refused a layered
+        # staff+customer session at customer readers, but
+        # the STAFF side still authenticated (Django/DRF
+        # resolve _auth_user_id regardless of customer_id),
+        # and a pending-MFA challenge layered onto a
+        # customer session completed into one. EITHER/OR:
+        # a strict customer_id beside a staff identity or
+        # pending challenge flushes BOTH, before any
+        # downstream reader (admin/MFA/DRF) can use either.
+        if session is not None and _customer_session:
+            try:
+                _layered = (
+                    session.get("_auth_user_id")
+                    not in (None, "")
+                    or session.get("_mfa_pending_user_id")
+                    not in (None, "")
+                    or (user is not None
+                        and getattr(user, "is_authenticated",
+                                    False)))
+            except Exception:
+                _layered = True
+            if _layered:
+                try:
+                    session.flush()
+                except Exception:
+                    pass
+                from django.contrib.auth.models import (
+                    AnonymousUser)
+
+                request.user = AnonymousUser()
+                return self.get_response(request)
         if session is not None and (
                 (user is not None and user.is_authenticated)
                 or _customer_session):

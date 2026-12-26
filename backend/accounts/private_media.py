@@ -95,7 +95,8 @@ def _normalised_path_parts(path, preserve_case=False):
     # dodged the segment split while some proxies/filesystems
     # normalise them to separators; judge the folded shape.
     for _slash in ("\uff0f", "\u2215", "\u2044", "\uff3c",
-                   "\u29f5", "\u29f8", "\u29f6", "\u2571"):
+                   "\u29f5", "\u29f8", "\u29f6", "\u2571",
+                   "\u29f7"):
         raw = raw.replace(_slash, "/")
     parts = []
     for seg in raw.replace("\\", "/").split("/"):
@@ -114,7 +115,20 @@ def _normalised_path_parts(path, preserve_case=False):
             "\u00ad\u200e\u200f\u061c\u202a\u202b\u202c"
             "\u202d\u202e\u2064\u2066\u2067\u2068\u2069"
             "\u180e")
-        shown = seg.split(":", 1)[0]
+        # Heavy56-D: semicolon path params (private;/,
+        # doc.jpg;param -- some proxies strip them), NUL/
+        # control truncation (private%00/, doc.jpg%00.png
+        # -- C-string layers stop at the NUL), unicode-
+        # space padding (em-space segment) and the
+        # ideographic full stop (private\u3002/) dodged the
+        # segment judge / split canonical identity.
+        seg = seg.replace("\u3002", ".").replace(
+            "\uff61", ".")
+        seg = seg.split("\x00", 1)[0]
+        seg = "".join(c for c in seg if ord(c) >= 0x20
+                      and ord(c) != 0x7f)
+        shown = seg.split(":", 1)[0].split(";", 1)[0]
+        shown = shown.strip()
         seg = shown.lower()
         # Heavy54-D: unicode hyphen spellings in driver-docs
         # (driver\u2010docs) dodged the segment judge.

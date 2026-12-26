@@ -560,6 +560,7 @@ class ActivationView(APIView):
                 {"detail": "Account activated. Please sign in.", "login_required": True, "user": None},
                 status=status.HTTP_200_OK,
             )
+        _drop_customer_identity(request)
         login(request, user)
         return Response({"detail": "Account activated", "user": serialize_user_session(user)}, status=status.HTTP_200_OK)
 
@@ -624,6 +625,7 @@ class LoginView(APIView):
             # tenant subdomains) must not survive into the challenge,
             # mirroring _rotate_customer_session / login().
             request.session.cycle_key()
+            _drop_customer_identity(request)
             request.session["_mfa_pending_user_id"] = user.pk
             request.session["_mfa_pending_ts"] = _tz_now().timestamp()
             # M-10: mark this pending challenge as enrollment-required so the
@@ -636,6 +638,7 @@ class LoginView(APIView):
             )
         # ── End R7b gate ──────────────────────────────────────────────────────
 
+        _drop_customer_identity(request)
         login(request, user)
         # M-10: a role-forced user without a device never reaches this 200 path
         # (they get the 202 enrollment challenge above), so this hint is False
@@ -886,6 +889,22 @@ def _serialize_customer(customer: Customer) -> dict:
         "referral_code": customer.referral_code or "",
         "referral_reward_given": bool(customer.referral_reward_given),
     }
+
+
+def _drop_customer_identity(request):
+    """Heavy56-D: staff login never layers onto a customer
+    identity. Django login() cycle_key() preserves session
+    data (customer_id included) when no different staff
+    user is present, so a staff sign-in over a customer
+    session minted the layered session heavy54/55-D refuse
+    at customer readers. Drop it before login() / before
+    issuing the pending-MFA challenge."""
+    try:
+        session = getattr(request, "session", None)
+        if session is not None:
+            session.pop("customer_id", None)
+    except Exception:
+        pass
 
 
 def _staff_session_conflict(request):
@@ -1193,6 +1212,14 @@ def _canonical_otp_recipient(recipient: str) -> str:
     if domain in ("gmail.com", "googlemail.com"):
         local = local.replace(".", "")
         domain = "gmail.com"
+    # Heavy56-D: alias domains delivering to the SAME inbox
+    # minted fresh cooldown/cap buckets (proton.me =
+    # protonmail.com = pm.me; icloud.com = me.com =
+    # mac.com). Guard-key only, like the gmail fold.
+    elif domain in ("protonmail.com", "pm.me"):
+        domain = "proton.me"
+    elif domain in ("me.com", "mac.com"):
+        domain = "icloud.com"
     return f"{local}@{domain}"
 
 
@@ -3503,6 +3530,7 @@ class StaffPinSwitchView(APIView):
         if outcome != "ok":
             return Response({"detail": "Invalid PIN.", "code": "pin_invalid"}, status=status.HTTP_400_BAD_REQUEST)
         from_user_id = request.user.id
+        _drop_customer_identity(request)
         login(request, target)  # cycles the session key
         log_admin_action(
             action="staff_pin_switch", request=request, actor=target, tenant=tenant,

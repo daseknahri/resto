@@ -222,6 +222,14 @@ def _strict_pending_pk(request):
     import math as _math
 
     session = getattr(request, "session", None) or {}
+    # Heavy56-D: a pending challenge layered onto a strict
+    # customer session must not complete into a layered
+    # staff+customer session (middleware flushes these;
+    # this reader fails closed on its own too).
+    _cid = session.get("customer_id")
+    if isinstance(_cid, int) and not isinstance(_cid, bool) \
+            and 1 <= _cid <= 9223372036854775807:
+        return None
     pk = session.get("_mfa_pending_user_id")
     ts = session.get("_mfa_pending_ts")
     if isinstance(pk, bool) or not isinstance(pk, int):
@@ -496,6 +504,10 @@ class MFAConfirmView(APIView):
             request.session.pop("_mfa_pending_user_id", None)
             request.session.pop("_mfa_pending_ts", None)
             request.session.pop("_mfa_enrollment_required", None)
+            # Heavy56-D: staff login never layers onto a
+            # customer identity (login() cycle_key preserves
+            # session data, customer_id included).
+            request.session.pop("customer_id", None)
             login(request, user)
             return Response(
                 {
@@ -687,6 +699,8 @@ class MFAVerifyView(APIView):
         _clear_mfa_lockout(user.pk)
         request.session.pop("_mfa_pending_user_id", None)
         request.session.pop("_mfa_pending_ts", None)
+        # Heavy56-D: see MFAConfirmView -- no layering.
+        request.session.pop("customer_id", None)
 
         login(request, user)
 
