@@ -3941,9 +3941,17 @@ class AdminWalletBonusView(APIView):
         # keys cannot collide with other server-minted key patterns.
         # Per-customer keys are f"{bonus_idem}:{cid}" — cap bonus_idem at 109 chars
         # so the per-customer variant never exceeds the DB max_length=120
-        # (109 + 1 colon + up to 10-digit cid = 120).  Truncation is deterministic:
-        # the same client key always yields the same namespaced key.
-        bonus_idem = f"adminbonus:{idempotency_key}"[:109] if idempotency_key else None
+        # (109 + 1 colon + up to 10-digit cid = 120).  Next85 B
+        # fresh (next84 residual): truncation collapsed distinct
+        # keys sharing the prefix into one replay lane -- refuse a
+        # key whose namespaced form exceeds the cap, hard.
+        if idempotency_key and len(
+                f"adminbonus:{idempotency_key}") > 109:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+        bonus_idem = f"adminbonus:{idempotency_key}" if idempotency_key else None
         customer_ids = request.data.get("customer_ids")
         all_customers = bool(request.data.get("all_customers"))
 
@@ -4143,12 +4151,19 @@ class AdminFundTenantView(APIView):
                 {"detail": "Amount must be between 0 and 100000."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120]
+        raw_idem = str(request.data.get("idempotency_key") or "").strip()
         # Server-namespace the caller-supplied key so a chosen value can't collide
         # with another tenant's funding (idempotency is global on the key). Prefix
         # with a server-controlled string scoped to this tenant.
+        # Next85 B: refuse a key whose namespaced form exceeds the
+        # 120 column instead of truncating it into a shared lane.
         if raw_idem:
             idempotency_key = f"adminfund:{tenant_id}:{raw_idem}"
+            if len(idempotency_key) > 120:
+                return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         else:
             # H-1: no client key — deterministic server fingerprint.
             from accounts.wallet_service import server_idempotency_fingerprint as _fp
@@ -4317,9 +4332,17 @@ class AdminCashTopupView(APIView):
             if settle_up_to < _Dec("0"):
                 return Response({"detail": "settle_up_to must not be negative."}, status=status.HTTP_400_BAD_REQUEST)
 
-        raw_idem = str(request.data.get("idempotency_key") or "").strip()[:80]
+        raw_idem = str(request.data.get("idempotency_key") or "").strip()
         if raw_idem:
-            idempotency_key = f"cashtopup:{tenant_id}:{customer_id}:{raw_idem}"[:120]
+            # Next85 B: refuse overlong instead of truncating the
+            # raw key ([:80]) and the namespaced form ([:120])
+            # into a shared replay lane.
+            idempotency_key = f"cashtopup:{tenant_id}:{customer_id}:{raw_idem}"
+            if len(idempotency_key) > 120:
+                return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         else:
             # H-1: no client key — deterministic server fingerprint.
             idempotency_key = _fp(
@@ -4452,8 +4475,17 @@ class AdminSettleCommissionView(APIView):
             return Response({"detail": "reference is required."}, status=status.HTTP_400_BAD_REQUEST)
         note = str(request.data.get("note") or "").strip()[:200]
 
-        raw_idem = str(request.data.get("idempotency_key") or "").strip()[:80]
+        raw_idem = str(request.data.get("idempotency_key") or "").strip()
         if raw_idem:
+            # Next85 B: the service namespaces this key as
+            # settle:{tenant}:{key} (plus a ":w" wallet variant)
+            # truncated to 120 -- refuse a key that would not fit
+            # untruncated instead of collapsing distinct keys.
+            if len(f"settle:{tenant_id}:{raw_idem}") > 118:
+                return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
             idempotency_key = raw_idem
         else:
             # H-1: no client key — deterministic server fingerprint.
@@ -5138,10 +5170,16 @@ class AdminCustomerCreditView(APIView):
         # Server-namespace the client key to prevent collision with server-minted
         # keys (voucher:42, earning:5, etc.) that share the same WalletTransaction
         # idempotency_key column.  Mirrors adminfund/ownertopup namespacing.
-        # Truncate to 120 after constructing the full namespaced key so that
-        # long client keys (or high-ID customers) never exceed the DB max_length.
+        # Next85 B: refuse a key whose namespaced form exceeds
+        # the 120 column instead of truncating it into a shared
+        # replay lane.
         if raw_idem:
-            idem = f"admincredit:{customer_id}:{raw_idem}"[:120]
+            idem = f"admincredit:{customer_id}:{raw_idem}"
+            if len(idem) > 120:
+                return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         else:
             # H-1: no client key — deterministic server fingerprint.
             from accounts.wallet_service import server_idempotency_fingerprint as _fp
@@ -15780,7 +15818,14 @@ class AdminDriverEarningsView(APIView):
         method = str(request.data.get("method") or "cash").strip()
         note = str(request.data.get("note") or "").strip()[:200]
         reference = str(request.data.get("reference") or "").strip()[:120]
-        idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
+        idem = str(request.data.get("idempotency_key") or "").strip() or None
+        # Next85 B: refuse overlong instead of truncating into a
+        # shared replay lane.
+        if idem and len(idem) > 120:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         if not idem:
             # H-1: no client key — deterministic server fingerprint. `reference`
             # is part of the fingerprint: two payouts with the same amount but
