@@ -5770,14 +5770,35 @@ def _compute_is_open_now(profile) -> bool:
 
 
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Great-circle distance in kilometres (Haversine formula)."""
+    """Great-circle distance in kilometres (Haversine formula).
+
+    Next85 C fresh (next84 residual): this assumed float inputs
+    at every driver/job call site -- Decimal stored coords
+    crashed it, bool coords float-coerced to 1.0/0.0, and
+    out-of-range/inf/nan coords minted a bogus distance or
+    crashed. Plain finite in-range coordinates only (Decimal
+    and plain text measure); anything else raises ValueError,
+    which the existing callers already convert to no-distance /
+    soft-pass. Boundaries and zero still measure.
+    """
     import math
+
+    from tenancy.delivery_pricing import _plain_float
+
+    coords = [_plain_float(v) for v in (lat1, lon1, lat2, lon2)]
+    if any(v is None or not math.isfinite(v) for v in coords) \
+            or not (-90.0 <= coords[0] <= 90.0
+                    and -90.0 <= coords[2] <= 90.0
+                    and -180.0 <= coords[1] <= 180.0
+                    and -180.0 <= coords[3] <= 180.0):
+        raise ValueError("unusable coordinates")
+    lat1, lon1, lat2, lon2 = coords
     R = 6371.0
     dlat = math.radians(lat2 - lat1)
     dlon = math.radians(lon2 - lon1)
     a = (math.sin(dlat / 2) ** 2
          + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2)
-    return R * 2 * math.asin(math.sqrt(a))
+    return R * 2 * math.asin(min(1.0, math.sqrt(a)))
 
 
 # The promo field reader / date coercer / windowing rule now live in menu.promos —
@@ -6505,11 +6526,18 @@ class MarketplaceView(APIView):
                     # coordinates count only when finite and in
                     # range (nan comparisons fail closed);
                     # boundaries and zero still sort.
-                    try:
-                        _plat = float(profile.lat)
-                        _plng = float(profile.lng)
-                    except (TypeError, ValueError, OverflowError):
+                    # Next85 C: a stored boolean coordinate is
+                    # not a coordinate -- float(True) sorted the
+                    # profile at 1.0 degrees.
+                    if isinstance(profile.lat, bool) \
+                            or isinstance(profile.lng, bool):
                         _plat = _plng = None
+                    else:
+                        try:
+                            _plat = float(profile.lat)
+                            _plng = float(profile.lng)
+                        except (TypeError, ValueError, OverflowError):
+                            _plat = _plng = None
                     if _plat is not None \
                             and -90.0 <= _plat <= 90.0 \
                             and -180.0 <= _plng <= 180.0:
