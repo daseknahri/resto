@@ -5567,7 +5567,13 @@ class AdminCustomerDetailView(APIView):
             _profile["phone"] = _phone
         if "email" in request.data:
             _email = (request.data["email"] or "").strip().lower()
-            if len(_email) > 254 or (_email and "@" not in _email):
+            # Next80 B fresh (next79 sibling door): profile + OTP
+            # doors apply _email_shape_ok, but this admin PATCH
+            # only checked "@" anywhere, storing "@" / "a@@b" /
+            # "alice@" / "a b@example.com" on the identity row.
+            # Same shape for a non-blank email; clearing stays
+            # allowed, before any save/audit below.
+            if _email and not _email_shape_ok(_email):
                 return Response({"detail": "Enter a valid email address."}, status=status.HTTP_400_BAD_REQUEST)
             if _email and Customer.objects.filter(email__iexact=_email).exclude(pk=c.pk).exists():
                 return Response(
@@ -6662,6 +6668,29 @@ _PUBLIC_LIST_TTL = 90  # seconds
 _PUBLIC_LIST_VER_KEY = "public_list_ver"
 
 
+def _plain_min_rating(raw):
+    """Next80 C fresh (next79 residual): ?min_rating= was parsed
+    with raw float(), so respelled text (+4.5, 04.5, 4_5,
+    Arabic-Indic digits, 4.5e0, inf, nan) filtered on a rating
+    never typed in plain form and canonicalised into the plain
+    cache lane. Plain decimal text only (digits, optional
+    fraction, no sign/leading-zero respelling); returns the
+    canonical repr string for the cache key, or None. Plain
+    forms still canonicalise ("4.50" == "4.5")."""
+    text = (raw or "").strip() if isinstance(raw, str) else ""
+    if not text or len(text) > 10:
+        return None
+    int_part, dot, frac_part = text.partition(".")
+    if not int_part.isascii() or not int_part.isdigit():
+        return None
+    if len(int_part) > 1 and int_part.startswith("0"):
+        return None
+    if dot and (not frac_part.isascii()
+                or not frac_part.isdigit()):
+        return None
+    return repr(float(text))
+
+
 def _public_list_cache_key(prefix, request):
     """Cache key from the CANONICAL filter params only.
 
@@ -6731,7 +6760,9 @@ def _public_list_cache_key(prefix, request):
     parts = [
         f"q={_text('q')}", f"city={_text('city')}", f"cuisine={_text('cuisine')}",
         f"fulfillment={fulfillment}", f"open={'1' if raw.get('open') == '1' else ''}",
-        f"min_rating={_num('min_rating', float)}",
+        # Next80 C: only plain decimal text keys the filtered
+        # lane; respelled text reads as no filter (see below).
+        f"min_rating={_plain_min_rating(raw.get('min_rating')) or ''}",
         # Next79 C: only plain tier text keys the filtered lane;
         # respelled text reads as no filter (see MarketplaceView).
         f"price_tier={_text('price_tier') if _text('price_tier') in ('1', '2', '3') else ''}",
@@ -6937,25 +6968,22 @@ class MarketplaceView(APIView):
             price_tier_raw = (request.query_params.get("price_tier") or "").strip()
             tags_raw = (request.query_params.get("tags") or "").strip()
 
-            # Heavy46 B: float()/int() parsed respelled filter
-            # text (Arabic-Indic/fullwidth/underscore/exponent)
-            # onto a rating/tier filter never typed in plain form,
-            # and NaN/Infinity rating / huge price_tier reached
-            # the SQL filter. Plain decimal text only, finite and
-            # bounded; anything else reads as absent (the existing
-            # garbage shape, cache key judged the same way).
+            # Union (heavy57 integrate): heavy46-B plain-decimal
+            # regex + finite check AND next80-C _plain_min_rating
+            # (strictly narrower: no sign/leading-zero respelling,
+            # <=10 chars, same plain forms canonicalise in the
+            # cache key above). Both guards kept; respelled/
+            # NaN/Infinity/huge text reads as no rating filter.
             import math as _math_mkt
             import re as _re_mkt
 
             min_rating = None
-            if min_rating_raw and _re_mkt.fullmatch(
-                    r"[+-]?[0-9]+(\.[0-9]+)?", min_rating_raw):
-                try:
-                    _mr = float(min_rating_raw)
-                    if _math_mkt.isfinite(_mr):
-                        min_rating = _mr
-                except ValueError:
-                    pass
+            _plain_rating = _plain_min_rating(min_rating_raw)
+            if (_plain_rating is not None and _re_mkt.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", min_rating_raw)):
+                _mr = float(_plain_rating)
+                if _math_mkt.isfinite(_mr):
+                    min_rating = _mr
 
             # Union (heavy56 integrate): next79-C exact plain
             # tier text (model choices 1/2/3) is the strict

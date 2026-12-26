@@ -1437,6 +1437,23 @@ class HappyHourSerializer(StrictModelSerializer):
         return [c.id for c in instance.categories.all()]
 
     def to_internal_value(self, data):
+        # Next80 A fresh: percent_off went through DRF IntegerField
+        # int() coercion -- 20.0, "+20", "020", "2_0" and
+        # Arabic-Indic/fullwidth digits landed as a discount never
+        # typed in plain form (days/category_ids already refuse
+        # respellings in this serializer). Real int or plain ASCII
+        # digit text (form lane) only, refused before DRF coerces.
+        if isinstance(data, dict) and "percent_off" in data:
+            _pct = data.get("percent_off")
+            _plain = isinstance(_pct, int) \
+                and not isinstance(_pct, bool)
+            if isinstance(_pct, str):
+                _plain = bool(re.fullmatch(
+                    r"0|[1-9][0-9]*", _pct.strip()))
+            if not _plain:
+                raise serializers.ValidationError(
+                    {"percent_off":
+                     "percent_off must be a plain integer."})
         # Extract category_ids before DRF processes the rest (it is not a model field).
         self._category_ids_input = None
         if "category_ids" in data:
