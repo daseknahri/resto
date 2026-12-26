@@ -2193,6 +2193,21 @@ class CustomerReservationsView(APIView):
 # ── Customer email OTP ────────────────────────────────────────────────────────
 
 
+def _email_shape_ok(email):
+    """Next79 B fresh (next78 residual): the profile door refuses a
+    non-blank email unless it is <=254 chars with exactly one @,
+    non-empty local/domain and no whitespace, but the email OTP
+    request/verify doors only checked "@" anywhere + length, so
+    "@" / "a@@b" / "alice@" / "a b@example.com" requested a code
+    and a planted verify lane could mint an identity no sibling
+    door recognises. Same shape on both OTP doors."""
+    if not email or len(email) > 254:
+        return False
+    local, sep, domain = email.partition("@")
+    return bool(sep and local and domain and "@" not in domain
+                and not any(ch.isspace() for ch in email))
+
+
 class CustomerEmailRequestView(APIView):
     """Request an OTP sent to the given email address."""
     permission_classes = [AllowAny]
@@ -2204,10 +2219,11 @@ class CustomerEmailRequestView(APIView):
         if _err is not None:
             return _err
         email = email.lower()
-        if not email or "@" not in email:
-            return Response({"detail": "A valid email address is required."}, status=status.HTTP_400_BAD_REQUEST)
-        if len(email) > 254:
-            return Response({"detail": "Email too long."}, status=status.HTTP_400_BAD_REQUEST)
+        if not _email_shape_ok(email):
+            return Response(
+                {"detail": "A valid email address is required.",
+                 "code": "invalid_email"},
+                status=status.HTTP_400_BAD_REQUEST)
 
         # OPS-5h: per-recipient toll-fraud guard (cooldown + hourly cap), independent of
         # the IP throttle. Refuse BEFORE generating/storing a code so a cooled-down or
@@ -2258,7 +2274,7 @@ class CustomerEmailVerifyView(APIView):
         # re-checked it, so a planted OTP lane keyed by such an
         # email could mint/link an identity no sibling door
         # recognises. Same door as request, before the cache.
-        if "@" not in email or len(email) > 254:
+        if not _email_shape_ok(email):
             return Response(
                 {"detail": "A valid email address is required.",
                  "code": "invalid_email"},
