@@ -473,6 +473,49 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
                         data.get(_field), bool):
                     raise serializers.ValidationError(
                         {_field: f"{_field} must be a boolean."})
+            # Next85 C fresh (next84 residual): lat/lng had no
+            # write-door validation -- 999 degrees, a bool, or a
+            # respelled coordinate stored cleanly and only the
+            # marketplace read belt kept it from sorting. Plain
+            # finite in-range coordinates or null only; absent
+            # (partial PATCH) unchanged.
+            import math as _math
+            from decimal import Decimal as _Decimal
+
+            for _field, _limit in (("lat", 90.0), ("lng", 180.0)):
+                if _field not in data:
+                    continue
+                _val = data.get(_field)
+                if _val is None:
+                    continue
+                if isinstance(_val, bool) or not isinstance(
+                        _val, (int, float, str, _Decimal)):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be a plain "
+                                 f"coordinate."})
+                if isinstance(_val, str):
+                    _text = _val.strip()
+                    _body = _text[1:] if _text[:1] in "+-" \
+                        else _text
+                    if not _text.isascii() \
+                            or _body.count(".") > 1 \
+                            or not _body.replace(
+                                ".", "", 1).isdigit():
+                        raise serializers.ValidationError(
+                            {_field: f"{_field} must be a plain "
+                                     f"coordinate."})
+                    _val = _text
+                try:
+                    _num = float(_val)
+                except (TypeError, ValueError, OverflowError):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be a plain "
+                                 f"coordinate."})
+                if not _math.isfinite(_num) \
+                        or not (-_limit <= _num <= _limit):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be between "
+                                 f"-{_limit:g} and {_limit:g}."})
         return super().to_internal_value(data)
 
     def get_capabilities(self, obj) -> dict:
