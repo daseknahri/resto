@@ -151,7 +151,18 @@ def _strict_text_value(data, key, limit):
         return None, Response(
             {"detail": f"{key} must be a string.", "code": f"bad_{key}"},
             status=status.HTTP_400_BAD_REQUEST)
-    return raw.strip()[:limit], None
+    # Next88 B fresh (next87 residual): overlong text truncated
+    # to the cap -- name/label/message stored as different text,
+    # an overlong password cut before check/set. Refuse instead;
+    # exact caps still pass.
+    text = raw.strip()
+    if len(text) > limit:
+        return None, Response(
+            {"detail": f"{key} must be {limit} characters "
+                       "or fewer.",
+             "code": f"bad_{key}"},
+            status=status.HTTP_400_BAD_REQUEST)
+    return text, None
 
 
 def _strict_capped_text(data, key, limit, default=""):
@@ -4646,7 +4657,12 @@ class AdminTenantCustomerLinkView(APIView):
                 {"detail": "This restaurant already has a linked partner customer. Unlink it first to change the link."},
                 status=status.HTTP_409_CONFLICT,
             )
-        note = str(request.data.get("note") or "").strip()[:200]
+        # Next88 B fresh (next87 residual): note truncated
+        # [:200] into the audited link record. Refuse overlong.
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200)
+        if _note_err is not None:
+            return _note_err
         try:
             link = _Link.objects.create(
                 tenant_id=tenant.id,
@@ -14809,6 +14825,15 @@ class DeliveryRatingView(APIView):
             return Response({"detail": "note must be a string.",
                              "code": "bad_note"},
                             status=status.HTTP_400_BAD_REQUEST)
+        # Next88 B fresh (next87 residual): note truncated
+        # [:200] into the audited rating record. Refuse overlong
+        # before any lookup.
+        if isinstance(_note_raw, str) \
+                and len(_note_raw.strip()) > 200:
+            return Response(
+                {"detail": "note must be 200 characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
         # Next40 C carried: role str()-coerced garbage and fell
         # through as an unknown role instead of refusing.
         _role_raw = request.data.get("role")
@@ -14854,7 +14879,7 @@ class DeliveryRatingView(APIView):
             score = None
         if score is None or not 1 <= score <= 5:
             return Response({"detail": "score must be an integer 1–5."}, status=status.HTTP_400_BAD_REQUEST)
-        note = str(request.data.get("note") or "").strip()[:200]
+        note = (_note_raw or "").strip()
 
         from datetime import datetime as _dt_rating
 
