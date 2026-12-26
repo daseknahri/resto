@@ -141,7 +141,8 @@
         <p class="flex-1 text-sm text-red-300">{{ t('superAppHub.resumeLoadFailed') }}</p>
         <button
           type="button"
-          class="shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10 ui-press"
+          class="shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10 ui-press disabled:opacity-50"
+          :disabled="activityLoading"
           @click="retryActivity"
         >{{ t('common.retry') }}</button>
       </div>
@@ -180,7 +181,9 @@
         <p class="flex-1 text-sm text-red-300">{{ t('superAppHub.orderAgainLoadFailed') }}</p>
         <button
           type="button"
-          class="shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10 ui-press"
+          class="shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10 ui-press disabled:opacity-50"
+          :disabled="recentRestaurantsLoading"
+          :aria-busy="recentRestaurantsLoading"
           @click="fetchRecentRestaurants"
         >{{ t('common.retry') }}</button>
       </div>
@@ -238,7 +241,9 @@
         <p class="flex-1 text-sm text-red-300">{{ t('superAppHub.businessesLoadFailed') }}</p>
         <button
           type="button"
-          class="shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10 ui-press"
+          class="shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10 ui-press disabled:opacity-50"
+          :disabled="myBusinessesLoading"
+          :aria-busy="myBusinessesLoading"
           @click="fetchMyBusinesses"
         >{{ t('common.retry') }}</button>
       </div>
@@ -255,7 +260,8 @@
         <p class="flex-1 text-sm text-red-300">{{ t('superAppHub.servicesLoadFailed') }}</p>
         <button
           type="button"
-          class="shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10 ui-press"
+          class="shrink-0 rounded-lg border border-red-500/40 px-3 py-1 text-xs font-semibold text-red-300 hover:bg-red-500/10 ui-press disabled:opacity-50"
+          :disabled="activityLoading"
           @click="retryActivity"
         >{{ t('common.retry') }}</button>
       </div>
@@ -354,7 +360,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import AppIcon from '../components/AppIcon.vue';
 import CustomerAuthModal from '../components/CustomerAuthModal.vue';
@@ -384,6 +390,7 @@ const {
   loading: activityLoading,
   errors: activityErrors,
   load: loadActivity,
+  reset: resetActivity,
 } = useCustomerActivity();
 
 // A-28: retry the activity sources (force reload — a total failure never marks
@@ -510,33 +517,56 @@ const hasMoreResumeCards = computed(() => resumeAllCards.value.length > resumeCa
 
 const recentRestaurants = ref([]);
 const recentRestaurantsError = ref(false);
+const recentRestaurantsLoading = ref(false);
+// Heavy58-A: retry had no busy lock or sequence guard — the error (and
+// its retry button) vanished at click, a queued second activation
+// double-fired, and a stale response could overwrite the newer rail or
+// land under the next customer after an identity switch. The error
+// stays visible (retry disabled) while a retry flies.
+let recentSeq = 0;
 
 const fetchRecentRestaurants = async () => {
-  // A-28: the "Order again" rail used to fail silently (empty rail, no retry).
-  recentRestaurantsError.value = false;
+  if (recentRestaurantsLoading.value) return;
+  const seq = ++recentSeq;
+  recentRestaurantsLoading.value = true;
   try {
+    // A-28: the "Order again" rail used to fail silently (empty rail, no retry).
     const { data } = await api.get('/customer/orders/all/?page=1');
+    if (seq !== recentSeq) return;
     const seen = new Set();
     recentRestaurants.value = (data.orders || [])
       .filter((o) => o.restaurant_slug && o.status === 'completed' && !seen.has(o.restaurant_slug) && seen.add(o.restaurant_slug))
       .slice(0, 3);
+    recentRestaurantsError.value = false;
   } catch {
+    if (seq !== recentSeq) return;
     recentRestaurantsError.value = true;
+  } finally {
+    if (seq === recentSeq) recentRestaurantsLoading.value = false;
   }
 };
 
 // ── My businesses (flywheel) — ordered-from + explicitly followed ─────────────
 const myBusinesses = ref([]);
 const myBusinessesError = ref(false);
+const myBusinessesLoading = ref(false);
+let businessesSeq = 0;
 
 const fetchMyBusinesses = async () => {
-  // A-28: same as the "Order again" rail — surface the failure with a retry.
-  myBusinessesError.value = false;
+  if (myBusinessesLoading.value) return;
+  const seq = ++businessesSeq;
+  myBusinessesLoading.value = true;
   try {
+    // A-28: same as the "Order again" rail — surface the failure with a retry.
     const { data } = await api.get('/customer/businesses/');
+    if (seq !== businessesSeq) return;
     myBusinesses.value = data.businesses || [];
+    myBusinessesError.value = false;
   } catch {
+    if (seq !== businessesSeq) return;
     myBusinessesError.value = true;
+  } finally {
+    if (seq === businessesSeq) myBusinessesLoading.value = false;
   }
 };
 const followBusy = ref(new Set());
@@ -563,15 +593,41 @@ const toggleFollow = async (b) => {
   }
 };
 
-onMounted(async () => {
-  await customerStore.fetchCustomer();
-  if (!customerStore.isAuthenticated) return;
+// Heavy58-A: rails were loaded once on mount for whoever was signed in
+// then — signing in from the hub modal never loaded them, and a
+// sign-out/identity switch left the previous customer's rails (and
+// their in-flight responses) to land under the next customer. Sync on
+// identity: clear + invalidate everything, then load for the new id.
+let railsIdentity; // undefined = not synced yet
+const loadRails = async () => {
   await loadActivity();
   pushAutoRestore();
   // Fetch recent cross-restaurant order history to surface "Order again" shortcuts.
   await fetchRecentRestaurants();
   // "My businesses" — the durable relationship rail (ordered-from + explicitly followed).
   await fetchMyBusinesses();
+};
+const syncRailsIdentity = () => {
+  const id = customerStore.customer?.id ?? null;
+  if (id === railsIdentity) return;
+  railsIdentity = id;
+  resetActivity();
+  recentSeq += 1;
+  recentRestaurants.value = [];
+  recentRestaurantsError.value = false;
+  recentRestaurantsLoading.value = false;
+  businessesSeq += 1;
+  myBusinesses.value = [];
+  myBusinessesError.value = false;
+  myBusinessesLoading.value = false;
+  followBusy.value = new Set();
+  if (id !== null) loadRails();
+};
+watch(() => customerStore.customer?.id ?? null, syncRailsIdentity);
+
+onMounted(async () => {
+  await customerStore.fetchCustomer();
+  syncRailsIdentity();
 });
 
 // Full literal Tailwind class strings per accent — never computed by string concat
