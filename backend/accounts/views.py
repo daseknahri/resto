@@ -13610,8 +13610,15 @@ class DriverJobStatusUpdateView(APIView):
         # audited note, and a cash_short_reason list repr passed the
         # >=3-char short-cash gate. Optional text must be text,
         # refused before the row lock like the other strict lanes.
+        # Next89 C fresh (next88 residual): gps/release
+        # reasons were read through _override_text, which
+        # truncates [:300] and ignores non-text -- an overlong
+        # audited reason stored cut, a list counted as no
+        # override. Same early belt as the other reason keys.
         for _text_key in ("failure_note", "return_reason", "reason",
-                          "cash_short_reason"):
+                          "cash_short_reason",
+                          "gps_override_reason", "override_reason",
+                          "release_reason"):
             _text_raw = request.data.get(_text_key)
             if _text_raw is not None and not isinstance(_text_raw, str):
                 return Response(
@@ -15972,6 +15979,19 @@ class AdminDriverEarningsView(APIView):
             request.data, "reference", 120)
         if _ref_err is not None:
             return _ref_err
+        # Next89 C fresh (next88 residual): payout method was
+        # uncapped -- an overlong unknown method settled as
+        # cash (service normalisation) but entered the server
+        # fingerprint verbatim, minting distinct replay lanes
+        # for the same cash settlement. Column cap (16) only.
+        _raw_method = request.data.get("method")
+        if isinstance(_raw_method, str) \
+                and len(_raw_method.strip()) > 16:
+            return Response(
+                {"detail": "method must be 16 characters "
+                           "or fewer.",
+                 "code": "bad_method"},
+                status=status.HTTP_400_BAD_REQUEST)
         if not Customer.objects.filter(pk=driver_id, is_driver=True).exists():
             return Response({"detail": "Driver not found."}, status=status.HTTP_404_NOT_FOUND)
 
