@@ -40,33 +40,33 @@
         <div class="grid gap-3 sm:grid-cols-2">
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("signup.restaurantName") }}
-            <input v-model.trim="form.restaurant_name" type="text" class="ui-input mt-1" required autocomplete="organization" :aria-invalid="errors.restaurant_name ? 'true' : undefined" :aria-describedby="errors.restaurant_name ? 'signup-restaurant-error' : undefined" @input="clearError('restaurant_name')" />
+            <input v-model.trim="form.restaurant_name" type="text" class="ui-input mt-1" :disabled="submitting" required autocomplete="organization" :aria-invalid="errors.restaurant_name ? 'true' : undefined" :aria-describedby="errors.restaurant_name ? 'signup-restaurant-error' : undefined" @input="clearError('restaurant_name')" />
             <p v-if="errors.restaurant_name" id="signup-restaurant-error" class="text-xs text-red-300" role="alert">{{ errors.restaurant_name }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("signup.ownerName") }}
-            <input v-model.trim="form.owner_name" type="text" class="ui-input mt-1" autocomplete="name" :aria-invalid="errors.owner_name ? 'true' : undefined" :aria-describedby="errors.owner_name ? 'signup-owner-error' : undefined" @input="clearError('owner_name')" />
+            <input v-model.trim="form.owner_name" type="text" class="ui-input mt-1" :disabled="submitting" autocomplete="name" :aria-invalid="errors.owner_name ? 'true' : undefined" :aria-describedby="errors.owner_name ? 'signup-owner-error' : undefined" @input="clearError('owner_name')" />
             <p v-if="errors.owner_name" id="signup-owner-error" class="text-xs text-red-300" role="alert">{{ errors.owner_name }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("common.email") }}
-            <input v-model.trim="form.email" type="email" class="ui-input mt-1" autocomplete="email" inputmode="email" spellcheck="false" :aria-invalid="errors.email ? 'true' : undefined" :aria-describedby="errors.email ? 'signup-email-error' : undefined" @input="clearError('email')" />
+            <input v-model.trim="form.email" type="email" class="ui-input mt-1" :disabled="submitting" autocomplete="email" inputmode="email" spellcheck="false" :aria-invalid="errors.email ? 'true' : undefined" :aria-describedby="errors.email ? 'signup-email-error' : undefined" @input="clearError('email')" />
             <p v-if="errors.email" id="signup-email-error" class="text-xs text-red-300" role="alert">{{ errors.email }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("leadCapture.phoneWhatsapp") }}
-            <input v-model.trim="form.phone" type="tel" class="ui-input mt-1" placeholder="+212..." autocomplete="tel" inputmode="tel" :aria-invalid="errors.phone ? 'true' : undefined" :aria-describedby="errors.phone ? 'signup-phone-error' : undefined" @input="clearError('phone')" />
+            <input v-model.trim="form.phone" type="tel" class="ui-input mt-1" :disabled="submitting" placeholder="+212..." autocomplete="tel" inputmode="tel" :aria-invalid="errors.phone ? 'true' : undefined" :aria-describedby="errors.phone ? 'signup-phone-error' : undefined" @input="clearError('phone')" />
             <p v-if="errors.phone" id="signup-phone-error" class="text-xs text-red-300" role="alert">{{ errors.phone }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("signup.password") }}
-            <input v-model="form.password" type="password" class="ui-input mt-1" autocomplete="new-password" :aria-invalid="errors.password ? 'true' : undefined" :aria-describedby="errors.password ? 'signup-password-error signup-password-hint' : 'signup-password-hint'" @input="clearError('password')" />
+            <input v-model="form.password" type="password" class="ui-input mt-1" :disabled="submitting" autocomplete="new-password" :aria-invalid="errors.password ? 'true' : undefined" :aria-describedby="errors.password ? 'signup-password-error signup-password-hint' : 'signup-password-hint'" @input="clearError('password')" />
             <span id="signup-password-hint" class="text-xs text-slate-500">{{ t("signup.passwordHint") }}</span>
             <p v-if="errors.password" id="signup-password-error" class="text-xs text-red-300" role="alert">{{ errors.password }}</p>
           </label>
           <label class="space-y-1 text-sm text-slate-200">
             {{ t("signup.slug") }}
-            <input v-model.trim="form.slug" type="text" class="ui-input mt-1" autocomplete="off" spellcheck="false" :aria-invalid="errors.slug ? 'true' : undefined" :aria-describedby="errors.slug ? 'signup-slug-error signup-slug-hint' : 'signup-slug-hint'" @input="clearError('slug')" />
+            <input v-model.trim="form.slug" type="text" class="ui-input mt-1" :disabled="submitting" autocomplete="off" spellcheck="false" :aria-invalid="errors.slug ? 'true' : undefined" :aria-describedby="errors.slug ? 'signup-slug-error signup-slug-hint' : 'signup-slug-hint'" @input="clearError('slug')" />
             <span id="signup-slug-hint" class="text-xs text-slate-500">{{ t("signup.slugHint") }}</span>
             <p v-if="errors.slug" id="signup-slug-error" class="text-xs text-red-300" role="alert">{{ errors.slug }}</p>
           </label>
@@ -77,7 +77,7 @@
              corrected later in onboarding. -->
         <label class="block space-y-1 text-sm text-slate-200">
           {{ t("stepPublish.businessTypeLabel") }}
-          <select id="signup-business-type" v-model="form.business_type" class="ui-input mt-1" :aria-invalid="errors.business_type ? 'true' : undefined" :aria-describedby="errors.business_type ? 'signup-business-type-error' : undefined" @change="clearError('business_type')">
+          <select id="signup-business-type" v-model="form.business_type" class="ui-input mt-1" :disabled="submitting" :aria-invalid="errors.business_type ? 'true' : undefined" :aria-describedby="errors.business_type ? 'signup-business-type-error' : undefined" @change="clearError('business_type')">
           <option value="restaurant">{{ t("stepPublish.businessTypeRestaurant") }}</option>
           <option value="cafe">{{ t("stepPublish.businessTypeCafe") }}</option>
           <option value="bakery">{{ t("stepPublish.businessTypeBakery") }}</option>
@@ -93,17 +93,17 @@
 
         <fieldset class="grid gap-3 sm:grid-cols-3">
           <legend class="mb-2 text-sm text-slate-200">{{ t("common.plan") }}</legend>
-          <button type="button" class="ui-selection-card p-4 text-start disabled:cursor-not-allowed disabled:opacity-50" :data-active="form.plan_code === 'basic'" :aria-pressed="form.plan_code === 'basic'" :disabled="!planSellable('basic')" :aria-disabled="!planSellable('basic')" @click="form.plan_code = 'basic'">
+          <button type="button" class="ui-selection-card p-4 text-start disabled:cursor-not-allowed disabled:opacity-50" :data-active="form.plan_code === 'basic'" :aria-pressed="form.plan_code === 'basic'" :disabled="submitting || !planSellable('basic')" :aria-disabled="submitting || !planSellable('basic')" @click="form.plan_code = 'basic'">
             <p class="text-sm font-semibold text-white">{{ planOptionLabel("basic", t("leadCapture.planNameBasic")) }}</p>
             <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planBasic") }}</p>
             <span v-if="planBadge('basic')" class="mt-2 inline-block rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">{{ planBadge('basic') }}</span>
           </button>
-          <button type="button" class="ui-selection-card p-4 text-start disabled:cursor-not-allowed disabled:opacity-50" :data-active="form.plan_code === 'growth'" :aria-pressed="form.plan_code === 'growth'" :disabled="!planSellable('growth')" :aria-disabled="!planSellable('growth')" @click="form.plan_code = 'growth'">
+          <button type="button" class="ui-selection-card p-4 text-start disabled:cursor-not-allowed disabled:opacity-50" :data-active="form.plan_code === 'growth'" :aria-pressed="form.plan_code === 'growth'" :disabled="submitting || !planSellable('growth')" :aria-disabled="submitting || !planSellable('growth')" @click="form.plan_code = 'growth'">
             <p class="text-sm font-semibold text-white">{{ planOptionLabel("growth", t("leadCapture.planNameGrowth")) }}</p>
             <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planGrowth") }}</p>
             <span v-if="planBadge('growth')" class="mt-2 inline-block rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">{{ planBadge('growth') }}</span>
           </button>
-          <button type="button" class="ui-selection-card p-4 text-start disabled:cursor-not-allowed disabled:opacity-50" :data-active="form.plan_code === 'pro'" :aria-pressed="form.plan_code === 'pro'" :disabled="!planSellable('pro')" :aria-disabled="!planSellable('pro')" @click="form.plan_code = 'pro'">
+          <button type="button" class="ui-selection-card p-4 text-start disabled:cursor-not-allowed disabled:opacity-50" :data-active="form.plan_code === 'pro'" :aria-pressed="form.plan_code === 'pro'" :disabled="submitting || !planSellable('pro')" :aria-disabled="submitting || !planSellable('pro')" @click="form.plan_code = 'pro'">
             <p class="text-sm font-semibold text-white">{{ planOptionLabel("pro", t("leadCapture.planNamePro")) }}</p>
             <p class="mt-1 text-xs text-slate-400">{{ t("leadCapture.planPro") }}</p>
             <span v-if="planBadge('pro')" class="mt-2 inline-block rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">{{ planBadge('pro') }}</span>
@@ -118,7 +118,7 @@
         </div>
         <div v-if="pricingLoaded && !anySellable" role="alert" class="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3 py-2.5">
           <p class="flex-1 text-sm text-amber-200">{{ t("signup.pricingUnavailable") }}</p>
-          <button type="button" data-testid="pricing-retry" class="ui-btn-outline px-3 py-1.5 text-xs" @click="loadPricing">{{ t("common.retry") }}</button>
+          <button type="button" data-testid="pricing-retry" class="ui-btn-outline px-3 py-1.5 text-xs" :disabled="submitting" @click="loadPricing()">{{ t("common.retry") }}</button>
         </div>
         <p v-if="submitError" role="alert" class="text-sm text-red-300">{{ submitError }}</p>
         <button type="submit" :disabled="submitting || !planSellable(form.plan_code)" :aria-busy="submitting" class="ui-btn-primary ui-touch-target inline-flex items-center gap-2 disabled:opacity-60">
@@ -210,10 +210,20 @@ const successAmount = computed(() =>
 const successCurrency = computed(() =>
   created.value?.billing?.current_invoice?.currency
   || created.value?.billing?.currency || "MAD");
-const loadPricing = async () => {
-  livePricing.value = await fetchPlanPricing();
+// Heavy57-A: sequence-guarded pricing load — a slow first load
+// (mount) resolving after a retry overwrote the newer sellability,
+// and a load landing mid-signup reselected the plan under the
+// submitted payload. Only the latest load applies, and reselection
+// is skipped while submitting unless the caller forces it (the
+// plan_unavailable refresh after a refused signup).
+let _pricingSeq = 0;
+const loadPricing = async (forceReselect = false) => {
+  const seq = ++_pricingSeq;
+  const pricing = await fetchPlanPricing();
+  if (seq !== _pricingSeq) return;
+  livePricing.value = pricing;
   pricingLoaded.value = true;
-  ensureSellableSelection();
+  if (!submitting.value || forceReselect) ensureSellableSelection();
 };
 const ensureSellableSelection = () => {
   if (!pricingLoaded.value || planSellable(form.plan_code)) return;
@@ -251,6 +261,9 @@ const clearError = (field) => {
   if (errors[field]) errors[field] = "";
 };
 const applyPlanFromQuery = () => {
+  // Heavy57-A: a route-query change during signup must not flip the
+  // plan/business type under the submitted payload.
+  if (submitting.value) return;
   const requested = String(route.query.plan || "").toLowerCase();
   if (requested === "starter" || requested === "basic") form.plan_code = "basic";
   if (requested === "growth" || requested === "online_ordering") form.plan_code = "growth";
@@ -279,7 +292,11 @@ const validate = () => {
   return valid;
 };
 const submit = async () => {
-  if (!validate() || submitting.value) return;
+  // Heavy57-A: refuse re-entry before validate() — Enter-repeat
+  // during the POST re-validated the (possibly autofill-cleared)
+  // form and painted fresh field errors over the in-flight signup.
+  if (submitting.value || created.value) return;
+  if (!validate()) return;
   submitting.value = true;
   submitError.value = "";
   try {
@@ -312,7 +329,7 @@ const submit = async () => {
       errors[mapped.field] = t(mapped.key);
     } else if (mapped) {
       submitError.value = t(mapped.key);
-      if (data.code === "plan_unavailable") await loadPricing();
+      if (data.code === "plan_unavailable") await loadPricing(true);
     } else if (!data.errors) {
       submitError.value = t("signup.failed");
     }

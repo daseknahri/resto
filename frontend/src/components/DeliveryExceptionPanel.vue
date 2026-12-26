@@ -47,19 +47,20 @@
         type="button"
         class="ui-touch-target min-h-[44px] rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-200 disabled:opacity-50"
         :disabled="acting"
-        @click="emit('action', 'confirm_return', { outcome: 'refund_cancel' })"
+        @click="confirmReturn('refund_cancel')"
       >{{ t('dailyReady.returnedConfirmRefund') }}</button>
       <button
         type="button"
         class="ui-touch-target min-h-[44px] rounded-full border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-[11px] font-semibold text-sky-200 disabled:opacity-50"
         :disabled="acting"
-        @click="emit('action', 'confirm_return', { outcome: 'redispatch' })"
+        @click="confirmReturn('redispatch')"
       >{{ t('dailyReady.returnedConfirmRedispatch') }}</button>
     </div>
 
     <!-- Frozen: reassign (picker + food-transfer note) or fail with reason -->
     <div v-else class="space-y-2">
       <DriverAssignPicker
+        :disabled="acting"
         :load-url="mode === 'admin' ? '/admin/drivers/' : '/owner/drivers/'"
         :assign-url="assignUrl"
         :assign-body="{ action: 'resolve_frozen_reassign' }"
@@ -115,14 +116,34 @@ const assignUrl = computed(() =>
     : `/owner/orders/${props.orderId}/delivery-action/`,
 );
 
+// Heavy57-A: handler-level acting guard (a queued double-tap can
+// land after `acting` flips, past the disabled attribute).
+const confirmReturn = (outcome) => {
+  if (props.acting || props.job?.status !== 'returned' || returnResolved.value) return;
+  emit('action', 'confirm_return', { outcome });
+};
+
+let _prompting = false;
 const failFrozen = async () => {
-  const reason = await prompt({
+  // Heavy57-A: one prompt only, and the confirmed reason is dropped
+  // if a parent action started or the job switched while the prompt
+  // was open (it would otherwise fail the wrong/new job).
+  if (props.acting || _prompting) return;
+  _prompting = true;
+  const jobId = props.job?.id;
+  let reason;
+  try {
+    reason = await prompt({
     title: t('dailyReady.frozenFailReasonTitle'),
     required: true,
     danger: true,
-    confirmLabel: t('dailyReady.frozenFail'),
-  });
+      confirmLabel: t('dailyReady.frozenFail'),
+    });
+  } finally {
+    _prompting = false;
+  }
   if (reason === null || !String(reason).trim()) return;
+  if (props.acting || props.job?.id !== jobId || props.job?.status !== 'frozen') return;
   emit('action', 'resolve_frozen_fail', { reason: String(reason).trim() });
 };
 </script>

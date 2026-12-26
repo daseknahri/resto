@@ -90,22 +90,37 @@ const _recentlyDismissed = () => {
 // Gate: only soft-ask when push is supported, the OS prompt has never been
 // answered (permission === 'default'), the deployment has push enabled, and the
 // user hasn't recently dismissed this sheet. Mirrors the blueprint's contract.
+// Heavy57-A: in-flight guard — two concurrent maybeShow calls both
+// passed the visible check and double-checked/double-focused.
+let _showing = false;
 const maybeShow = async () => {
-  if (visible.value) return;
+  if (visible.value || _showing) return;
   if (!supported) return;
   if (permission.value !== "default") return;
   if (_recentlyDismissed()) return;
-  // Confirm the deployment actually has VAPID push configured before nudging.
-  const enabled = await checkEnabled();
-  if (!enabled) return;
-  // Re-check permission — checkEnabled awaited a round-trip.
-  if (permission.value !== "default") return;
-  visible.value = true;
-  await nextTick();
-  sheetRef.value?.focus?.();
+  _showing = true;
+  try {
+    // Confirm the deployment actually has VAPID push configured before nudging.
+    const enabled = await checkEnabled();
+    if (!enabled) return;
+    // Re-check permission + dismissal — checkEnabled awaited a
+    // round-trip and another surface may have recorded a dismissal.
+    if (permission.value !== "default") return;
+    if (_recentlyDismissed()) return;
+    visible.value = true;
+    await nextTick();
+    sheetRef.value?.focus?.();
+  } finally {
+    _showing = false;
+  }
 };
 
 const dismiss = () => {
+  // Heavy57-A: backdrop/Escape stayed live during subscribe (only
+  // the buttons disabled) — dismissing mid-accept hid the sheet and
+  // wrote the 30-day cooldown under the OS prompt. accept() clears
+  // `accepting` before its own dismiss, so it still closes.
+  if (accepting.value) return;
   visible.value = false;
   try {
     localStorage.setItem(_DISMISS_KEY, String(Date.now()));
