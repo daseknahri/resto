@@ -38,6 +38,7 @@
               <input
                 id="activate-token-input"
                 v-model="token"
+                :disabled="store.submitting"
                 type="text"
                 autocomplete="one-time-code"
                 class="ui-input"
@@ -57,6 +58,7 @@
               <input
                 id="activate-password-input"
                 v-model="password"
+                :disabled="store.submitting"
                 type="password"
                 autocomplete="new-password"
                 class="ui-input"
@@ -77,6 +79,7 @@
               <input
                 id="activate-confirm-input"
                 v-model="confirmPassword"
+                :disabled="store.submitting"
                 type="password"
                 autocomplete="new-password"
                 class="ui-input"
@@ -215,6 +218,10 @@ onMounted(() => {
 });
 
 const submit = async () => {
+  // Heavy55-A: Enter-repeat / double submit re-posted /activate/
+  // while the first was in flight (button disabled, form was not) —
+  // the second could error token-used over the first's success.
+  if (store.submitting) return;
   fieldErrors.token = "";
   fieldErrors.password = "";
   fieldErrors.confirm = "";

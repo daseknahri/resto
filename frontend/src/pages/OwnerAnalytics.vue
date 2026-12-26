@@ -373,15 +373,18 @@ const analyticsExporting = ref(false);
 const exportAnalyticsCsv = async () => {
   if (analyticsExporting.value) return;
   analyticsExporting.value = true;
+  // Heavy55-A: capture the period — switching it mid-export renamed
+  // the file to a period the CSV does not contain.
+  const daysSnap = insightsPeriod.value;
   try {
     const resp = await api.get("/owner/analytics/export/", {
-      params: { days: insightsPeriod.value },
+      params: { days: daysSnap },
       responseType: "blob",
     });
     const url = URL.createObjectURL(new Blob([resp.data]));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `analytics-${insightsPeriod.value}d.csv`;
+    a.download = `analytics-${daysSnap}d.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

@@ -18,6 +18,7 @@
         :aria-checked="mode === 'settle'"
         class="ui-press ui-touch-target flex-1 rounded-lg border px-3 py-2 text-xs font-semibold"
         :class="mode === 'settle' ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200' : 'border-slate-700 text-slate-300'"
+        :disabled="busy"
         @click="mode = 'settle'"
       >{{ t('dailyReady.adminSettleModeSettle') }}</button>
       <button
@@ -26,6 +27,7 @@
         :aria-checked="mode === 'topup'"
         class="ui-press ui-touch-target flex-1 rounded-lg border px-3 py-2 text-xs font-semibold"
         :class="mode === 'topup' ? 'border-amber-500/60 bg-amber-500/15 text-amber-200' : 'border-slate-700 text-slate-300'"
+        :disabled="busy"
         @click="mode = 'topup'"
       >{{ t('dailyReady.adminSettleModeTopup') }}</button>
     </div>
@@ -33,7 +35,7 @@
     <div class="grid gap-3 sm:grid-cols-2">
       <label class="block space-y-1">
         <span class="text-xs font-medium text-slate-400">{{ t('dailyReady.adminSettleTenant') }}</span>
-        <select v-model="tenantId" class="ui-input w-full text-sm">
+        <select v-model="tenantId" class="ui-input w-full text-sm" :disabled="busy">
           <option value="">{{ t('dailyReady.adminSettleSelectTenant') }}</option>
           <option v-for="tn in tenants" :key="tn.id" :value="String(tn.id)">
             {{ tn.name || tn.slug || ('#' + tn.id) }} (#{{ tn.id }})
@@ -42,18 +44,18 @@
       </label>
       <label class="block space-y-1">
         <span class="text-xs font-medium text-slate-400">{{ t('dailyReady.adminSettleAmount') }}</span>
-        <input v-model.trim="amount" type="number" step="0.01" min="0" inputmode="decimal" class="ui-input w-full text-sm" :aria-invalid="errorField === 'amount' ? 'true' : undefined" :aria-describedby="errorField === 'amount' ? 'admin-settle-error' : undefined" @input="clearFieldError('amount')" />
+        <input v-model.trim="amount" type="number" step="0.01" min="0" inputmode="decimal" class="ui-input w-full text-sm" :disabled="busy" :aria-invalid="errorField === 'amount' ? 'true' : undefined" :aria-describedby="errorField === 'amount' ? 'admin-settle-error' : undefined" @input="clearFieldError('amount')" />
         <span v-if="mode === 'settle'" class="block text-[11px] text-slate-500">{{ t('dailyReady.adminSettleAmountHint') }}</span>
       </label>
       <label class="block space-y-1">
         <span class="text-xs font-medium text-slate-400">
           {{ mode === 'topup' ? t('dailyReady.adminTopupReceipt') : t('dailyReady.adminSettleReference') }}
         </span>
-        <input v-model.trim="reference" type="text" maxlength="120" class="ui-input w-full text-sm" />
+        <input v-model.trim="reference" type="text" maxlength="120" class="ui-input w-full text-sm" :disabled="busy" />
       </label>
       <label v-if="mode === 'topup'" class="block space-y-1">
         <span class="text-xs font-medium text-slate-400">{{ t('dailyReady.adminTopupReceivedAt') }}</span>
-        <input v-model="receivedAt" type="datetime-local" class="ui-input w-full text-sm" :aria-invalid="errorField === 'receivedAt' ? 'true' : undefined" :aria-describedby="errorField === 'receivedAt' ? 'admin-settle-error' : undefined" @input="clearFieldError('receivedAt')" />
+        <input v-model="receivedAt" type="datetime-local" class="ui-input w-full text-sm" :disabled="busy" :aria-invalid="errorField === 'receivedAt' ? 'true' : undefined" :aria-describedby="errorField === 'receivedAt' ? 'admin-settle-error' : undefined" @input="clearFieldError('receivedAt')" />
       </label>
     </div>
 
@@ -119,18 +121,28 @@ const submit = async () => {
     errorField.value = 'amount';
     return;
   }
-  if (mode.value === 'topup' && receivedAt.value && new Date(receivedAt.value) > new Date()) {
+  // Heavy55-A: capture the whole payload the confirm names and arm
+  // busy BEFORE the dialog — a double click opened two dialogs and
+  // both POSTed, and edits while the dialog was open silently
+  // changed the tenant/mode/reference actually submitted.
+  const modeSnap = mode.value;
+  const tenantSnap = tenantId.value;
+  const referenceSnap = reference.value;
+  const receivedAtSnap = receivedAt.value;
+  if (modeSnap === 'topup' && receivedAtSnap && new Date(receivedAtSnap) > new Date()) {
     error.value = t('dailyReady.adminTopupFuture');
     errorField.value = 'receivedAt';
     return;
   }
-  const tenantName = props.tenants.find((tn) => String(tn.id) === tenantId.value)?.name
-    || props.tenants.find((tn) => String(tn.id) === tenantId.value)?.slug
-    || `#${tenantId.value}`;
+  const tenantName = props.tenants.find((tn) => String(tn.id) === tenantSnap)?.name
+    || props.tenants.find((tn) => String(tn.id) === tenantSnap)?.slug
+    || `#${tenantSnap}`;
+  busy.value = true;
+  try {
   const ok = await confirm({
     title: t('dailyReady.adminSettleConfirmTitle'),
     body: t('dailyReady.adminSettleConfirmBody', {
-      mode: mode.value === 'topup' ? t('dailyReady.adminSettleModeTopup') : t('dailyReady.adminSettleModeSettle'),
+      mode: modeSnap === 'topup' ? t('dailyReady.adminSettleModeTopup') : t('dailyReady.adminSettleModeSettle'),
       tenant: tenantName,
       amount: amountNum === null ? t('dailyReady.adminSettleAmountHint') : fmtMoney(amountNum),
     }),
@@ -141,34 +153,34 @@ const submit = async () => {
   // Bind the key to this exact payload: an exact retry reuses it, but
   // editing mode/tenant/amount/reference/date after a failure is a NEW
   // money movement and must not replay under the old key.
-  const fingerprint = JSON.stringify([mode.value, tenantId.value, amountNum, reference.value, receivedAt.value]);
+  const fingerprint = JSON.stringify([modeSnap, tenantSnap, amountNum, referenceSnap, receivedAtSnap]);
   if (!idemKey || fingerprint !== idemFingerprint) {
     idemKey = newIdempotencyKey();
     idemFingerprint = fingerprint;
   }
-  busy.value = true;
-  try {
-    if (mode.value === 'topup') {
+    if (modeSnap === 'topup') {
       await api.post('/admin/wallet/cash-topup/', {
-        tenant_id: Number(tenantId.value),
+        tenant_id: Number(tenantSnap),
         amount: amountNum.toFixed(2),
         currency: 'MAD',
-        receipt_reference: reference.value,
-        received_at: new Date(receivedAt.value).toISOString(),
+        receipt_reference: referenceSnap,
+        received_at: new Date(receivedAtSnap).toISOString(),
         idempotency_key: idemKey,
       });
     } else {
       await api.post('/admin/wallet/settle-commission/', {
-        tenant_id: Number(tenantId.value),
+        tenant_id: Number(tenantSnap),
         ...(amountNum !== null ? { amount: amountNum.toFixed(2) } : {}),
-        reference: reference.value,
+        reference: referenceSnap,
         idempotency_key: idemKey,
       });
     }
     idemKey = null;
     idemFingerprint = null;
-    amount.value = '';
-    reference.value = '';
+    // Only clear fields still holding the submitted values — a next
+    // settlement typed during the POST must not be wiped.
+    if (String(amount.value ?? '').trim() === amountRaw) amount.value = '';
+    if (reference.value === referenceSnap) reference.value = '';
     toast.show(t('dailyReady.adminSettleDone'), 'success');
     emit('settled');
   } catch (err) {
