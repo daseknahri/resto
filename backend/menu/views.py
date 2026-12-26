@@ -183,6 +183,26 @@ def _stored_rate_value(value):
     return rate
 
 
+def _stored_money_value_or_none(value):
+    """Stored order money read, or None when unreadable.
+
+    Heavy56 B fresh (heavy55-B residual: order total /
+    wallet-paid / ledger equality reads): bare
+    Decimal(str(...)) at the void/comp paid-cash guards,
+    transfer/merge source-payment guard, staff-pay total /
+    existing-payment equality / wallet-paid increment and the
+    void/comp refund inputs coerced respelled/sub-cent stored
+    text, read True as 1, crashed on NaN and crashed quantize
+    on huge text. Plain cent-exact decimal text only for
+    strings; stored Decimal/int/float unchanged, None/"" reads
+    0 (legacy ``or "0"``), unreadable returns None so money
+    doors fail closed instead of reinterpreting the figure.
+    """
+    if value is None or value == "":
+        return Decimal("0")
+    return _stored_threshold_value(value)
+
+
 def _plain_count_value(value):
     """Plain integer count read, or None when unreadable.
 
@@ -5903,9 +5923,11 @@ class PlaceOrderView(APIView):
                                 if _use_wallet:
                                     _wallet_deduction = min(_wallet_deduction, total)
                                     if _requires_prepay and not _cod_order:
-                                        _available_now = Decimal(str(
-                                            getattr(_linked_customer, "wallet_balance", "0") or "0"
-                                        ))
+                                        # Heavy56 B: respelled balance
+                                        # text covered the stripped
+                                        # total; unreadable reads 0.
+                                        _available_now = _finite_money(
+                                            getattr(_linked_customer, "wallet_balance", "0"))
                                         if _available_now < total:
                                             raise _PrepayUnpaid()
                     else:
@@ -6708,7 +6730,10 @@ class CustomerOrderStatusView(APIView):
         can_pay_with_wallet = False
         wallet_balance = None
         try:
-            order_outstanding = Decimal(str(order.total or "0")) - Decimal(str(order.wallet_amount_paid or "0"))
+            # Heavy56 B: respelled total/wallet text moved the
+            # self-pay figure; unreadable reads 0 (no button).
+            order_outstanding = _finite_money(order.total) - _finite_money(
+                order.wallet_amount_paid)
         except Exception:
             order_outstanding = Decimal("0")
         from accounts.wallet_service import wallet_real_money_enabled as _wrme_status
@@ -7875,10 +7900,10 @@ class StaffOrderListView(APIView):
                 from menu.models import OrderPayment as _M1OP
                 for _pay in _M1OP.objects.filter(order_id__in=_order_ids_page).values("order_id", "method", "amount"):
                     _payments_by_order.setdefault(_pay["order_id"], Decimal("0"))
-                    _payments_by_order[_pay["order_id"]] += Decimal(str(_pay["amount"] or 0))
+                    _payments_by_order[_pay["order_id"]] += _finite_money(_pay["amount"])
                     if str(_pay.get("method") or "").strip().lower() == "wallet":
                         _ledger_wallet_by_order.setdefault(_pay["order_id"], Decimal("0"))
-                        _ledger_wallet_by_order[_pay["order_id"]] += Decimal(str(_pay["amount"] or 0))
+                        _ledger_wallet_by_order[_pay["order_id"]] += _finite_money(_pay["amount"])
             except Exception:
                 _payments_by_order = {}
                 _ledger_wallet_by_order = {}
@@ -7897,16 +7922,18 @@ class StaffOrderListView(APIView):
                     | _M1Q(idempotency_key__startswith="compitem:"),
                     **_m1_f,
                 ).values("reference").annotate(_s=_M1Sum("amount")):
-                    _refunds_by_order[_m1_row["reference"]] = Decimal(str(_m1_row["_s"] or "0"))
+                    _refunds_by_order[_m1_row["reference"]] = _finite_money(_m1_row["_s"])
             except Exception:
                 _refunds_by_order = {}
 
         def _safe_ledger(value):
-            """Coerce to quantized Decimal; returns 0.00 for None/non-numeric."""
-            try:
-                return Decimal(str(value)).quantize(Decimal("0.01")) if value is not None else Decimal("0.00")
-            except Exception:
-                return Decimal("0.00")
+            """Quantized stored money; unreadable reads 0.00.
+
+            Heavy56 B: bare Decimal(str(...)).quantize counted
+            respelled/sub-cent ledger text as collected and
+            rounded it; plain cent-exact text only.
+            """
+            return _finite_money(value).quantize(Decimal("0.01"))
 
         # ── Batch-load delivery job status for delivery orders (kitchen visibility) ─
         # Kitchen staff need to know whether a driver has been found, is en route,
@@ -9156,7 +9183,7 @@ class StaffAppendOrderItemsView(APIView):
                 # placement food (inside the same atomic block, so a
                 # rolled-back append never awards).
                 _award_append_loyalty(order, sum(
-                    (Decimal(str(d.get("subtotal") or "0"))
+                    (_finite_money(d.get("subtotal"))
                      for d in new_items_data), Decimal("0")))
 
         except _AppendBadState as exc:
@@ -9308,7 +9335,8 @@ class StaffVoidOrderItemView(APIView):
         # staff at an explicit refund/correction instead of overcollecting.
         if (
             order.payment_status == Order.PaymentStatus.PAID
-            and Decimal(str(order.wallet_amount_paid or "0")) <= Decimal("0")
+            and (_stored_money_value_or_none(order.wallet_amount_paid)
+                 or Decimal("0")) <= Decimal("0")
         ):
             return Response(
                 {
@@ -9470,7 +9498,8 @@ class StaffVoidOrderItemView(APIView):
             # terminal re-check.
             if (
                 order.payment_status == Order.PaymentStatus.PAID
-                and Decimal(str(order.wallet_amount_paid or "0")) <= Decimal("0")
+                and (_stored_money_value_or_none(order.wallet_amount_paid)
+                 or Decimal("0")) <= Decimal("0")
             ):
                 transaction.set_rollback(True)
                 return Response(
@@ -9489,7 +9518,7 @@ class StaffVoidOrderItemView(APIView):
             # recompute/refund below (see helper docstring).
             _emptied_discount_cleared = (
                 _restore_discounts_for_emptied_order(order))
-            _voided_item_subtotal = Decimal(str(item.subtotal or "0"))
+            _voided_item_subtotal = _finite_money(item.subtotal)
             # R11-M5: _recompute_order_totals returns the non-voided/non-comped
             # food subtotal -- reuse it as the commission base instead of
             # re-deriving the sum here (the old sum filtered voided only, so
@@ -9514,7 +9543,7 @@ class StaffVoidOrderItemView(APIView):
             # commission on void — shrink the CAPTURED one by the same
             # delta, so captured never exceeds recorded. Old amount is read
             # before _recompute_marketplace_commission runs.
-            _old_commission = Decimal(str(order.commission_amount or "0"))
+            _old_commission = _finite_money(order.commission_amount)
             _recompute_commission = False
             if order.source == Order.Source.MARKETPLACE:
                 _recompute_commission = _recompute_marketplace_commission(
@@ -9538,7 +9567,9 @@ class StaffVoidOrderItemView(APIView):
                 if _orig_earned > 0 and order.customer_id:
                     # Use the non-voided items subtotal (already marked voided above)
                     _non_voided_subtotal = sum(
-                        Decimal(str(i.subtotal)) for i in order.items.all() if not i.is_voided
+                        (_finite_money(i.subtotal)
+                         for i in order.items.all() if not i.is_voided),
+                        Decimal("0"),
                     )
                     _pre_subtotal = _non_voided_subtotal + _voided_item_subtotal
                     if _pre_subtotal > Decimal("0"):
@@ -9589,15 +9620,27 @@ class StaffVoidOrderItemView(APIView):
             _refunded = Decimal("0")
             _extra_save_fields: list = []
             _overpay_cash = Decimal("0")
-            wallet_paid = Decimal(str(order.wallet_amount_paid or "0"))
-            new_total = Decimal(str(order.total or "0"))
+            # Heavy56 B: unreadable wallet-paid must not read 0
+            # and let the void/comp shrink the bill with no
+            # refund (paid guard above already refuses PAID);
+            # fail closed like the prior-refunds read below.
+            _wallet_paid_read = _stored_money_value_or_none(
+                order.wallet_amount_paid)
+            if _wallet_paid_read is None:
+                transaction.set_rollback(True)
+                return Response(
+                    {"detail": "Order wallet payment could not be read - try again.", "code": "money_unreadable"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            wallet_paid = _wallet_paid_read
+            new_total = _finite_money(order.total)
             # Reconciled collected, from the order's ledger rows (the same rows the
             # staff payload reads) plus non-ledger wallet money — each wallet
             # payment counted once (see _order_collected).
             _ledger_rows = list(order.payments.all()) if hasattr(order, "payments") else []
-            _ledger_paid = sum((Decimal(str(p.amount or "0")) for p in _ledger_rows), Decimal("0"))
+            _ledger_paid = sum((_finite_money(p.amount) for p in _ledger_rows), Decimal("0"))
             _ledger_wallet = sum(
-                (Decimal(str(p.amount or "0")) for p in _ledger_rows if p.method == OrderPayment.Method.WALLET),
+                (_finite_money(p.amount) for p in _ledger_rows if p.method == OrderPayment.Method.WALLET),
                 Decimal("0"),
             )
             # R7-09: net off refunds already issued for this order — the ledger
@@ -9637,7 +9680,7 @@ class StaffVoidOrderItemView(APIView):
             _overpay_total = max(Decimal("0"), _collected_before - new_total)
             if order.payment_status == Order.PaymentStatus.PAID and wallet_paid > Decimal("0") and order.customer_id:
                 # Case A — PAID order void
-                line_total = Decimal(str(item.subtotal))
+                line_total = _finite_money(item.subtotal)
                 if _emptied_discount_cleared:
                     # next7-B: the discount was restored, so the refund
                     # is the reconciled overpay (collected - tip/fee
@@ -9841,7 +9884,8 @@ class StaffCompOrderItemView(APIView):
         # auto-reconcile a shrinking total.
         if (
             order.payment_status == Order.PaymentStatus.PAID
-            and Decimal(str(order.wallet_amount_paid or "0")) <= Decimal("0")
+            and (_stored_money_value_or_none(order.wallet_amount_paid)
+                 or Decimal("0")) <= Decimal("0")
         ):
             return Response(
                 {
@@ -9921,7 +9965,8 @@ class StaffCompOrderItemView(APIView):
             # the comp shrinking a paid tab below the cash collected.
             if (
                 order.payment_status == Order.PaymentStatus.PAID
-                and Decimal(str(order.wallet_amount_paid or "0")) <= Decimal("0")
+                and (_stored_money_value_or_none(order.wallet_amount_paid)
+                 or Decimal("0")) <= Decimal("0")
             ):
                 transaction.set_rollback(True)
                 return Response(
@@ -9938,7 +9983,7 @@ class StaffCompOrderItemView(APIView):
             # recompute/refund below (see helper docstring).
             _emptied_discount_cleared = (
                 _restore_discounts_for_emptied_order(order))
-            _comped_item_subtotal = Decimal(str(item.subtotal or "0"))
+            _comped_item_subtotal = _finite_money(item.subtotal)
             # R11-M5: same shared base as the void path -- _recompute_order_totals
             # returns the non-voided/non-comped food subtotal; the commission
             # base is computed once, never re-derived per view.
@@ -9951,7 +9996,7 @@ class StaffCompOrderItemView(APIView):
             # commission on comp — shrink the CAPTURED one by the same
             # delta, so captured never exceeds recorded. Old amount is read
             # before _recompute_marketplace_commission runs.
-            _old_commission = Decimal(str(order.commission_amount or "0"))
+            _old_commission = _finite_money(order.commission_amount)
             _recompute_commission = False
             if order.source == Order.Source.MARKETPLACE:
                 _recompute_commission = _recompute_marketplace_commission(
@@ -9964,12 +10009,24 @@ class StaffCompOrderItemView(APIView):
             _refunded = Decimal("0")
             _extra_save_fields: list = []
             _overpay_cash = Decimal("0")
-            wallet_paid = Decimal(str(order.wallet_amount_paid or "0"))
-            new_total = Decimal(str(order.total or "0"))
+            # Heavy56 B: unreadable wallet-paid must not read 0
+            # and let the void/comp shrink the bill with no
+            # refund (paid guard above already refuses PAID);
+            # fail closed like the prior-refunds read below.
+            _wallet_paid_read = _stored_money_value_or_none(
+                order.wallet_amount_paid)
+            if _wallet_paid_read is None:
+                transaction.set_rollback(True)
+                return Response(
+                    {"detail": "Order wallet payment could not be read - try again.", "code": "money_unreadable"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            wallet_paid = _wallet_paid_read
+            new_total = _finite_money(order.total)
             _ledger_rows = list(order.payments.all()) if hasattr(order, "payments") else []
-            _ledger_paid = sum((Decimal(str(p.amount or "0")) for p in _ledger_rows), Decimal("0"))
+            _ledger_paid = sum((_finite_money(p.amount) for p in _ledger_rows), Decimal("0"))
             _ledger_wallet = sum(
-                (Decimal(str(p.amount or "0")) for p in _ledger_rows if p.method == OrderPayment.Method.WALLET),
+                (_finite_money(p.amount) for p in _ledger_rows if p.method == OrderPayment.Method.WALLET),
                 Decimal("0"),
             )
             # R7-09: net off refunds already issued for this order — the ledger
@@ -10007,7 +10064,7 @@ class StaffCompOrderItemView(APIView):
             _overpay_total = max(Decimal("0"), _collected_before - new_total)
             if order.payment_status == Order.PaymentStatus.PAID and wallet_paid > Decimal("0") and order.customer_id:
                 # Case A — PAID order comp
-                line_total = Decimal(str(item.subtotal))
+                line_total = _finite_money(item.subtotal)
                 if _emptied_discount_cleared:
                     # next7-B: the discount was restored, so the refund
                     # is the reconciled overpay (collected - tip/fee
@@ -10645,7 +10702,11 @@ class StaffTransferItemsView(APIView):
             # double-charged. Refuse until the tab is settled or voided. (payments is prefetched
             # on the lock query above.) A richer "carry the payment to the dest" flow can come
             # later as a separate change that reparents OrderPayment rows.
-            if Decimal(str(src.wallet_amount_paid or "0")) > 0 or src.payments.exists():
+            # Heavy56 B: unreadable wallet-paid counts as a
+            # collected payment (fail closed), never as 0.
+            _src_wallet_paid = _stored_money_value_or_none(
+                src.wallet_amount_paid)
+            if _src_wallet_paid is None or _src_wallet_paid > 0 or src.payments.exists():
                 return Response(
                     {"detail": "Source order has a partial payment collected; settle or void it before transferring items.",
                      "code": "source_has_payment"},
@@ -11030,7 +11091,11 @@ class StaffMergeOrdersView(APIView):
             # partially-settled source would strand its collected split-bill payment. A
             # partially-paid DEST is fine — moved items just add to what it still owes. Refuse a
             # merge whose source carries a collected payment until it's settled/voided.
-            if Decimal(str(src.wallet_amount_paid or "0")) > 0 or src.payments.exists():
+            # Heavy56 B: unreadable wallet-paid counts as a
+            # collected payment (fail closed), never as 0.
+            _src_wallet_paid = _stored_money_value_or_none(
+                src.wallet_amount_paid)
+            if _src_wallet_paid is None or _src_wallet_paid > 0 or src.payments.exists():
                 return Response(
                     {"detail": "Source order has a partial payment collected; settle or void it before merging.",
                      "code": "source_has_payment"},
@@ -11439,7 +11504,8 @@ class StaffOrderPaymentView(APIView):
                                     and _existing_pay.idempotency_fingerprint
                                     != _idem_fingerprint)
                                 or (requested_amount is not None
-                                    and Decimal(str(_existing_pay.amount))
+                                    and _stored_money_value_or_none(
+                                        _existing_pay.amount)
                                     != requested_amount)):
                             return Response(
                                 {"detail": "Idempotency key was used for a different payment.",
@@ -11476,7 +11542,19 @@ class StaffOrderPaymentView(APIView):
                 # unclosable (and the overpay guard would take the remainder
                 # twice). _order_collected is the helper the payload, Mark
                 # Paid, pay-wallet and void paths already use.
-                order_total = Decimal(str(order.total or "0")).quantize(self._CENT)
+                # Heavy56 B: respelled/sub-cent stored total was
+                # rounded into the settle figure and huge/NaN
+                # crashed quantize; unreadable refuses cleanly.
+                _order_total_read = _stored_money_value_or_none(order.total)
+                _wallet_paid_before = _stored_money_value_or_none(
+                    order.wallet_amount_paid)
+                if _order_total_read is None or (
+                        method == "wallet" and _wallet_paid_before is None):
+                    return Response(
+                        {"detail": "Order money could not be read - try again.", "code": "money_unreadable"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                order_total = _order_total_read.quantize(self._CENT)
                 # R8-03: net figure -- a void/comp wallet refund must not count
                 # as still collected, or the guard 409s an overstated overpay_cash.
                 # R11-M7: strict - the reconcile guard below flips the bill
@@ -11623,7 +11701,7 @@ class StaffOrderPaymentView(APIView):
                     )
                     # Keep wallet_amount_paid consistent with dashboards
                     order.wallet_amount_paid = (
-                        Decimal(str(order.wallet_amount_paid or "0")) + amount
+                        _wallet_paid_before + amount
                     ).quantize(self._CENT)
                     _wallet_save_fields = ["wallet_amount_paid"]
 
@@ -11679,7 +11757,8 @@ class StaffOrderPaymentView(APIView):
                                 and _existing_pay.idempotency_fingerprint
                                 != _idem_fingerprint)
                             or (requested_amount is not None
-                                and Decimal(str(_existing_pay.amount))
+                                and _stored_money_value_or_none(
+                                    _existing_pay.amount)
                                 != requested_amount)):
                         return Response(
                             {"detail": "Idempotency key was used for a different payment.",
@@ -13059,10 +13138,8 @@ def _order_payment_methods(order, methods_by_order):
     orders with no payments report [].
     """
     methods = list(methods_by_order.get(order.id, []))
-    try:
-        wallet_paid = Decimal(str(order.wallet_amount_paid or "0"))
-    except Exception:
-        wallet_paid = Decimal("0")
+    # Heavy56 B: respelled wallet text implied a wallet tender.
+    wallet_paid = _finite_money(order.wallet_amount_paid)
     if wallet_paid > 0 and "wallet" not in methods:
         methods.append("wallet")
     if not methods and str(getattr(order, "payment_status", "") or "").strip().lower() == "paid":
@@ -13266,22 +13343,24 @@ class OwnerOrderListView(APIView):
         if _order_ids_page:
             for _pay in _OP.objects.filter(order_id__in=_order_ids_page).values("order_id", "method", "amount"):
                 _payments_by_order.setdefault(_pay["order_id"], Decimal("0"))
-                _payments_by_order[_pay["order_id"]] += Decimal(str(_pay["amount"] or 0))
+                _payments_by_order[_pay["order_id"]] += _finite_money(_pay["amount"])
                 _method = str(_pay.get("method") or "").strip().lower()
                 if _method == "wallet":
                     _ledger_wallet_by_order.setdefault(_pay["order_id"], Decimal("0"))
-                    _ledger_wallet_by_order[_pay["order_id"]] += Decimal(str(_pay["amount"] or 0))
+                    _ledger_wallet_by_order[_pay["order_id"]] += _finite_money(_pay["amount"])
                 if _method:
                     _methods_for_order = _payment_methods_by_order.setdefault(_pay["order_id"], [])
                     if _method not in _methods_for_order:
                         _methods_for_order.append(_method)
 
         def _safe_ledger(value):
-            """Coerce to quantized Decimal; returns 0.00 for None/non-numeric."""
-            try:
-                return Decimal(str(value)).quantize(Decimal("0.01")) if value is not None else Decimal("0.00")
-            except Exception:
-                return Decimal("0.00")
+            """Quantized stored money; unreadable reads 0.00.
+
+            Heavy56 B: bare Decimal(str(...)).quantize counted
+            respelled/sub-cent ledger text as collected and
+            rounded it; plain cent-exact text only.
+            """
+            return _finite_money(value).quantize(Decimal("0.01"))
 
         # ── Batch-load customer trust scores ─────────────────────────────────
         from accounts.models import CustomerRating as _CR
@@ -13323,7 +13402,7 @@ class OwnerOrderListView(APIView):
                     | _R09Q(idempotency_key__startswith="compitem:"),
                     **_r09_f,
                 ).values("reference").annotate(_s=_R09Sum("amount")):
-                    _refunds_by_order[_r09_row["reference"]] = Decimal(str(_r09_row["_s"] or "0"))
+                    _refunds_by_order[_r09_row["reference"]] = _finite_money(_r09_row["_s"])
             except Exception:
                 _refunds_by_order = {}  # best-effort: fall back to the old gross figure
 
@@ -13536,7 +13615,7 @@ class OwnerOrderListView(APIView):
                         - _net_collected_from_parts(
                             _safe_ledger(_payments_by_order.get(order.id)),
                             _safe_ledger(_ledger_wallet_by_order.get(order.id)),
-                            Decimal(str(order.wallet_amount_paid or "0")),
+                            _finite_money(order.wallet_amount_paid),
                             _refunds_by_order.get(order.order_number, Decimal("0")),
                         ),
                     ).quantize(Decimal("0.01"))
@@ -14733,13 +14812,10 @@ def _loyalty_points_for_moved_subtotal(points_earned, moved_subtotal, pre_transf
     _earned = _loyalty_points_int(points_earned)
     if _earned <= 0:
         return 0
-    try:
-        _pre = Decimal(str(pre_transfer_subtotal or "0"))
-        _moved = Decimal(str(moved_subtotal or "0"))
-    except Exception:
-        return 0
-    if not _pre.is_finite() or not _moved.is_finite() \
-            or _pre <= Decimal("0") or _moved <= Decimal("0"):
+    # Heavy56 B: respelled subtotal text moved points.
+    _pre = _finite_money(pre_transfer_subtotal)
+    _moved = _finite_money(moved_subtotal)
+    if _pre <= Decimal("0") or _moved <= Decimal("0"):
         return 0
     # R13-G4 (L-2): Decimal-exact via _proportional_points (same half-point
     # fix as the void clawback above).
@@ -14777,10 +14853,13 @@ def _move_loyalty_points_to_destination(src, dest) -> bool:
         setattr(dest, "redeemed_loyalty_points", _loyalty_points_int(getattr(dest, "redeemed_loyalty_points", 0)) + _redeemed)
         setattr(src, "redeemed_loyalty_points", 0)
         _moved_any = True
-    try:
-        _discount = Decimal(str(getattr(src, "loyalty_discount", 0) or "0"))
-        _dest_discount = Decimal(str(getattr(dest, "loyalty_discount", 0) or "0"))
-    except Exception:
+    # Heavy56 B: respelled discount text moved onto the dest
+    # bill; unreadable on either side moves nothing.
+    _discount = _stored_money_value_or_none(
+        getattr(src, "loyalty_discount", 0))
+    _dest_discount = _stored_money_value_or_none(
+        getattr(dest, "loyalty_discount", 0))
+    if _discount is None or _dest_discount is None:
         _discount = Decimal("0")
         _dest_discount = Decimal("0")
     if _discount > Decimal("0"):
@@ -14798,12 +14877,11 @@ def _proportional_points(earned, part, whole) -> int:
     ROUND_HALF_UP matches the money rule in accounts.wallet_service._money.
     Returns an int in [0, earned].
     """
-    try:
-        _earned = int(earned or 0)
-        _part = Decimal(str(part or "0"))
-        _whole = Decimal(str(whole or "0"))
-    except Exception:
-        return 0
+    # Heavy56 B: int()/Decimal(str(...)) coerced respelled
+    # earned/part/whole into moved points; plain only.
+    _earned = _plain_count_value(earned) or 0
+    _part = _finite_money(part)
+    _whole = _finite_money(whole)
     if _earned <= 0 or _whole <= 0 or _part <= 0:
         return 0
     _raw = (_part * _earned / _whole).quantize(Decimal("1"), rounding=ROUND_HALF_UP)

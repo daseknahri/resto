@@ -124,6 +124,37 @@ def parse_qty_decimal(raw) -> Decimal:
     return qty.quantize(Decimal("0.001"))
 
 
+def _plain_money_value(raw):
+    """Stored money read, or None when unreadable.
+
+    Heavy56 B fresh: reprice/reorder bare Decimal(str(...))
+    coerced respelled/sub-cent stored price text into the
+    charged/cart price and huge text crashed quantize. Plain
+    cent-exact decimal text only for strings; stored
+    Decimal/int/float unchanged.
+    """
+    if isinstance(raw, bool) or not isinstance(
+            raw, (int, float, str, Decimal)):
+        return None
+    if isinstance(raw, str):
+        if _bad_numeric_spelling(raw):
+            return None
+        try:
+            value = Decimal(raw.strip())
+            if value != value.quantize(_CENT):
+                return None
+        except Exception:
+            return None
+    else:
+        try:
+            value = Decimal(str(raw))
+        except Exception:
+            return None
+    if not value.is_finite() or abs(value) >= Decimal("1000000000000"):
+        return None
+    return value
+
+
 def _finite_decimal(raw, label) -> Decimal:
     if _bad_numeric_spelling(raw):
         raise ValueError(f"{label} must be a number.")
@@ -186,8 +217,8 @@ def reprice_weight_line(unit_price, estimated_low, estimated_high,
     the same gram-precision parse as ordering (no sub-gram rounding).
     """
     qty = parse_qty_decimal(actual_kg)
-    price = Decimal(str(unit_price))
-    if not price.is_finite() or price < 0:
+    price = _plain_money_value(unit_price)
+    if price is None or price < 0:
         raise ValueError("unit_price must be a non-negative number.")
     subtotal = (price * qty).quantize(_CENT, rounding=ROUND_HALF_UP)
     low = (_finite_decimal(estimated_low, "estimated_low")
@@ -334,30 +365,22 @@ def reorder_resolved_price(dish, options, base_price):
     for opt in options or []:
         absolute = getattr(opt, "price_absolute", None)
         if absolute is not None and not isinstance(absolute, bool):
-            try:
-                value = Decimal(str(absolute))
-            except Exception:
-                return None
-            if not value.is_finite() or value < 0:
+            value = _plain_money_value(absolute)
+            if value is None or value < 0:
                 return None
             absolutes.append(value)
         else:
-            try:
-                delta = Decimal(str(getattr(opt, "price_delta", 0) or 0))
-            except Exception:
-                return None
+            delta = _plain_money_value(
+                getattr(opt, "price_delta", 0) or 0)
             # Heavy32 C: NaN/Infinity deltas crashed quantize and a
             # large negative delta seeded a negative cart price.
-            if not delta.is_finite():
+            if delta is None:
                 return None
             delta_total += delta
     if len(absolutes) > 1:
         return None
-    try:
-        unit = absolutes[0] if absolutes else Decimal(str(base_price))
-    except Exception:
-        return None
-    if not unit.is_finite() or unit + delta_total < 0:
+    unit = absolutes[0] if absolutes else _plain_money_value(base_price)
+    if unit is None or unit + delta_total < 0:
         return None
     return (unit + delta_total).quantize(_CENT, rounding=ROUND_HALF_UP)
 

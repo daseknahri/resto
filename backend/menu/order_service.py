@@ -218,6 +218,40 @@ def strict_promo_code(raw):
     return raw.strip().upper()
 
 
+def _wallet_balance_value(value) -> Decimal:
+    """Stored wallet balance read; unreadable reads 0.
+
+    Heavy56 B fresh: bare Decimal(str(...)) coerced respelled /
+    sub-cent stored balance text into cover for the order, read
+    True as 1 and crashed the comparison on NaN. Plain
+    cent-exact decimal text only for strings; stored
+    Decimal/int/float unchanged, None/"" reads 0.
+    """
+    if value is None or value == "":
+        return Decimal("0")
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return Decimal("0")
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return Decimal("0")
+        try:
+            amount = Decimal(value.strip())
+            if amount != amount.quantize(Decimal("0.01")):
+                return Decimal("0")
+        except Exception:
+            return Decimal("0")
+        return amount if abs(amount) < Decimal("1000000000000") \
+            else Decimal("0")
+    try:
+        amount = Decimal(str(value))
+    except Exception:
+        return Decimal("0")
+    if not amount.is_finite() or abs(amount) >= Decimal("1000000000000"):
+        return Decimal("0")
+    return amount
+
+
 def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_type, total,
                               is_scheduled, payment_method, use_wallet_flag,
                               guest_cod=False, confirmation_cod=False):
@@ -296,7 +330,8 @@ def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_typ
                      "amount_due": str(total)},
                     403,
                 )
-            wallet_avail = Decimal(str(linked_customer.wallet_balance or "0"))
+            wallet_avail = _wallet_balance_value(
+                linked_customer.wallet_balance)
             if wallet_avail < total:
                 return requires_prepay, cod_order, False, Decimal("0"), (
                     {"detail": "Your wallet balance doesn't cover this order. Please top up your wallet.",
@@ -308,7 +343,8 @@ def resolve_prepay_and_wallet(*, user, linked_customer, profile, fulfillment_typ
     use_wallet = ((requires_prepay and not cod_order) or use_wallet_flag is True) and linked_customer is not None
     wallet_deduction = Decimal("0")
     if use_wallet:
-        available = Decimal(str(linked_customer.wallet_balance or "0"))
+        available = _wallet_balance_value(
+            linked_customer.wallet_balance)
         wallet_deduction = min(available, total)
         if wallet_deduction <= Decimal("0"):
             use_wallet = False
