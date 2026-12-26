@@ -66,6 +66,24 @@ class PlanSerializer(serializers.ModelSerializer):
             "billing_period",
         ]
 
+    # Next85 A fresh (next84 residual): Plan capability flags
+    # went through DRF BooleanField coercion, so "false"/0/1
+    # respelled can_checkout/can_whatsapp_order/is_active on a
+    # string never typed as a boolean (profile/menu booleans
+    # already require a real boolean). Real booleans only;
+    # absent (partial PATCH) unchanged.
+    _STRICT_BOOL_FIELDS = (
+        "can_checkout", "can_whatsapp_order", "is_active")
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            for _field in self._STRICT_BOOL_FIELDS:
+                if _field in data and not isinstance(
+                        data.get(_field), bool):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be a boolean."})
+        return super().to_internal_value(data)
+
     def get_tier_code(self, obj):
         return external_plan_code(getattr(obj, "code", ""))
 
