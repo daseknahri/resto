@@ -291,14 +291,20 @@ const formatWhen = (iso) => {
   }
 };
 
+// Heavy55-A: sequence guard — a double-tapped retry ran two loads
+// and the slow earlier one (or its stale 404) overwrote the newer.
+let loadSeq = 0;
 const load = async () => {
+  const seq = ++loadSeq;
   loading.value = true;
   notFound.value = false;
   loadError.value = false;
   try {
     const res = await api.get(`/reservations/manage/${props.token}/`);
+    if (seq !== loadSeq) return;
     _apply(res.data);
   } catch (err) {
+    if (seq !== loadSeq) return;
     // C-15: only a 404 means "not found". Any other failure (5xx / network)
     // is a transient load error with a Retry button, not a missing reservation.
     if (err?.response?.status === 404) {
@@ -307,7 +313,7 @@ const load = async () => {
       loadError.value = true;
     }
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 };
 

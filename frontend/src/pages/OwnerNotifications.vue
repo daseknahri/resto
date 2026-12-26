@@ -169,7 +169,12 @@ const loadError = ref(false);
 const channel = ref('');
 const statusFilter = ref('');
 
+// Heavy55-A: sequence guard — changing a filter during a load let a
+// slow earlier response overwrite the newer filter's rows, a stale
+// error hide fresh rows, and a stale finally clear loading early.
+let fetchSeq = 0;
 const fetchLog = async () => {
+  const seq = ++fetchSeq;
   loading.value = true;
   loadError.value = false;
   try {
@@ -177,12 +182,14 @@ const fetchLog = async () => {
     if (channel.value) params.channel = channel.value;
     if (statusFilter.value) params.status = statusFilter.value;
     const res = await api.get('/owner/notifications/', { params });
+    if (seq !== fetchSeq) return;
     rows.value = Array.isArray(res.data?.results) ? res.data.results : [];
     summary.value = res.data?.summary || {};
   } catch {
+    if (seq !== fetchSeq) return;
     loadError.value = true;
   } finally {
-    loading.value = false;
+    if (seq === fetchSeq) loading.value = false;
   }
 };
 

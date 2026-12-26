@@ -192,14 +192,22 @@ const hasDriverPos = computed(
   () => track.value && track.value.driver_lat != null && track.value.driver_lng != null,
 );
 
+// Heavy55-A: sequence guard — a slow poll (>8s) overlapped the next
+// poll/retry and its stale response resurrected live state after a
+// terminal one, counted a stale failure toward the paused banner,
+// or a stale 404 replaced the loaded track.
+let fetchSeq = 0;
 const fetchTrack = async () => {
+  const seq = ++fetchSeq;
   try {
     const res = await api.get(`/track/${encodeURIComponent(token)}/`);
+    if (seq !== fetchSeq) return;
     track.value = res.data;
     notFound.value = false;
     loadError.value = false;
     pollFailures.value = 0; // reset the consecutive-failure counter on success
   } catch (e) {
+    if (seq !== fetchSeq) return;
     if (e?.response?.status === 404) {
       notFound.value = true;
       track.value = null;
@@ -212,7 +220,7 @@ const fetchTrack = async () => {
       pollFailures.value++;
     }
   } finally {
-    loading.value = false;
+    if (seq === fetchSeq) loading.value = false;
   }
 };
 
@@ -257,6 +265,8 @@ const ensureLeaflet = async () => {
 const renderTrackingMap = async () => {
   if (!hasDriverPos.value || !trackingMapEl.value) return;
   const L = await ensureLeaflet();
+  // Heavy55-A: track may have gone terminal/null while Leaflet loaded.
+  if (!hasDriverPos.value || !trackingMapEl.value) return;
   const pos = [Number(track.value.driver_lat), Number(track.value.driver_lng)];
   // A GPS gap flips hasDriverPos off (v-if tears the div down) then on (a fresh div is
   // mounted). The cached map is still bound to the detached node, so updating it would
