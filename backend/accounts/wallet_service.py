@@ -1645,6 +1645,17 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
     if not isinstance(reference, str) or not reference.strip():
         raise WalletError("settle requires a reference")
     reference = reference.strip()
+    # Next87 B fresh: overlong reference/note truncated into
+    # the stored label lanes for non-view callers (and a
+    # non-string note crashed). Refuse at entry, aligned with
+    # the admin settle door caps.
+    if len(reference) > 100:
+        raise WalletError("reference is too long")
+    if note is None:
+        note = ""
+    if not isinstance(note, str) or len(note) > 200:
+        raise WalletError(
+            "note must be text of 200 characters or fewer")
     requested = None
     if amount is not None:
         requested = _money(amount)
@@ -1768,6 +1779,14 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
         raise WalletError(
             "settle reversal requires a reference")
     reference = reference.strip()
+    # Next87 B fresh: see settle_partner_commission.
+    if len(reference) > 100:
+        raise WalletError("reference is too long")
+    if note is None:
+        note = ""
+    if not isinstance(note, str) or len(note) > 200:
+        raise WalletError(
+            "note must be text of 200 characters or fewer")
     rev_key = f"settle-rev:{tenant_id}:{idempotency_key}"
     if len(rev_key) > 118:
         raise WalletError("idempotency_key is too long")
