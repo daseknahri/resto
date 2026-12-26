@@ -61,12 +61,26 @@ class StaffChatView(APIView):
         if not body:
             return Response({"detail": "Message is empty.", "code": "empty"}, status=400)
         user = request.user
-        author_name = (
-            (getattr(user, "get_full_name", lambda: "")() or "").strip()
-            or getattr(user, "first_name", "")
-            or (getattr(user, "email", "") or "").split("@")[0]
-            or "Staff"
+        # Next93 B fresh (next92 residual): author_name was
+        # derived then truncated [:80], silently cutting a
+        # long profile name in the persisted message. First
+        # candidate that fits the 80-char column wins (full
+        # name, first name, email local part, "Staff");
+        # nothing is truncated and posting never refuses
+        # over a profile name.
+        _full = getattr(user, "get_full_name", lambda: "")()
+        _email = getattr(user, "email", "")
+        _candidates = (
+            _full.strip() if isinstance(_full, str) else "",
+            getattr(user, "first_name", ""),
+            _email.split("@")[0]
+            if isinstance(_email, str) else "",
         )
-        msg = StaffMessage.objects.create(author=user, author_name=author_name[:80], body=body)
+        author_name = next(
+            (c.strip() for c in _candidates
+             if isinstance(c, str) and c.strip()
+             and len(c.strip()) <= 80),
+            "Staff")
+        msg = StaffMessage.objects.create(author=user, author_name=author_name, body=body)
         broadcast(_schema(), "owner", "chat.message", _serialize(msg))
         return Response(_serialize(msg), status=201)
