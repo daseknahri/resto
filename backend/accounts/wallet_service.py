@@ -1504,11 +1504,34 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
     if amount > MAX_SINGLE_MONEY_CREDIT:
         raise WalletError("top-up amount exceeds the maximum allowed per top-up (100000)")
     currency = _currency(currency)
-    reference = (receipt_reference or "").strip()
-    if not reference:
+    # Next93 C fresh (next92 residual): receipt_reference
+    # non-string crashed .strip(), note truncated [:200],
+    # the cash:<reference> ledger label truncated [:100]
+    # (distinct long references sharing a prefix collapsed
+    # into one label lane) and idempotency_key was
+    # unbounded/non-string for non-view callers. Real text
+    # within the column caps only, refused at entry; a
+    # long reference hashes to a distinct bounded label.
+    if not isinstance(receipt_reference, str) \
+            or not receipt_reference.strip() \
+            or len(receipt_reference.strip()) > 120:
         raise WalletError("receipt_reference is required")
-    if not idempotency_key:
+    reference = receipt_reference.strip()
+    if note is None:
+        note = ""
+    if not isinstance(note, str) or len(note.strip()) > 200:
+        raise WalletError("invalid note")
+    note = note.strip()
+    if not isinstance(idempotency_key, str) \
+            or not idempotency_key.strip() \
+            or len(idempotency_key.strip()) > 120:
         raise WalletError("record_cash_topup requires an idempotency_key")
+    idempotency_key = idempotency_key.strip()
+    _cash_reference = f"cash:{reference}"
+    if len(_cash_reference) > 100:
+        import hashlib as _hashlib
+        _cash_reference = "cash:sha256:" + _hashlib.sha256(
+            reference.encode("utf-8")).hexdigest()[:88]
     if amount > SETTLEMENT_SECOND_APPROVAL_THRESHOLD:
         payments_logger.warning(
             "cash top-up above second-approval threshold schema=%s tenant_id=%s customer_id=%s",
@@ -1572,15 +1595,15 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
         received_at=received_at,
         wallet_transaction_id=None,
         idempotency_key=idempotency_key,
-        note=(note or "")[:200],
+        note=note,
     )
     wallet_tx = credit_wallet(
         customer_id, amount,
         tx_type=WalletTransaction.Type.TOPUP,
         idempotency_key=idempotency_key,
-        reference=f"cash:{reference}"[:100],
+        reference=_cash_reference,
         tenant_id=tenant_id,
-        note=(note or "")[:200],
+        note=note,
         currency="MAD",
     )
     receipt.wallet_transaction_id = wallet_tx.id
@@ -1592,7 +1615,7 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
             amount=settle_amount,
             idempotency_key=f"{idempotency_key}:settle",
             reference=reference,
-            note=(note or "")[:200],
+            note=note,
         )
         if _platform_tx is not None:
             settled = _money(_platform_tx.amount)
