@@ -10147,7 +10147,7 @@ class AdminFlashSaleListCreateView(APIView):
             target_repr=f"flash_sale:{fs.id}",
             metadata={
                 "name": fs.name,
-                "discount_value": _format_flash_sale_discount(fs.discount_value),
+                "discount_value": str(fs.discount_value),
                 "active_from": fs.active_from.isoformat(),
                 "active_until": fs.active_until.isoformat(),
                 "is_active": fs.is_active,
@@ -10288,7 +10288,7 @@ class AdminFlashSaleDetailView(APIView):
                     target_repr=f"flash_sale:{fs.id}",
                     metadata={
                         "changed_fields": update_fields,
-                        "discount_value": _format_flash_sale_discount(fs.discount_value),
+                        "discount_value": str(fs.discount_value),
                         "is_active": fs.is_active,
                     },
                 )
@@ -10314,7 +10314,7 @@ class AdminFlashSaleDetailView(APIView):
             # records what discount was removed (the row itself is gone afterwards).
             fs_meta = {
                 "name": fs.name,
-                "discount_value": _format_flash_sale_discount(fs.discount_value),
+                "discount_value": str(fs.discount_value),
                 "is_active": fs.is_active,
             }
             fs.delete()
