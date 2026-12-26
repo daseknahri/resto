@@ -174,7 +174,8 @@ describe("Marketplace — card delivery pricing (M12)", () => {
       restaurant("kmbase", { delivery_enabled: true, delivery_fee: "0", delivery_base_fee: "8.00", delivery_per_km: "2.50", delivery_free_over: "150.00" }),
       restaurant("kmonly", { delivery_enabled: true, delivery_fee: "0", delivery_base_fee: "0", delivery_per_km: "3.00", delivery_free_over: "0" }),
       restaurant("flat", { delivery_enabled: true, delivery_fee: "15.00", delivery_base_fee: "0", delivery_per_km: "0", delivery_free_over: "100.00" }),
-      restaurant("free", { delivery_enabled: true, delivery_fee: "0", delivery_base_fee: "0", delivery_per_km: "0", delivery_free_over: "0" }),
+      // Heavy57 C: configured-free = base-only; all-zero is unconfigured.
+      restaurant("free", { delivery_enabled: true, delivery_fee: "0", delivery_base_fee: "5.00", delivery_per_km: "0", delivery_free_over: "0" }),
     ]));
 
     const kmBase = cardText(wrapper, "kmbase");

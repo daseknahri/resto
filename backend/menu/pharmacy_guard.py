@@ -504,6 +504,20 @@ def public_owner_note(text):
     return public_owner_reply(text)
 
 
+def public_promotion_name(text):
+    """Customer-visible applied-promotion snapshot, scrubbed.
+
+    Heavy57 C: promo name/description/code are medicine-judged at
+    apply time since heavy48, but the stored applied_promotion_name
+    snapshot (legacy/import rows from before that) still shipped
+    verbatim to the customer on every marketplace emitter --
+    "Doliprane -20%" advertised a medicine on the receipt/status.
+    Customer emitters scrub it here; owner/staff payloads keep the
+    stored text. Parapharmacy promo names pass through.
+    """
+    return public_owner_reply(text)
+
+
 def public_profile_copy(text):
     """Customer-visible owner profile copy, scrubbed of medicines.
 

@@ -7,18 +7,13 @@ import { isPlatformAdminHost, isPlatformApiHost, isPlatformPublicHost } from "..
 import { PLATFORM_NAME } from "../lib/brand";
 import { showsCuisine } from "../lib/verticals";
 import { seoItemOffer, seoItemType } from "../lib/seoOffer";
-
-// schema.org @type per business vertical (mirrors tenant store businessType
-// values: restaurant | cafe | bakery | grocery | retail | pharmacy).
-const BUSINESS_TYPE_SCHEMA_MAP = {
-  restaurant: "Restaurant",
-  cafe: "CafeOrCoffeeShop",
-  bakery: "Bakery",
-  grocery: "GroceryStore",
-  retail: "Store",
-  pharmacy: "Pharmacy",
-  other: "Store",
-};
+import {
+  seoBusinessType,
+  seoHasMenu,
+  seoOpeningHours,
+  seoPriceRange,
+  seoAggregateRating,
+} from "../lib/seoBusiness";
 
 
 // Locales the storefront serves, mirrored for hreflang alternates. Keep in sync
@@ -210,48 +205,6 @@ const routeTitleLabel = (route, t) => {
 const isCustomerRoute = (route) =>
   Array.isArray(route?.matched) && route.matched.some((record) => record?.meta?.interface === "customer");
 
-// schema.org day map for openingHoursSpecification (mirrors the mon/tue… keys in
-// Profile.business_hours_schedule).
-const SCHEMA_WEEKDAY = {
-  mon: "Monday",
-  tue: "Tuesday",
-  wed: "Wednesday",
-  thu: "Thursday",
-  fri: "Friday",
-  sat: "Saturday",
-  sun: "Sunday",
-};
-
-const buildOpeningHours = (schedule) => {
-  if (!schedule || typeof schedule !== "object") return [];
-  const specs = [];
-  Object.entries(schedule).forEach(([day, entry]) => {
-    const dayName = SCHEMA_WEEKDAY[day];
-    if (!dayName || !entry || typeof entry !== "object") return;
-    if (entry.enabled !== true) return;
-    const opens = String(entry.open || "").trim();
-    const closes = String(entry.close || "").trim();
-    if (!opens || !closes) return;
-    specs.push({
-      "@type": "OpeningHoursSpecification",
-      dayOfWeek: `https://schema.org/${dayName}`,
-      opens,
-      closes,
-    });
-  });
-  return specs;
-};
-
-// Map the profile price_tier (1–4 or "$".."$$$$") to a schema.org priceRange.
-const buildPriceRange = (priceTier) => {
-  const raw = String(priceTier ?? "").trim();
-  if (!raw) return "";
-  if (/^\$+$/.test(raw)) return raw;
-  const n = Number(raw);
-  if (Number.isInteger(n) && n >= 1 && n <= 4) return "$".repeat(n);
-  return "";
-};
-
 export const useSeoMeta = () => {
   const route = useRoute();
   const router = useRouter();
@@ -366,19 +319,16 @@ export const useSeoMeta = () => {
       const phone = sanitizePhone(profile.phone || profile.whatsapp);
       const menuUrl = `${origin}/menu`;
       const businessType = String(profile.business_type || "").trim().toLowerCase();
-      const schemaType = BUSINESS_TYPE_SCHEMA_MAP[businessType] || "Restaurant";
+      const schemaType = seoBusinessType(businessType);
 
       // ── Enrichment from profile (only when present) ──────────────────────────
-      const openingHours = buildOpeningHours(profile.business_hours_schedule);
-      const priceRange = buildPriceRange(profile.price_tier);
+      const openingHours = seoOpeningHours(profile.business_hours_schedule);
+      const priceRange = seoPriceRange(profile.price_tier);
       const lat = Number(profile.lat);
       const lng = Number(profile.lng);
       const hasGeo = Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0);
       const cuisine = String(profile.cuisine_type || "").trim();
-      const ratingSummary = tenantMeta.rating_summary || {};
-      const ratingAvg = Number(ratingSummary.average);
-      const ratingCount = Number(ratingSummary.count);
-      const hasRating = Number.isFinite(ratingAvg) && Number.isFinite(ratingCount) && ratingCount > 0;
+      const aggregateRating = seoAggregateRating(tenantMeta.rating_summary);
 
       const ld = {
         "@context": "https://schema.org",
@@ -395,16 +345,8 @@ export const useSeoMeta = () => {
         ...(cuisine && showsCuisine(businessType) ? { servesCuisine: cuisine } : {}),
         ...(openingHours.length ? { openingHoursSpecification: openingHours } : {}),
         ...(hasGeo ? { geo: { "@type": "GeoCoordinates", latitude: lat, longitude: lng } } : {}),
-        ...(hasRating
-          ? {
-              aggregateRating: {
-                "@type": "AggregateRating",
-                ratingValue: ratingAvg,
-                reviewCount: ratingCount,
-              },
-            }
-          : {}),
-        hasMenu: menuUrl,
+        ...(aggregateRating ? { aggregateRating } : {}),
+        ...(seoHasMenu(businessType) ? { hasMenu: menuUrl } : {}),
         ...(addressLine || city
           ? {
               address: {
