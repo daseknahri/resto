@@ -893,8 +893,15 @@ class RideTipView(APIView):
             # Gap 15 Dec: quantize inside the try — NaN/Infinity/1e999
             # parse as Decimal but quantize raises InvalidOperation,
             # which previously escaped as a 500 on a money endpoint.
-            if isinstance(request.data.get("amount"), bool):
-                raise ValueError("bool amount")
+            # Next92 C fresh (next91 residual): non-number
+            # types were str()-reinterpreted by the Decimal
+            # lane below (fail-closed, but implicit). Plain
+            # text / JSON number only, explicitly.
+            if isinstance(request.data.get("amount"), bool) \
+                    or not isinstance(
+                        request.data.get("amount"),
+                        (str, int, float)):
+                raise ValueError("non-number amount")
             # Next66 B carried (next65 residual): Decimal(str(...))
             # coerced respelled text -- underscore (1_0), exponent
             # (1e1), Arabic-Indic/fullwidth digits -- debiting the
@@ -913,10 +920,14 @@ class RideTipView(APIView):
             # 0.01) at the view before the wallet boundary refused
             # it (next33). Refuse sub-cent like every money lane;
             # bound before quantize so huge values refuse cleanly.
-            amount = _Decimal(str(request.data.get("amount", "")).strip())
+            amount = _Decimal(str(_raw_amount).strip())
             if not amount.is_finite():
                 raise ValueError("non-finite amount")
-            if amount <= _TIP_MAX and amount != amount.quantize(_TIP_CENT):
+            # Next92 C fresh: the sub-cent bound stopped at
+            # the cap, so 1000.005 quantized (HALF_EVEN) to
+            # exactly 1000.00 and tipped at the cap.
+            if amount.copy_abs() <= _Decimal("100000") \
+                    and amount != amount.quantize(_TIP_CENT):
                 raise ValueError("sub-cent amount")
             amount = amount.quantize(_TIP_CENT)
         except Exception:

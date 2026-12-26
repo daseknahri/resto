@@ -17558,39 +17558,69 @@ class AdminCreateDeliveryJobView(APIView):
 
         # Next6-C: strict tenant/order types (bool tenant_id and
         # dict order_number coerced silently before).
-        if isinstance(data["tenant_id"], bool) or not isinstance(
-                data["order_number"], str):
+        # Next92 C fresh: tenant_id int() respelled -- 1.9
+        # read as tenant 1, "1_0" as 10. Plain positive id
+        # only (int or digit text).
+        _raw_tenant = data["tenant_id"]
+        if isinstance(_raw_tenant, str) \
+                and _raw_tenant.strip().isascii() \
+                and _raw_tenant.strip().isdigit():
+            _raw_tenant = int(_raw_tenant.strip())
+        if isinstance(_raw_tenant, bool) \
+                or not isinstance(_raw_tenant, int) \
+                or not isinstance(data["order_number"], str):
             return Response({"detail": "Invalid tenant_id or order_number."}, status=400)
-        try:
-            tenant_id = int(data["tenant_id"])
-            order_number = str(data["order_number"]).strip().upper()
-        except (ValueError, TypeError):
-            return Response({"detail": "Invalid tenant_id or order_number."}, status=400)
+        tenant_id = _raw_tenant
+        order_number = data["order_number"].strip().upper()
         if tenant_id <= 0 or not order_number:
             return Response({"detail": "Invalid tenant_id or order_number."}, status=400)
 
         # Next40 C fresh: address lanes str()-coerced garbage --
         # "['x']" was stored as the address the driver is sent to.
-        for _field in ("pickup_address", "delivery_address",
-                       "dropoff_quarter", "dropoff_landmark",
-                       "dropoff_floor", "dropoff_instructions"):
+        # Next92 C fresh (next91 residual): overlong text was
+        # truncated to the column caps at create -- the driver
+        # got a cut landmark/address/instructions. Real text
+        # within cap only, refused before any lookup/create.
+        for _field, _cap in (("pickup_address", 200),
+                             ("delivery_address", 200),
+                             ("dropoff_quarter", 120),
+                             ("dropoff_landmark", 200),
+                             ("dropoff_floor", 60),
+                             ("dropoff_instructions", 300)):
             _raw_text = data.get(_field)
-            if _raw_text is not None and not isinstance(_raw_text, str):
+            if _raw_text is not None and (
+                    not isinstance(_raw_text, str)
+                    or len(_raw_text) > _cap):
                 return Response(
-                    {"detail": f"{_field} must be a string.",
+                    {"detail": f"{_field} must be text of "
+                               f"{_cap} characters or fewer.",
                      "code": f"bad_{_field}"}, status=400)
 
         if DeliveryJob.objects.filter(tenant_id=tenant_id, order_number=order_number).exists():
             return Response({"detail": "A delivery job already exists for this order."}, status=409)
 
         zone = None
-        if data.get("zone_id"):
+        _raw_zone = data.get("zone_id")
+        if _raw_zone is not None and _raw_zone != "":
+            # Next92 C fresh: raw pk lane -- True priced by
+            # zone 1, "1_0" by zone 10, falsy garbage silently
+            # skipped. Plain positive pk only.
+            if isinstance(_raw_zone, str) \
+                    and _raw_zone.strip().isascii() \
+                    and _raw_zone.strip().isdigit():
+                _raw_zone = int(_raw_zone.strip())
+            if isinstance(_raw_zone, bool) \
+                    or not isinstance(_raw_zone, int) \
+                    or _raw_zone <= 0:
+                return Response(
+                    {"detail": "Invalid or inactive zone_id.",
+                     "code": "bad_zone"}, status=400)
             try:
                 # Next6-C: an inactive zone must not price/zone a
                 # new job; an unknown zone_id is refused, not
                 # silently dropped.
                 zone = DeliveryZone.objects.get(
-                    pk=data["zone_id"], is_active=True)
+                    pk=_raw_zone, is_active=True)
             except (DeliveryZone.DoesNotExist, ValueError, TypeError):
                 return Response(
                     {"detail": "Invalid or inactive zone_id.",
@@ -17721,16 +17751,16 @@ class AdminCreateDeliveryJobView(APIView):
             job = DeliveryJob.objects.create(
                 tenant_id=tenant_id,
                 order_number=order_number,
-                pickup_address=str(data.get("pickup_address") or "")[:200],
+                pickup_address=data.get("pickup_address") or "",
                 pickup_lat=pickup_lat,
                 pickup_lng=pickup_lng,
-                delivery_address=str(data.get("delivery_address") or "")[:200],
+                delivery_address=data.get("delivery_address") or "",
                 delivery_lat=del_lat,
                 delivery_lng=del_lng,
-                dropoff_quarter=str(data.get("dropoff_quarter") or "")[:120],
-                dropoff_landmark=str(data.get("dropoff_landmark") or "")[:200],
-                dropoff_floor=str(data.get("dropoff_floor") or "")[:60],
-                dropoff_instructions=str(data.get("dropoff_instructions") or "")[:300],
+                dropoff_quarter=data.get("dropoff_quarter") or "",
+                dropoff_landmark=data.get("dropoff_landmark") or "",
+                dropoff_floor=data.get("dropoff_floor") or "",
+                dropoff_instructions=data.get("dropoff_instructions") or "",
                 delivery_fee=delivery_fee,
                 driver_payout=driver_payout,
                 zone=zone,
@@ -18619,11 +18649,29 @@ class CustomerTopUpIntentView(APIView):
             )
 
         from decimal import Decimal as _D, InvalidOperation as _IO
-        raw = str(request.data.get("amount") or "").strip()
+        # Next92 C fresh: Decimal(str(...)).quantize respelled
+        # and rounded -- "1_0"/"1e2"/Arabic-Indic digits and
+        # sub-cent "10.005" silently became a Stripe session
+        # at an amount never typed in plain exact form. Plain
+        # decimal text / JSON number, exact to the cent only;
+        # the range check below is unchanged.
+        _raw_amount = request.data.get("amount")
+        if isinstance(_raw_amount, bool) or not isinstance(
+                _raw_amount, (str, int, float)):
+            return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+        if isinstance(_raw_amount, str):
+            _text = _raw_amount.strip()
+            _body = _text[1:] if _text[:1] in "+-" else _text
+            if not _text.isascii() or _body.count(".") > 1 \
+                    or not _body.replace(".", "", 1).isdigit():
+                return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            amount = _D(raw).quantize(_D("0.01"))
-            if not amount.is_finite():
-                raise ValueError("non-finite amount")
+            amount = _D(str(_raw_amount).strip())
+            if not amount.is_finite() or (
+                    amount.copy_abs() <= _D("100000")
+                    and amount != amount.quantize(_D("0.01"))):
+                raise ValueError("non-finite or sub-cent amount")
+            amount = amount.quantize(_D("0.01"))
         except (_IO, ValueError):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount < _D("10.00") or amount > _D("2000.00"):
