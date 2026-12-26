@@ -202,11 +202,17 @@ _SCHWA_READINGS = (("e", "o", "a"), ("E", "O", "A"),
                    ("r", "w"), ("R", "W"), ("a", "l"),
                    ("o", "p"), ("O", "P"), ("s", "w"),
                    ("S", "W"), ("s", "w"), ("S", "W"),
-                   ("f", "p"), ("F", "P"), ("A", "D"))
+                   ("f", "p"), ("F", "P"), ("A", "D"),
+                   # Heavy56 integrate fix-forward: turned-y
+                   # (p\u028eone reads h, plain fold y) was
+                   # claimed by heavy56-D but no variant
+                   # reading landed; targeted union proof
+                   # caught it.
+                   ("y", "h"))
 _VARIANT_CHARS = ("\u0259\u018f\u03c9\u03a9\u03c0\u03a0"
                   "\u043f\u041f\u01bf\u01f7"
                   "\u03b3\u0393\u039b\u03c6\u03a6\u0448\u0428"
-                  "\u0449\u0429\u0444\u0424\u0394")
+                  "\u0449\u0429\u0444\u0424\u0394\u028e")
 
 
 def fold_key_variants(text, leet=False) -> tuple:

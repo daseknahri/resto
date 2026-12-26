@@ -52,7 +52,11 @@ class Next78CTests(TransactionTestCase):
 
     def test_respelled_radius_refused(self):
         driver = _mk_driver()
-        for radius in ("1_0", "1e1", "١٠", "１０", "nan", "inf",
+        # Heavy56 integrate pin flip (justified, rerun): ".5"/"5."
+        # moved from passes to refused -- heavy47-B's house
+        # plain-decimal regex (same as _parse_coord) is the strict
+        # superset union; respelled forms never typed plainly.
+        for radius in ("1_0", "1e1", ".5", "5.", "١٠", "１０", "nan", "inf",
                        True, [10], {"r": 10}):
             with self.subTest(radius=repr(radius)):
                 resp = self._patch(driver, {"radius_km": radius})
@@ -65,8 +69,7 @@ class Next78CTests(TransactionTestCase):
     def test_plain_radius_still_passes(self):
         driver = _mk_driver()
         for radius, expected in (("10", 10.0), (" 2.5 ", 2.5),
-                                 ("+4", 4.0), (".5", 0.5),
-                                 ("5.", 5.0), (10, 10.0), (2.5, 2.5),
+                                 ("+4", 4.0), (10, 10.0), (2.5, 2.5),
                                  ("0.1", 0.1), ("50", 50.0)):
             with self.subTest(radius=repr(radius)):
                 resp = self._patch(driver, {"radius_km": radius})
