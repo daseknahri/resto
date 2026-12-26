@@ -2526,6 +2526,21 @@ class CustomerReservationsView(APIView):
 # ── Customer email OTP ────────────────────────────────────────────────────────
 
 
+def _email_shape_ok(email):
+    """Next79 B fresh (next78 residual): the profile door refuses a
+    non-blank email unless it is <=254 chars with exactly one @,
+    non-empty local/domain and no whitespace, but the email OTP
+    request/verify doors only checked "@" anywhere + length, so
+    "@" / "a@@b" / "alice@" / "a b@example.com" requested a code
+    and a planted verify lane could mint an identity no sibling
+    door recognises. Same shape on both OTP doors."""
+    if not email or len(email) > 254:
+        return False
+    local, sep, domain = email.partition("@")
+    return bool(sep and local and domain and "@" not in domain
+                and not any(ch.isspace() for ch in email))
+
+
 class CustomerEmailRequestView(APIView):
     """Request an OTP sent to the given email address."""
     permission_classes = [AllowAny]
@@ -2537,11 +2552,17 @@ class CustomerEmailRequestView(APIView):
         if _err is not None:
             return _err
         email = email.lower()
-        # Heavy45-D: "@" in email accepted "a b@x", "a@@x", "a@x"
-        # -- dead recipients that still burned guard/send lanes
-        # and could be stored as a login identity at verify.
-        if len(email) > 254 or not _is_valid_otp_email(email):
-            return Response({"detail": "A valid email address is required."}, status=status.HTTP_400_BAD_REQUEST)
+        # Union (heavy56 integrate): Heavy45-D _is_valid_otp_email
+        # (Django validate_email) + 254 cap is the strict superset
+        # of next79-B's _email_shape_ok; both kept, with next79-B's
+        # invalid_email code. "@" in email accepted "a b@x"/"a@@x"/
+        # "a@x" -- dead recipients that burned guard/send lanes.
+        if not _email_shape_ok(email) or len(email) > 254 \
+                or not _is_valid_otp_email(email):
+            return Response(
+                {"detail": "A valid email address is required.",
+                 "code": "invalid_email"},
+                status=status.HTTP_400_BAD_REQUEST)
 
         # OPS-5h: per-recipient toll-fraud guard (cooldown + hourly cap), independent of
         # the IP throttle. Refuse BEFORE generating/storing a code so a cooled-down or
@@ -2586,12 +2607,12 @@ class CustomerEmailVerifyView(APIView):
 
         if not email or not code:
             return Response({"detail": "Email and code are required."}, status=status.HTTP_400_BAD_REQUEST)
-        # Heavy55 integrate union: heavy45-D _is_valid_otp_email
+        # Union (heavy56 integrate): heavy45-D _is_valid_otp_email
         # (Django validate_email) + 254 cap is the strict superset
-        # of next77-B's no-"@"/over-254 verify re-check; kept with
-        # next77-B's invalid_email code, duplicate block dropped
-        # as subsumed. Before staff-conflict/cache lookup.
-        if len(email) > 254 or not _is_valid_otp_email(email):
+        # of next77-B/next79-B's shape re-check; both kept with
+        # the invalid_email code. Before staff-conflict/cache.
+        if not _email_shape_ok(email) or len(email) > 254 \
+                or not _is_valid_otp_email(email):
             return Response(
                 {"detail": "A valid email address is required.",
                  "code": "invalid_email"},
@@ -6686,7 +6707,10 @@ def _public_list_cache_key(prefix, request):
         f"q={_text('q')}", f"city={_text('city')}", f"cuisine={_text('cuisine')}",
         f"fulfillment={fulfillment}", f"open={'1' if raw.get('open') == '1' else ''}",
         f"min_rating={_num('min_rating', float)}",
-        f"price_tier={_num('price_tier', int)}", f"tags={tags}",
+        # Next79 C: only plain tier text keys the filtered lane;
+        # respelled text reads as no filter (see MarketplaceView).
+        f"price_tier={_text('price_tier') if _text('price_tier') in ('1', '2', '3') else ''}",
+        f"tags={tags}",
         f"lat={lat}", f"lng={lng}", f"business_type={business}",
         f"page={page}", f"page_size={page_size}",
     ]
@@ -6908,13 +6932,14 @@ class MarketplaceView(APIView):
                 except ValueError:
                     pass
 
-            price_tier_filter = None
-            if price_tier_raw and _re_mkt.fullmatch(
-                    r"[+-]?[0-9]{1,10}", price_tier_raw):
-                try:
-                    price_tier_filter = int(price_tier_raw)
-                except ValueError:
-                    pass
+            # Union (heavy56 integrate): next79-C exact plain
+            # tier text (model choices 1/2/3) is the strict
+            # superset of heavy46-B's respelled/huge refusal
+            # (also +2/02/99 read as no filter, matching the
+            # public-list cache key above).
+            price_tier_filter = (
+                int(price_tier_raw)
+                if price_tier_raw in ("1", "2", "3") else None)
 
             required_tags = [t.strip().lower() for t in tags_raw.split(",") if t.strip()] if tags_raw else []
 

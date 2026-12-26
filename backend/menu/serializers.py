@@ -1490,10 +1490,12 @@ class HappyHourSerializer(StrictModelSerializer):
         if cat_ids is not None:
             if not isinstance(cat_ids, list):
                 raise serializers.ValidationError({"category_ids": "category_ids must be a list."})
-            # Heavy40-D: True/1.0/"1" mapped onto a real category,
-            # an unhashable item crashed the set lookup and a huge
-            # id overflowed the pk query. Positive bigint ints only,
-            # refused before any query.
+            # Union (heavy56 integrate): Heavy40-D positive
+            # bigint ints only is the strict superset of
+            # next79-A's real-int belt (True/1.0/"1" mapped onto
+            # a real category, unhashable crashed the set lookup,
+            # huge id overflowed the pk query), refused before
+            # any query.
             if any(isinstance(i, bool) or not isinstance(i, int)
                    or i < 1 or i > 9223372036854775807
                    for i in cat_ids):
