@@ -2558,15 +2558,12 @@ class CustomerEmailVerifyView(APIView):
 
         if not email or not code:
             return Response({"detail": "Email and code are required."}, status=status.HTTP_400_BAD_REQUEST)
+        # Heavy55 integrate union: heavy45-D _is_valid_otp_email
+        # (Django validate_email) + 254 cap is the strict superset
+        # of next77-B's no-"@"/over-254 verify re-check; kept with
+        # next77-B's invalid_email code, duplicate block dropped
+        # as subsumed. Before staff-conflict/cache lookup.
         if len(email) > 254 or not _is_valid_otp_email(email):
-            return Response({"detail": "A valid email address is required."}, status=status.HTTP_400_BAD_REQUEST)
-
-        # Next77 B fresh (next76 residual): the request door
-        # refuses a no-"@" / over-254 email, but verify never
-        # re-checked it, so a planted OTP lane keyed by such an
-        # email could mint/link an identity no sibling door
-        # recognises. Same door as request, before the cache.
-        if "@" not in email or len(email) > 254:
             return Response(
                 {"detail": "A valid email address is required.",
                  "code": "invalid_email"},
