@@ -360,6 +360,12 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
         sess_data = {}
         req.session = MagicMock()
         req.session.__setitem__ = lambda self_, k, v: sess_data.__setitem__(k, v)
+        # Heavy55 integrate: dict-backed get/pop (line-309 pattern);
+        # a bare MagicMock auto-creates _auth_user_id, which the
+        # heavy55-D raw-session staff-conflict guard rightly
+        # refuses -- not a real session state.
+        req.session.get = lambda k, d=None: sess_data.get(k, d)
+        req.session.pop = lambda k, d=None: sess_data.pop(k, d)
 
         with patch("accounts.views.cache") as mock_cache:
             # M-14/M-19 (r13): hashed cache shape — the stored entry holds
@@ -388,6 +394,12 @@ class CustomerEmailVerifyViewTests(SimpleTestCase):
         sess_data = {}
         req.session = MagicMock()
         req.session.__setitem__ = lambda self_, k, v: sess_data.__setitem__(k, v)
+        # Heavy55 integrate: dict-backed get/pop (line-309 pattern);
+        # a bare MagicMock auto-creates _auth_user_id, which the
+        # heavy55-D raw-session staff-conflict guard rightly
+        # refuses -- not a real session state.
+        req.session.get = lambda k, d=None: sess_data.get(k, d)
+        req.session.pop = lambda k, d=None: sess_data.pop(k, d)
 
         with patch("accounts.views.cache") as mock_cache:
             # M-14/M-19 (r13): hashed cache shape — the stored entry holds
