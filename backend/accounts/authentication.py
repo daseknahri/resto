@@ -57,6 +57,12 @@ def session_customer_id(session):
             return None
         if session.get("_auth_user_id") not in (None, ""):
             return None
+        # Heavy57-D: a pending-MFA challenge layered beside
+        # the customer identity is the same EITHER/OR breach
+        # (middleware flushes it on HTTP; this reader, the
+        # throttle ident and the sockets fail closed too).
+        if session.get("_mfa_pending_user_id") not in (None, ""):
+            return None
         return cid
     except Exception:
         return None

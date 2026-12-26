@@ -122,9 +122,10 @@ def _customer_throttle_ident(request):
     if cust is not None:
         return f"c{cust.pk}"
     try:
-        from accounts.authentication import strict_session_customer_id
-        cid = strict_session_customer_id(
-            request.session.get("customer_id"))
+        # Heavy57-D: central layered-aware reader (staff/
+        # pending-layered sessions fall back to IP).
+        from accounts.authentication import session_customer_id
+        cid = session_customer_id(request.session)
     except Exception:
         cid = None
     return f"c{cid}" if cid else None

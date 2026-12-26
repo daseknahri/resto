@@ -39,8 +39,12 @@ _ANCHORED_TOKEN_RE = re.compile(
     r"id[_.-]?token|secret[_.-]?access[_.-]?key|access[_.-]?key|"
     r"otp|pin|code|credential|bearer|auth|session|authorization|"
     # Heavy56-D: PII assignments (sentry parity).
-    r"username|phone|email|whatsapp|address|iban|"
-    r"passport|latitude|longitude|plate|"
+    # Heavy57-D: part-guarded (template= contains plate).
+    r"(?<![A-Za-z0-9])(?:username|phone|email|whatsapp|"
+    r"address|iban|passport|latitude|longitude|plate)|"
+    # Heavy57-D: PII parity names, part-guarded like name
+    # (discard=/template=/cardigan= values stay readable).
+    r"(?<![A-Za-z0-9])(?:lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social)|"
     # name only as its own/compound part -- filename=/
     # hostname= values stay readable (no \b anchor here).
     r"(?<![A-Za-z0-9])name|cin|dob)"
@@ -92,7 +96,8 @@ _XML_SECRET_RE = re.compile(
     r"(?i)(<(?:password|passwd|passphrase|passkey|seed[_.-]?phrase|"
     r"mnemonic|secret|token|"
     r"api[_.-]?key|credential|otp|pin|signature|username|"
-    r"phone|email|whatsapp|address|iban|passport|name)>"
+    r"phone|email|whatsapp|address|iban|passport|name|"
+    r"cin|dob|lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social)>"
     r"(?:<!\[CDATA\[)?)([^<\s]{4,})(?:\]\]>)?(</)")
 # Heavy49-D: space/is/dash assignment forms beyond token-space
 # (password is <v>, secret - <v>); token-shaped value only.
@@ -101,7 +106,8 @@ _SECRET_SPACE_RE = re.compile(
     r"(?i)\b((?:password|passwd|secret|credential|passphrase|"
     r"signature|passkey|mnemonic|"
     r"api[_.-]?key|session[_.-]?id|cookie|username|phone|"
-    r"email|whatsapp|address|name)\s+(?:is\s+|-\s+)?)"
+    r"email|whatsapp|address|name|cin|dob|"
+    r"lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social)\s+(?:is\s+|-\s+)?)"
     r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
     r"([A-Za-z0-9_.-]{6,})")
 
@@ -157,11 +163,13 @@ def redact_tokens(text):
     # Heavy54-D: IPA/Coptic first letters join the token
     # alphabet (sentry parity).
     text = re.sub(
-        r"[A-Za-z\u00c0-\u024f\u0250-\u02af\u0370-\u03ff"
+        r"[A-Za-z$@!+\u20ac\u00a3\u00a5\u00a2"
+        r"\u00c0-\u024f\u0250-\u02af\u0370-\u03ff"
         r"\u0400-\u04ff\u0530-\u058f\u1d00-\u1d2f"
-        r"\u2c80-\u2cff\u13a0-\u13ff\U0001f150-\U0001f189"
+        r"\u2c80-\u2cff\u13a0-\u13ff\u10a0-\u10ff\u1400-\u167f\u16a0-\u16ff\u2c00-\u2c5f\u2d30-\u2d7f\ua4d0-\ua4ff\uab70-\uabbf\U0001f150-\U0001f189"
         r"\U0001f1e6-\U0001f1ff]"
-        r"[\w.\-%\u0300-\u036f]*"
+        r"[\w.\-%!$@+\u20ac\u00a3\u00a5\u00a2"
+        r"\u0300-\u036f]*"
         r"(?=\s*(?:=|:|%3D|%3A)|\s+(?:is\s+|-\s+))",
         lambda m: canonical_assignment_key(
             _unquote(_unquote(m.group(0))), leet=True),
@@ -169,7 +177,7 @@ def redact_tokens(text):
     text = re.sub(
         r"<(/?)([A-Za-z\u00c0-\u024f\u0250-\u02af"
         r"\u0370-\u03ff\u0400-\u04ff\u0530-\u058f"
-        r"\u2c80-\u2cff\u13a0-\u13ff\U0001f150-\U0001f189"
+        r"\u2c80-\u2cff\u13a0-\u13ff\u10a0-\u10ff\u1400-\u167f\u16a0-\u16ff\u2c00-\u2c5f\u2d30-\u2d7f\ua4d0-\ua4ff\uab70-\uabbf\U0001f150-\U0001f189"
         r"\U0001f1e6-\U0001f1ff]"
         r"[\w.\-\u0259\u018f]*)>",
         lambda m: "<" + m.group(1) + canonical_assignment_key(
@@ -256,12 +264,33 @@ def redact_tokens_in(value):
             # covered, the rest of the PII family was not.
             # Part-based (customer_name yes; filename/pricing/
             # template no), not substring.
-            _pii_parts = {"name", "address", "iban", "cin",
-                          "passport", "dob", "latitude",
-                          "longitude", "plate"}
-            _parts = [set(re.split(
-                r"[^a-z0-9]+", v.lower()))
-                for v in fold_key_variants(key, leet=True)]
+            # Heavy57-D: full PII part parity with the
+            # sentry dict lane (lat/city/tel/card/... stored
+            # raw), camelCase split like sentry/query
+            # (customerName/cardNumber/birthDate stored raw).
+            _pii_parts = {
+                "name", "address", "iban", "cin", "passport",
+                "dob", "latitude", "longitude", "plate",
+                "lat", "lng", "gps", "coord", "coords",
+                "location", "rib", "cvv", "cvc", "card",
+                "birth", "salary", "tel", "mobile", "msisdn",
+                "imei", "cell", "gsm", "licence", "license",
+                "recipient", "contact", "customer", "guest",
+                "driver", "rider", "username", "account",
+                "wallet", "voucher", "coupon", "device",
+                "fingerprint", "owner", "client", "member",
+                "employee", "staff", "visitor", "geo",
+                "city", "mail", "street", "town", "district",
+                "quarter", "bank", "postal", "zip",
+                "national", "social",
+            }
+            _parts = []
+            for v in fold_key_variants(key, leet=True):
+                _spaced = re.sub(
+                    r"(?<=[A-Z])(?=[A-Z][a-z])", "_",
+                    re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", v))
+                _parts.append(set(re.split(
+                    r"[^a-z0-9]+", _spaced.lower())))
             if item not in (None, "") and (
                     any(parts & _pii_parts for parts in _parts)
                     or any(
