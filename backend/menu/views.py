@@ -21121,6 +21121,23 @@ class OwnerWalletChargeView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Next86 B fresh: the client key was truncated to
+        # [:120] and then namespaced past the 120-char column,
+        # collapsing distinct keys into one replay lane (admin
+        # money doors refuse overlong since next85). Refuse a
+        # key that would not fit untruncated, before any
+        # lookup/mutation.
+        _raw_idem_key = request.data.get("idempotency_key")
+        if isinstance(_raw_idem_key, str) \
+                and _raw_idem_key.strip() and len(
+                    f"ownercharge:"
+                    f"{getattr(tenant, 'schema_name', '')}:"
+                    f"{_raw_idem_key.strip()}") > 120:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         token = str(request.data.get("token") or "").strip()
         if not token:
             return Response({"detail": "token is required.", "code": "missing_token"}, status=status.HTTP_400_BAD_REQUEST)
@@ -21181,7 +21198,7 @@ class OwnerWalletChargeView(APIView):
             )
             if _charge_order_err is not None:
                 return _charge_order_err
-        _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120] or None
+        _raw_idem = str(request.data.get("idempotency_key") or "").strip() or None
         # Server-namespace the externally-supplied key with the TENANT schema so one
         # tenant's body-supplied key can never collide with another tenant's (or with
         # server-generated keys like cashout:/orderpay:). Without this, a caller could
@@ -21822,6 +21839,21 @@ class OwnerWalletTopupView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Next86 B fresh: see OwnerWalletChargeView -- refuse a
+        # key whose ownertopup-namespaced form would exceed
+        # the 120-char column instead of truncating it into a
+        # shared replay lane.
+        _raw_idem_key = request.data.get("idempotency_key")
+        if isinstance(_raw_idem_key, str) \
+                and _raw_idem_key.strip() and len(
+                    f"ownertopup:"
+                    f"{getattr(tenant, 'schema_name', '')}:"
+                    f"{_raw_idem_key.strip()}") > 120:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         # Settlement (option C, 8 Dec 2026): the target is the tenant's LINKED
         # partner customer - an owner can no longer credit an arbitrary
         # customer_id gated only on order history (that was the hole). A
@@ -21900,7 +21932,7 @@ class OwnerWalletTopupView(APIView):
         # like OwnerWalletCharge (ownercharge:) and AdminFundTenant (adminfund:) — so a
         # chosen value can't collide with another tenant's transfer (silent no-op +
         # cross-tenant balance leak on the idempotent-replay path).
-        _raw_idem = str(request.data.get("idempotency_key") or "").strip()[:120]
+        _raw_idem = str(request.data.get("idempotency_key") or "").strip()
         if _raw_idem:
             idempotency_key = f"ownertopup:{getattr(tenant, 'schema_name', '')}:{_raw_idem}"
         else:
@@ -23157,8 +23189,16 @@ class DrawerTransactionView(APIView):
                     {"detail": f"{_field} must be a string.",
                      "code": f"bad_{_field}"},
                     status=status.HTTP_400_BAD_REQUEST)
+        # Next86 B fresh: the cache dedup key was truncated to
+        # [:128], collapsing distinct keys sharing the prefix
+        # into one replay. Refuse overlong before any lookup.
+        _raw_idem = str(request.data.get("idempotency_key") or "")
+        if len(_raw_idem) > 128:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         # Next29 B carried: reserved-prefix block (see append lane).
-        _raw_idem = str(request.data.get("idempotency_key") or "")[:128]
         if _raw_idem and _raw_idem.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
                 "refundhandedback:", "voiditem:", "compitem:")):
@@ -23201,7 +23241,7 @@ class DrawerTransactionView(APIView):
         # Idempotency: a double-tapped / retried pay-in or pay-out must not record two rows (which
         # would skew the drawer's expected_total at close). An optional client key stores the created
         # transaction id in a short-TTL cache marker; a replay re-fetches and returns that same row.
-        idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        idempotency_key = str(request.data.get("idempotency_key") or "") or None
         _txn_idem_key = None
         if idempotency_key:
             from django.db import connection as _drawer_txn_conn

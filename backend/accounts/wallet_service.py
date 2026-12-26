@@ -1635,18 +1635,25 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         platform_actor_user_id, "actor", _INT_ID_MAX, optional=True)
     tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
     customer_id = _coerce_id(customer_id, "customer")
-    if not idempotency_key:
+    # Next86 B fresh (next85 residual): non-view callers could
+    # pass a non-string/overlong key that the namespaced
+    # [:120] truncation collapsed into another settle's replay
+    # lane. Refuse at entry, before any lookup/movement.
+    if not isinstance(idempotency_key, str) \
+            or not idempotency_key:
         raise WalletError("settle requires an idempotency_key")
-    reference = (reference or "").strip()
-    if not reference:
+    if not isinstance(reference, str) or not reference.strip():
         raise WalletError("settle requires a reference")
+    reference = reference.strip()
     requested = None
     if amount is not None:
         requested = _money(amount)
         if requested <= 0:
             raise WalletError("settle amount must be positive")
-    platform_key = f"settle:{tenant_id}:{idempotency_key}"[:120]
-    wallet_key = f"{platform_key}:w"[:120]
+    platform_key = f"settle:{tenant_id}:{idempotency_key}"
+    if len(platform_key) > 118:
+        raise WalletError("idempotency_key is too long")
+    wallet_key = f"{platform_key}:w"
 
     existing = _find_idempotent_platform(platform_key)
     if existing is not None:
@@ -1752,13 +1759,19 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("reversal amount must be positive")
-    if not idempotency_key:
-        raise WalletError("settle reversal requires an idempotency_key")
-    reference = (reference or "").strip()
-    if not reference:
-        raise WalletError("settle reversal requires a reference")
-    rev_key = f"settle-rev:{tenant_id}:{idempotency_key}"[:120]
-    wallet_key = f"{rev_key}:w"[:120]
+    # Next86 B fresh: see settle_partner_commission.
+    if not isinstance(idempotency_key, str) \
+            or not idempotency_key:
+        raise WalletError(
+            "settle reversal requires an idempotency_key")
+    if not isinstance(reference, str) or not reference.strip():
+        raise WalletError(
+            "settle reversal requires a reference")
+    reference = reference.strip()
+    rev_key = f"settle-rev:{tenant_id}:{idempotency_key}"
+    if len(rev_key) > 118:
+        raise WalletError("idempotency_key is too long")
+    wallet_key = f"{rev_key}:w"
 
     existing = _find_idempotent_platform(rev_key)
     if existing is not None:
