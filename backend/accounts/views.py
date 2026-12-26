@@ -5964,6 +5964,29 @@ _PUBLIC_LIST_TTL = 90  # seconds
 _PUBLIC_LIST_VER_KEY = "public_list_ver"
 
 
+def _plain_min_rating(raw):
+    """Next80 C fresh (next79 residual): ?min_rating= was parsed
+    with raw float(), so respelled text (+4.5, 04.5, 4_5,
+    Arabic-Indic digits, 4.5e0, inf, nan) filtered on a rating
+    never typed in plain form and canonicalised into the plain
+    cache lane. Plain decimal text only (digits, optional
+    fraction, no sign/leading-zero respelling); returns the
+    canonical repr string for the cache key, or None. Plain
+    forms still canonicalise ("4.50" == "4.5")."""
+    text = (raw or "").strip() if isinstance(raw, str) else ""
+    if not text or len(text) > 10:
+        return None
+    int_part, dot, frac_part = text.partition(".")
+    if not int_part.isascii() or not int_part.isdigit():
+        return None
+    if len(int_part) > 1 and int_part.startswith("0"):
+        return None
+    if dot and (not frac_part.isascii()
+                or not frac_part.isdigit()):
+        return None
+    return repr(float(text))
+
+
 def _public_list_cache_key(prefix, request):
     """Cache key from the CANONICAL filter params only.
 
@@ -6014,7 +6037,9 @@ def _public_list_cache_key(prefix, request):
     parts = [
         f"q={_text('q')}", f"city={_text('city')}", f"cuisine={_text('cuisine')}",
         f"fulfillment={fulfillment}", f"open={'1' if raw.get('open') == '1' else ''}",
-        f"min_rating={_num('min_rating', float)}",
+        # Next80 C: only plain decimal text keys the filtered
+        # lane; respelled text reads as no filter (see below).
+        f"min_rating={_plain_min_rating(raw.get('min_rating')) or ''}",
         # Next79 C: only plain tier text keys the filtered lane;
         # respelled text reads as no filter (see MarketplaceView).
         f"price_tier={_text('price_tier') if _text('price_tier') in ('1', '2', '3') else ''}",
@@ -6213,12 +6238,12 @@ class MarketplaceView(APIView):
             price_tier_raw = (request.query_params.get("price_tier") or "").strip()
             tags_raw = (request.query_params.get("tags") or "").strip()
 
-            min_rating = None
-            if min_rating_raw:
-                try:
-                    min_rating = float(min_rating_raw)
-                except ValueError:
-                    pass
+            # Next80 C: plain decimal text only (see
+            # _plain_min_rating); respelled/garbage text reads
+            # as no rating filter, like other garbage params.
+            _plain_rating = _plain_min_rating(min_rating_raw)
+            min_rating = (float(_plain_rating)
+                          if _plain_rating is not None else None)
 
             # Next79 C fresh (next78 residual): raw int() let
             # respelled text (+2, 02, Arabic-Indic/fullwidth
