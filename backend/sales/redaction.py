@@ -37,7 +37,13 @@ _ANCHORED_TOKEN_RE = re.compile(
     # id_token, secret_access_key/access_key assignments.
     r"session[_.-]?id|sessionid|set[_.-]?cookie|cookie|"
     r"id[_.-]?token|secret[_.-]?access[_.-]?key|access[_.-]?key|"
-    r"otp|pin|code|credential|bearer|auth|session|authorization)"
+    r"otp|pin|code|credential|bearer|auth|session|authorization|"
+    # Heavy56-D: PII assignments (sentry parity).
+    r"username|phone|email|whatsapp|address|iban|"
+    r"passport|latitude|longitude|plate|"
+    # name only as its own/compound part -- filename=/
+    # hostname= values stay readable (no \b anchor here).
+    r"(?<![A-Za-z0-9])name|cin|dob)"
     # Heavy48-D: quoted value after = (secret = 'v') dodged --
     # only the colon lane allowed a quote before the value.
     r"(?:[_.-][A-Za-z0-9]+)*"
@@ -85,7 +91,8 @@ _TOKEN_USERINFO_RE = re.compile(
 _XML_SECRET_RE = re.compile(
     r"(?i)(<(?:password|passwd|passphrase|passkey|seed[_.-]?phrase|"
     r"mnemonic|secret|token|"
-    r"api[_.-]?key|credential|otp|pin|signature)>"
+    r"api[_.-]?key|credential|otp|pin|signature|username|"
+    r"phone|email|whatsapp|address|iban|passport|name)>"
     r"(?:<!\[CDATA\[)?)([^<\s]{4,})(?:\]\]>)?(</)")
 # Heavy49-D: space/is/dash assignment forms beyond token-space
 # (password is <v>, secret - <v>); token-shaped value only.
@@ -93,7 +100,8 @@ _XML_SECRET_RE = re.compile(
 _SECRET_SPACE_RE = re.compile(
     r"(?i)\b((?:password|passwd|secret|credential|passphrase|"
     r"signature|passkey|mnemonic|"
-    r"api[_.-]?key|session[_.-]?id|cookie)\s+(?:is\s+|-\s+)?)"
+    r"api[_.-]?key|session[_.-]?id|cookie|username|phone|"
+    r"email|whatsapp|address|name)\s+(?:is\s+|-\s+)?)"
     r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
     r"([A-Za-z0-9_.-]{6,})")
 
@@ -151,7 +159,7 @@ def redact_tokens(text):
     text = re.sub(
         r"[A-Za-z\u00c0-\u024f\u0250-\u02af\u0370-\u03ff"
         r"\u0400-\u04ff\u0530-\u058f\u1d00-\u1d2f"
-        r"\u2c80-\u2cff\U0001f150-\U0001f189"
+        r"\u2c80-\u2cff\u13a0-\u13ff\U0001f150-\U0001f189"
         r"\U0001f1e6-\U0001f1ff]"
         r"[\w.\-%\u0300-\u036f]*"
         r"(?=\s*(?:=|:|%3D|%3A)|\s+(?:is\s+|-\s+))",
@@ -161,7 +169,7 @@ def redact_tokens(text):
     text = re.sub(
         r"<(/?)([A-Za-z\u00c0-\u024f\u0250-\u02af"
         r"\u0370-\u03ff\u0400-\u04ff\u0530-\u058f"
-        r"\u2c80-\u2cff\U0001f150-\U0001f189"
+        r"\u2c80-\u2cff\u13a0-\u13ff\U0001f150-\U0001f189"
         r"\U0001f1e6-\U0001f1ff]"
         r"[\w.\-\u0259\u018f]*)>",
         lambda m: "<" + m.group(1) + canonical_assignment_key(
@@ -242,7 +250,21 @@ def redact_tokens_in(value):
             # Heavy53-D: judge every schwa reading of the key.
             compacts = [re.sub(r"[^a-z0-9]", "", v.lower())
                         for v in fold_key_variants(key, leet=True)]
-            if item not in (None, "") and any(
+            # Heavy56-D: PII dict keys (name/address/iban/
+            # passport/dob/latitude/plate...) stored raw in
+            # audit metadata -- phone/email/username were
+            # covered, the rest of the PII family was not.
+            # Part-based (customer_name yes; filename/pricing/
+            # template no), not substring.
+            _pii_parts = {"name", "address", "iban", "cin",
+                          "passport", "dob", "latitude",
+                          "longitude", "plate"}
+            _parts = [set(re.split(
+                r"[^a-z0-9]+", v.lower()))
+                for v in fold_key_variants(key, leet=True)]
+            if item not in (None, "") and (
+                    any(parts & _pii_parts for parts in _parts)
+                    or any(
                     marker in compact for compact in compacts
                     for marker in (
                         "token", "password", "passwd", "secret", "otp",
@@ -261,7 +283,7 @@ def redact_tokens_in(value):
                         # master/recovery/hmac/digest keys.
                         "passkey", "seedphrase", "mnemonic",
                         "masterkey", "recoverykey", "hmac",
-                        "digest")):
+                        "digest"))):
                 out[key] = (mask_secret(item)
                             if isinstance(item, str)
                             else mask_secret(str(item))

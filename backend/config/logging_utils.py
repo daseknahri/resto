@@ -83,6 +83,34 @@ _HOMOGLYPHS = str.maketrans({
     "\u054d": "S", "\u017f": "s", "\u00fe": "p",
     "\u00de": "P", "\u014b": "n", "\u014a": "N",
     "\ua785": "s", "\ua784": "S",
+    # Heavy56-D: lambda/theta/delta (emai\u03bb, t\u03b8ken,
+    # \u03b4igest), Cyrillic el/de/ze/ts/che (emai\u043b,
+    # passwor\u0434, pa\u0437\u0437word, \u0446ookie,
+    # \u0447redential), Armenian pe/te/re/me/ne/ayb/ech
+    # (\u057aassword, \u057foken, passwo\u0580d, e\u0574ail,
+    # user\u0576ame, \u0561pi_key, s\u0565cret), Cherokee
+    # (\u13e2assword, \u13a0pi_key, tok\u13acn, ph\u13c1ne)
+    # and Latin/IPA (\u01a4assword, p\u01a8n, e\u026fai\u026d,
+    # p\u028eone) respellings dodged every key judge
+    # (heavy55-D residuals). Gamma/lambda-cap/phi and
+    # Cyrillic sha/shcha/ef are ambiguous -- variant
+    # readings below, not a single fold.
+    "\u03bb": "l", "\u03b8": "o", "\u0398": "O",
+    "\u03b4": "d",
+    "\u043b": "l", "\u041b": "L", "\u0434": "d",
+    "\u0414": "D", "\u0437": "s", "\u0417": "S",
+    "\u0446": "c", "\u0426": "C", "\u0447": "c",
+    "\u0427": "C",
+    "\u057a": "p", "\u054a": "P", "\u057f": "t",
+    "\u054f": "T", "\u0580": "r", "\u0540": "R",
+    "\u0574": "m", "\u0544": "M", "\u0576": "n",
+    "\u0546": "N", "\u0561": "a", "\u0531": "A",
+    "\u0565": "e", "\u0535": "E",
+    "\u13e2": "p", "\u13a0": "a", "\u13ac": "e",
+    "\u13c1": "o", "\u13bb": "h", "\u13b7": "m",
+    "\u13da": "s", "\u13df": "c",
+    "\u01a4": "P", "\u01a5": "p", "\u01a8": "s",
+    "\u01a9": "S", "\u026f": "m",
 })
 # Heavy54-D: parenthesised letters (\u24ab\u249c\u24ae...) --
 # NFKC turns them into "(p)(a)..." so the assignment token
@@ -153,7 +181,7 @@ def fold_key_text(text, leet=False) -> str:
 # judging must try every reading; a single fold cannot. Variants
 # are generated only when a schwa is present (normal keys keep
 # the one-variant fast path).
-_SCHWA_MARKERS = tuple(chr(0xE000 + i) for i in range(10))
+_SCHWA_MARKERS = tuple(chr(0xE000 + i) for i in range(22))
 # Heavy54-D: omega readings (o/w) join the schwa readings --
 # passw\u03c9rd and pass\u03c9ord are both password respellings.
 # Heavy55-D: pi / Cyrillic pe / wynn are ambiguous the same
@@ -164,9 +192,21 @@ _SCHWA_READINGS = (("e", "o", "a"), ("E", "O", "A"),
                    ("o", "w"), ("O", "W"),
                    ("n", "p"), ("N", "P"),
                    ("n", "p"), ("N", "P"),
-                   ("w", "p"), ("W", "P"))
+                   ("w", "p"), ("W", "P"),
+                   # Heavy56-D: gamma (passwo\u03b3d r /
+                   # pass\u03b3ord w), lambda-cap (p\u039bssword
+                   # a / emai\u039b l), phi (t\u03c6ken o /
+                   # \u03c6one p), Cyrillic sha/shcha
+                   # (pa\u0448\u0448word s / pass\u0448ord w)
+                   # and ef (\u0444one p / \u0444ingerprint f).
+                   ("r", "w"), ("R", "W"), ("a", "l"),
+                   ("o", "p"), ("O", "P"), ("s", "w"),
+                   ("S", "W"), ("s", "w"), ("S", "W"),
+                   ("f", "p"), ("F", "P"), ("A", "D"))
 _VARIANT_CHARS = ("\u0259\u018f\u03c9\u03a9\u03c0\u03a0"
-                  "\u043f\u041f\u01bf\u01f7")
+                  "\u043f\u041f\u01bf\u01f7"
+                  "\u03b3\u0393\u039b\u03c6\u03a6\u0448\u0428"
+                  "\u0449\u0429\u0444\u0424\u0394")
 
 
 def fold_key_variants(text, leet=False) -> tuple:
@@ -214,6 +254,11 @@ _ASSIGNMENT_MARKERS = (
     "jwt", "totp", "mnemonic", "hmac", "digest", "email",
     "phone", "whatsapp", "apikey", "privatekey", "seedphrase",
     "masterkey", "recoverykey",
+    # Heavy56-D: PII assignment names canonicalise too, so a
+    # respelled phone/username assignment anchors the PII
+    # assignment scrub in Sentry + sales.
+    "username", "name", "address", "iban", "cin",
+    "passport", "dob", "latitude", "longitude", "plate",
 )
 
 

@@ -158,7 +158,12 @@ _SECRET_ASSIGN_RE = re.compile(
     r"csrfmiddlewaretoken|csrf[_.-]?middleware[_.-]?token|"
     r"id[_.-]?token|secret[_.-]?access[_.-]?key|access[_.-]?key|"
     r"signature|sig|session|jwt|totp|response|"
-    r"token|otp|pin|code|credential|authorization)"
+    r"token|otp|pin|code|credential|authorization|"
+    # Heavy56-D: PII assignments (phone=/username=/iban=...)
+    # rode verbatim -- only secret names anchored, so a
+    # non-shaped PII value leaked in free text.
+    r"username|phone|email|whatsapp|address|iban|"
+    r"passport|latitude|longitude|plate|name|cin|dob)"
     r"(?:[_.-][A-Za-z0-9]+)*)\b"
     # Heavy51-D: fat-arrow/double-colon/unicode-arrow/entity/
     # double-percent separators and backtick/paren values.
@@ -170,7 +175,9 @@ _SECRET_ASSIGN_RE = re.compile(
 _XML_SECRET_RE = re.compile(
     r"(?i)(<(?:password|passwd|passphrase|passkey|seed[_.-]?phrase|"
     r"mnemonic|secret|token|api[_.-]?key|"
-    r"credential|otp|pin|signature)>(?:<!\[CDATA\[)?)"
+    r"credential|otp|pin|signature|username|phone|email|"
+    r"whatsapp|address|iban|passport|name)>"
+    r"(?:<!\[CDATA\[)?)"
     r"([^<\s]{4,})(?:\]\]>)?(</)")
 # Heavy47-D: a standalone long-hex token (activation/reset tokens
 # are 48 hex) and a letter-interleaved phone (06a12b34c56d78)
@@ -198,7 +205,8 @@ _LONG_MIXED_RE = re.compile(r"[A-Za-z0-9_+/=.~-]{32,}")
 _SECRET_SPACE_RE = re.compile(
     r"(?i)\b(password|passwd|secret|token|credential|"
     r"passphrase|signature|passkey|mnemonic|"
-    r"api[_.-]?key|session[_.-]?id|cookie)"
+    r"api[_.-]?key|session[_.-]?id|cookie|username|phone|"
+    r"email|whatsapp|address|name)"
     r"(\s+(?:is\s+|-\s+)?)"
     r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
     r"([A-Za-z0-9_.-]{6,})")
@@ -324,7 +332,7 @@ def _scrub_text(value: str) -> str:
     value = re.sub(
         r"[A-Za-z\u00c0-\u024f\u0250-\u02af\u0370-\u03ff"
         r"\u0400-\u04ff\u0530-\u058f\u1d00-\u1d2f"
-        r"\u2c80-\u2cff\U0001f150-\U0001f189"
+        r"\u2c80-\u2cff\u13a0-\u13ff\U0001f150-\U0001f189"
         r"\U0001f1e6-\U0001f1ff]"
         r"[\w.\-%\u0300-\u036f]*"
         r"(?=\s*(?:=|:|%3D|%3A)|\s+(?:is\s+|-\s+))",
@@ -334,7 +342,7 @@ def _scrub_text(value: str) -> str:
     value = re.sub(
         r"<(/?)([A-Za-z\u00c0-\u024f\u0250-\u02af"
         r"\u0370-\u03ff\u0400-\u04ff\u0530-\u058f"
-        r"\u2c80-\u2cff\U0001f150-\U0001f189"
+        r"\u2c80-\u2cff\u13a0-\u13ff\U0001f150-\U0001f189"
         r"\U0001f1e6-\U0001f1ff]"
         r"[\w.\-\u0259\u018f]*)>",
         lambda m: "<" + m.group(1) + canonical_assignment_key(
