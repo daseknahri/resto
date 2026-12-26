@@ -1010,6 +1010,16 @@ class HappyHourSerializer(serializers.ModelSerializer):
         if cat_ids is not None:
             if not isinstance(cat_ids, list):
                 raise serializers.ValidationError({"category_ids": "category_ids must be a list."})
+            # Next79 A fresh (next78 residual): bool/float ids
+            # (True == 1, 1.0 == 1) scoped the rule to category 1
+            # never typed as an id, and a list/dict element could
+            # crash the id__in query. Real int ids only, refused
+            # before any query.
+            if any(isinstance(i, bool) or not isinstance(i, int)
+                   for i in cat_ids):
+                raise serializers.ValidationError(
+                    {"category_ids":
+                     "category_ids must be a list of integer ids."})
             from .models import Category as _Cat
             valid_ids = set(_Cat.objects.filter(id__in=cat_ids).values_list("id", flat=True))
             bad = [i for i in cat_ids if i not in valid_ids]
