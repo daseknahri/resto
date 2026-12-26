@@ -74,7 +74,19 @@ def get_active_happy_hours(now_local: "datetime") -> list:
 
     active = []
     for rule in rules:
-        days = rule.days or []
+        # Next78 A fresh (next77 residual): days is a
+        # JSON list read raw -- a stored bool (True == 1)
+        # or float (1.0 == 1) matched that weekday, a
+        # dict matched by key, and a non-list crashed
+        # ``weekday in days`` on the pricing path. Only
+        # real int days 0-6 count; garbage reads
+        # inactive, never coerced, never a crash.
+        _raw_days = rule.days
+        days = {
+            d for d in _raw_days
+            if isinstance(d, int)
+            and not isinstance(d, bool) and 0 <= d <= 6
+        } if isinstance(_raw_days, list) else set()
         if not days:
             continue  # mis-configured rule — skip
 
