@@ -6456,9 +6456,27 @@ class MarketplaceView(APIView):
                 # is-not-None; missing still reads as no distance.
                 if user_lat is not None and profile.lat is not None \
                         and profile.lng is not None:
-                    distance_km = round(_haversine_km(
-                        user_lat, user_lng,
-                        float(profile.lat), float(profile.lng)), 1)
+                    # Next84 C fresh (next83 residual): user-side
+                    # coordinates are plain + in-range only, but
+                    # stored profile coordinates outside lat
+                    # [-90, 90] / lng [-180, 180] (or inf/nan
+                    # drift) still distance-sorted -- a profile
+                    # stored at 999 degrees minted a bogus
+                    # distance_km, and an infinite stored
+                    # coordinate crashed the haversine. Stored
+                    # coordinates count only when finite and in
+                    # range (nan comparisons fail closed);
+                    # boundaries and zero still sort.
+                    try:
+                        _plat = float(profile.lat)
+                        _plng = float(profile.lng)
+                    except (TypeError, ValueError, OverflowError):
+                        _plat = _plng = None
+                    if _plat is not None \
+                            and -90.0 <= _plat <= 90.0 \
+                            and -180.0 <= _plng <= 180.0:
+                        distance_km = round(_haversine_km(
+                            user_lat, user_lng, _plat, _plng), 1)
 
                 # Prep-ETA range ("Ready in ~X–Y min") — derived without schema_context
                 # by using use_history=False (reads only profile.default_prep_minutes;
