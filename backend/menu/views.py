@@ -6881,6 +6881,16 @@ class StaffOrderItemReadyView(APIView):
                  "code": "not_clocked_in"},
                 status=status.HTTP_409_CONFLICT,
             )
+        # Next87 A fresh (next86 residual): ready str-in/bool()
+        # coerced -- garbage/1 flipped kitchen readiness, "false"
+        # only worked by spelling. Real boolean only (absent
+        # keeps the True default); FE sends a real boolean.
+        if "ready" in request.data and not isinstance(
+                request.data.get("ready"), bool):
+            return Response(
+                {"detail": "ready must be a boolean.",
+                 "code": "bad_ready"},
+                status=status.HTTP_400_BAD_REQUEST)
         # Kitchen item-readiness is a restaurant-only capability (shops have no
         # kitchen). Defaults to allowed for restaurants (non-breaking).
         from tenancy.capabilities import tenant_capability_enabled
@@ -6926,8 +6936,7 @@ class StaffOrderItemReadyView(APIView):
                 return Response({"detail": "Voided items cannot be marked ready.", "code": "item_voided"},
                                 status=status.HTTP_409_CONFLICT)
 
-            _raw = request.data.get("ready", True)
-            ready = _raw.strip().lower() in ("1", "true", "yes") if isinstance(_raw, str) else bool(_raw)
+            ready = request.data.get("ready", True)
             item.is_ready = ready
             item.ready_at = timezone.now() if ready else None
             item.save(update_fields=["is_ready", "ready_at"])
@@ -7362,6 +7371,16 @@ class StaffAppendOrderItemsView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # Next87 A fresh (next86 residual): send_now bool()-
+        # coerced -- "false" fired the held course. Real boolean
+        # only (absent keeps False); FE sends a real boolean.
+        if "send_now" in request.data and not isinstance(
+                request.data.get("send_now"), bool):
+            return Response(
+                {"detail": "send_now must be a boolean.",
+                 "code": "bad_send_now"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         order = Order.objects.prefetch_related("items").filter(pk=order_id).first()
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
@@ -7513,7 +7532,7 @@ class StaffAppendOrderItemsView(APIView):
         # waiter explicitly taps Fire Course N. "Send now" (True) bumps fired_course
         # to cover the highest appended course so the new items fire immediately,
         # reusing the existing monotonic guard (never lowers fired_course).
-        _send_now = bool(request.data.get("send_now", False))
+        _send_now = request.data.get("send_now", False)
 
         _append_fingerprint = ""
         _append_claimed = False
@@ -14992,7 +15011,17 @@ class OwnerOrderMarkPaidView(APIView):
             )
         # R8-12: parsed up here (was only parsed on the slow path) so the
         # already-paid fast paths below can honour `complete` too.
-        _want_complete = str(request.data.get("complete", "")).strip().lower() in ("1", "true", "yes")
+        # Next87 A fresh (next86 residual): complete str-in
+        # coerced -- garbage silently meant do-not-close on a
+        # money settle, 1/"true" closed. Real boolean only
+        # (absent keeps False); FE sends a real boolean.
+        if "complete" in request.data and not isinstance(
+                request.data.get("complete"), bool):
+            return Response(
+                {"detail": "complete must be a boolean.",
+                 "code": "bad_complete"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _want_complete = request.data.get("complete", False)
         # R11-01 (MARK-PAID-ACCEPTS-AMOUNT, recorded decision): the owner
         # cashier modal posts an optional `cash_amount` — cash collected at
         # the table for the remainder. Parsed here (pure input validation,
@@ -17304,10 +17333,39 @@ class OwnerSectionListCreateView(APIView):
         return Response({"sections": [_serialize_section(s, server_map) for s in sections]})
 
     def post(self, request):
-        name = str(request.data.get("name", "") or "").strip()[:60]
+        # Next87 A fresh (next86 residual): name/color str()-
+        # coerced and truncated [:60]/[:9] -- a 61-char name
+        # stored as a different name, 123/True stored as text.
+        # Real text within the column cap only; blank name
+        # keeps name_required, absent color keeps "".
+        _raw_name = request.data.get("name")
+        if _raw_name is not None and not isinstance(
+                _raw_name, str):
+            return Response(
+                {"detail": "name must be text.",
+                 "code": "bad_name"},
+                status=status.HTTP_400_BAD_REQUEST)
+        name = (_raw_name or "").strip()
         if not name:
             return Response({"detail": "Name is required.", "code": "name_required"}, status=status.HTTP_400_BAD_REQUEST)
-        color = str(request.data.get("color", "") or "").strip()[:9]
+        if len(name) > 60:
+            return Response(
+                {"detail": "name must be 60 characters or fewer.",
+                 "code": "bad_name"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_color = request.data.get("color")
+        if _raw_color is not None and not isinstance(
+                _raw_color, str):
+            return Response(
+                {"detail": "color must be text.",
+                 "code": "bad_color"},
+                status=status.HTTP_400_BAD_REQUEST)
+        color = (_raw_color or "").strip()
+        if len(color) > 9:
+            return Response(
+                {"detail": "color must be 9 characters or fewer.",
+                 "code": "bad_color"},
+                status=status.HTTP_400_BAD_REQUEST)
         if request.data.get("position") is None:
             position = TableSection.objects.count()
         else:
@@ -17354,6 +17412,41 @@ class OwnerSectionDetailView(APIView):
                      "code": "invalid_position"},
                     status=status.HTTP_400_BAD_REQUEST)
 
+        # Next87 A fresh: see create -- name/color real text
+        # within cap only, before any mutation. Absent/null
+        # name is no change and a blank name stays ignored,
+        # as before; absent color is no change, null clears.
+        _strict_name = None
+        if request.data.get("name") is not None:
+            if not isinstance(request.data.get("name"), str):
+                return Response(
+                    {"detail": "name must be text.",
+                     "code": "bad_name"},
+                    status=status.HTTP_400_BAD_REQUEST)
+            _strict_name = request.data.get("name").strip()
+            if len(_strict_name) > 60:
+                return Response(
+                    {"detail": "name must be 60 characters "
+                               "or fewer.",
+                     "code": "bad_name"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        _strict_color = None
+        if "color" in request.data:
+            _raw_color = request.data.get("color")
+            if _raw_color is not None and not isinstance(
+                    _raw_color, str):
+                return Response(
+                    {"detail": "color must be text.",
+                     "code": "bad_color"},
+                    status=status.HTTP_400_BAD_REQUEST)
+            _strict_color = (_raw_color or "").strip()
+            if len(_strict_color) > 9:
+                return Response(
+                    {"detail": "color must be 9 characters "
+                               "or fewer.",
+                     "code": "bad_color"},
+                    status=status.HTTP_400_BAD_REQUEST)
+
         # Gap 15 Dec: id lists must be lists BEFORE any mutation — a
         # string iterated char-by-char ("123" -> tables 1,2,3) and an
         # int/dict 500'd after the name/color save had already landed.
@@ -17383,13 +17476,11 @@ class OwnerSectionDetailView(APIView):
             _strict_ids[_id_field] = _parsed
 
         fields = []
-        if "name" in request.data:
-            name = str(request.data.get("name") or "").strip()[:60]
-            if name:
-                section.name = name
-                fields.append("name")
+        if _strict_name:
+            section.name = _strict_name
+            fields.append("name")
         if "color" in request.data:
-            section.color = str(request.data.get("color") or "").strip()[:9]
+            section.color = _strict_color
             fields.append("color")
         if "position" in request.data:
             section.position = _strict_position
