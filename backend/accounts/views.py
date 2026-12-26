@@ -2344,6 +2344,29 @@ class CustomerProfileUpdateView(APIView):
                     {"detail": f"{_pref} must be a boolean."},
                     status=status.HTTP_400_BAD_REQUEST)
 
+        # Next78 B fresh (next77 residual, sibling door): the OTP
+        # doors refuse no-@ / over-254, but profile update
+        # truncated a posted email to 254 chars (storing an
+        # address never typed) and silently ignored a no-@ email
+        # with a 200. A non-blank posted email must be <=254
+        # chars, exactly one @, non-empty local/domain, no
+        # whitespace -- hard 400 before any field mutation.
+        # Clearing ("") stays allowed below.
+        _posted_email = None
+        if "email" in request.data:
+            _posted_email = (request.data.get("email") or "") \
+                .strip().lower()
+            if _posted_email:
+                _local, _sep, _domain = _posted_email.partition("@")
+                if len(_posted_email) > 254 or not _sep \
+                        or "@" in _domain or not _local \
+                        or not _domain or any(
+                            ch.isspace() for ch in _posted_email):
+                    return Response(
+                        {"detail": "A valid email address is required.",
+                         "code": "invalid_email"},
+                        status=status.HTTP_400_BAD_REQUEST)
+
         update_fields = ["updated_at"]
 
         name = (request.data.get("name") or "").strip()[:80]
@@ -2370,8 +2393,8 @@ class CustomerProfileUpdateView(APIView):
                 update_fields.append(_pref)
 
         if "email" in request.data:
-            email = (request.data.get("email") or "").strip().lower()[:254]
-            if email and "@" in email and email != customer.email:
+            email = _posted_email or ""
+            if email and email != customer.email:
                 if Customer.objects.filter(email=email).exclude(pk=customer.pk).exists():
                     return Response(
                         {"detail": "This email is already linked to another account.", "code": "email_taken"},
