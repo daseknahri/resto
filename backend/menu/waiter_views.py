@@ -97,6 +97,18 @@ class WaiterCallCreateView(APIView):
         if not table_slug:
             return Response({"detail": "A table is required.", "code": "table_required"}, status=400)
 
+        # Heavy55 C: the public create lane had no waiter-capability
+        # gate although owner list/ack refuse shops -- a legacy shop
+        # table raised a stranded call no shop surface can see.
+        from tenancy.capabilities import tenant_capability_enabled
+        if not tenant_capability_enabled(
+                getattr(request, "tenant", None), "waiter"):
+            return Response(
+                {"detail": "Waiter features are not available for this business.",
+                 "code": "waiter_unavailable"},
+                status=403,
+            )
+
         # Must be a real, active table — prevents arbitrary spam to staff.
         table = TableLink.objects.filter(slug=table_slug, is_active=True).first()
         if table is None:

@@ -821,7 +821,7 @@
               v-if="!isBrowseOnlyPlan && !isMenuOnlyMode && !hasQuoteLines"
               :busy="placingOrder"
               :disabled="cartBusy || prepayShortfall || deliveryBlocked || deliveryMinGap > 0 || closedBlocksOrder || closedNeedsSchedule || unavailableSlugs.length > 0"
-              :label="placingOrder ? t('cartPage_order.placing') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : (closedNeedsSchedule ? t('cartPage.closedScheduleToOrder') : (deliveryBlocked ? t('cartPage.deliveryOutOfRangeShort') : (prepayShortfall ? t(walletUnavailable ? 'cartPage.walletUnavailableShort' : 'cartPage.walletTopUpRequiredShort') : (deliveryMinGap > 0 ? t('cartPage.deliveryMinAddMore', { amount: formatPrice(deliveryMinGap) }) : t('cartPage_order.placeOrder')))))))"
+              :label="placingOrder ? t('cartPage_order.placing') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t(currentlyClosedLabelKey(tenant.businessType, 'cartPage.restaurantCurrentlyClosed')) : (closedNeedsSchedule ? t('cartPage.closedScheduleToOrder') : (deliveryBlocked ? t('cartPage.deliveryOutOfRangeShort') : (prepayShortfall ? t(walletUnavailable ? 'cartPage.walletUnavailableShort' : 'cartPage.walletTopUpRequiredShort') : (deliveryMinGap > 0 ? t('cartPage.deliveryMinAddMore', { amount: formatPrice(deliveryMinGap) }) : t('cartPage_order.placeOrder')))))))"
               @place="placeInAppOrder"
             />
             <!-- WhatsApp handoff CTA (RISK FE-2) — dumb button; openWhatsApp + state stay here. -->
@@ -830,7 +830,7 @@
               variant="primary"
               :busy="sendingWhatsapp"
               :disabled="cartBusy || closedBlocksOrder || unavailableSlugs.length > 0"
-              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : t('cartPage.sendViaWhatsApp')))"
+              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t(currentlyClosedLabelKey(tenant.businessType, 'cartPage.restaurantCurrentlyClosed')) : t('cartPage.sendViaWhatsApp')))"
               @whatsapp="openWhatsApp"
             />
             <CartWhatsAppButton
@@ -838,7 +838,7 @@
               variant="link"
               :busy="sendingWhatsapp"
               :disabled="cartBusy || closedBlocksOrder || unavailableSlugs.length > 0"
-              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t('cartPage.restaurantCurrentlyClosed') : t('cartPage.sendViaWhatsApp')))"
+              :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t(currentlyClosedLabelKey(tenant.businessType, 'cartPage.restaurantCurrentlyClosed')) : t('cartPage.sendViaWhatsApp')))"
               @whatsapp="openWhatsApp"
             />
             <!-- Proceed-to-checkout (PSP) CTA (RISK FE-2) — dumb button; startCheckout + state stay here. -->
@@ -1041,7 +1041,7 @@ import { pickBestAutoPromo, promoDiscountAmount, promoMeetsMinimum } from '../li
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { storeTrackingToken, trackingQuery } from '../lib/trackingToken';
 import { isQuoteLine } from '../lib/shopCatalog';
-import { catalogUnavailableLabelKey, checkoutErrorLabelKey, contactMissingLabelKey, deliveryOutOfRangeLabelKey, guestCodBodyKey, orderingPausedLabelKey, unpublishedCatalogLabelKey, walletUnavailableLabelKey, whatsappConfirmNoteKey, whatsappContactKey } from '../lib/deliveryVocab';
+import { catalogUnavailableLabelKey, currentlyClosedLabelKey, checkoutErrorLabelKey, contactMissingLabelKey, deliveryOutOfRangeLabelKey, guestCodBodyKey, orderingPausedLabelKey, unpublishedCatalogLabelKey, walletUnavailableLabelKey, whatsappConfirmNoteKey, whatsappContactKey } from '../lib/deliveryVocab';
 import { useVocabulary } from '../composables/useVocabulary';
 
 const router = useRouter();
@@ -2178,7 +2178,7 @@ const validateForm = () => {
   if (closedNowImmediate.value) {
     if (closedBlocksOrder.value) {
       // No scheduling escape (dine-in / menu-only / guest) — cannot order.
-      toast.show(t('cartPage.restaurantCurrentlyClosed'), 'error');
+      toast.show(t(currentlyClosedLabelKey(tenant.businessType, 'cartPage.restaurantCurrentlyClosed')), 'error');
     } else {
       // Pickup/delivery — point the customer at "Schedule for later".
       toast.show(t('cartPage.closedScheduleNotice'), 'error');
@@ -2532,7 +2532,7 @@ const mapOrderApiError = (err, fallback) => {
       { catalog: catalogNoun.value });
   }
   if (code === 'restaurant_closed') {
-    return t('cartPage.restaurantCurrentlyClosed');
+    return t(currentlyClosedLabelKey(tenant.businessType, 'cartPage.restaurantCurrentlyClosed'));
   }
   if (typeof code === 'string' && code.startsWith('loyalty_')) {
     // Points balance changed under us → refresh the customer so the UI re-syncs.

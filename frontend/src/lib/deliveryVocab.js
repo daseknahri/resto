@@ -312,6 +312,18 @@ export function cancelFailedLabelKey(businessType) {
     : 'mktOrderStatus.cancelFailed';
 }
 
+/**
+ * Heavy55 C: shop vocab round 10. Closed toasts/labels read the
+ * Arabic "restaurant is closed" copy (cartPage key) for shops.
+ * Shops reuse the neutral dishPage closed copy; restaurant, cafe
+ * and blank/legacy keep the caller's restaurant key.
+ */
+export function currentlyClosedLabelKey(businessType, restaurantKey) {
+  return isShopBusinessType((businessType || '').toLowerCase())
+    ? 'dishPage.restaurantCurrentlyClosed'
+    : restaurantKey;
+}
+
 export function ownerOrderLabelKey(businessType, variant) {
   const shop = isShopBusinessType((businessType || '').toLowerCase());
   if (variant === 'start') {
