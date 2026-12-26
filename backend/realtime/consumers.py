@@ -155,6 +155,32 @@ def _load_live_session(session_key):
         return {}
 
 
+def _session_layered(session, identity_key) -> bool:
+    """Heavy57-D: EITHER/OR identity invariant on sockets.
+
+    A customer identity layered beside a staff identity or a
+    pending-MFA challenge, and a staff identity layered beside
+    a strict customer_id or a pending challenge, authenticate
+    as NEITHER (HTTP middleware flushes these; sockets never
+    ran it). Unreadable session state fails closed."""
+    try:
+        if identity_key == "customer_id":
+            return (
+                session.get("_auth_user_id") not in (None, "")
+                or session.get("_mfa_pending_user_id")
+                not in (None, ""))
+        from accounts.authentication import (
+            strict_session_customer_id)
+
+        return (
+            strict_session_customer_id(
+                session.get("customer_id")) is not None
+            or session.get("_mfa_pending_user_id")
+            not in (None, ""))
+    except Exception:
+        return True
+
+
 async def _session_still_live(consumer, identity_key, identity_value):
     """Per-frame session age + liveness for an authenticated socket.
 
@@ -180,9 +206,14 @@ async def _session_still_live(consumer, identity_key, identity_value):
             return False
         # Heavy54-D: a live session that gained a staff
         # identity is layered -- the customer socket stops.
-        if live.get("_auth_user_id") not in (None, ""):
+        # Heavy57-D: pending challenge layering too.
+        if _session_layered(live, "customer_id"):
             return False
     elif str(live.get(identity_key)) != str(identity_value):
+        return False
+    elif _session_layered(live, identity_key):
+        # Heavy57-D: owner/admin socket whose live session
+        # gained a customer/pending identity stops.
         return False
     return _session_stamp_ok(live.get("_session_started_at"))
 
@@ -193,6 +224,10 @@ class OwnerConsumer(AsyncJsonWebsocketConsumer):
         user = self.scope.get("user")
         if not await _is_tenant_staff(user, tenant):
             await self.close(code=4403)  # unauthorized / wrong tenant
+            return
+        if _session_layered(
+                self.scope.get("session") or {}, "_auth_user_id"):
+            await self.close(code=4403)  # layered identity
             return
         if not _session_stamp_ok(_capture_session(self)):
             await self.close(code=4403)  # session past absolute cap
@@ -285,6 +320,10 @@ class AdminConsumer(AsyncJsonWebsocketConsumer):
         user = self.scope.get("user")
         if not await _is_platform_admin(user):
             await self.close(code=4403)  # unauthorized / not a platform admin
+            return
+        if _session_layered(
+                self.scope.get("session") or {}, "_auth_user_id"):
+            await self.close(code=4403)  # layered identity
             return
         if not _session_stamp_ok(_capture_session(self)):
             await self.close(code=4403)  # session past absolute cap
@@ -456,10 +495,8 @@ class CustomerOrderConsumer(AsyncJsonWebsocketConsumer):
         _strict_cid = strict_session_customer_id(session_customer_id)
         # Heavy54-D: a layered staff+customer session does not
         # open a customer socket (EITHER/OR identity invariant).
-        try:
-            _layered = session.get("_auth_user_id") not in (None, "")
-        except Exception:
-            _layered = True
+        # Heavy57-D: pending challenge layering too.
+        _layered = _session_layered(session, "customer_id")
         if _strict_cid is not None and _layered:
             allowed = False
         elif _strict_cid is not None and not _session_stamp_ok(
@@ -610,11 +647,8 @@ class DriverConsumer(AsyncJsonWebsocketConsumer):
             session_customer_id = None
         # Heavy54-D: a layered staff+customer session does not
         # open a driver socket (EITHER/OR identity invariant).
-        try:
-            _layered = session.get("_auth_user_id") not in (None, "")
-        except Exception:
-            _layered = True
-        if _layered:
+        # Heavy57-D: pending challenge layering too.
+        if _session_layered(session, "customer_id"):
             await self.close(code=4403)
             return
         driver_id = await _resolve_driver_id(session_customer_id)

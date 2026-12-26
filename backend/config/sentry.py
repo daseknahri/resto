@@ -163,7 +163,10 @@ _SECRET_ASSIGN_RE = re.compile(
     # rode verbatim -- only secret names anchored, so a
     # non-shaped PII value leaked in free text.
     r"username|phone|email|whatsapp|address|iban|"
-    r"passport|latitude|longitude|plate|name|cin|dob)"
+    r"passport|latitude|longitude|plate|name|cin|dob|"
+    # Heavy57-D: PII parity -- lat/city/tel/card/... were
+    # sensitive in dict/query lanes, verbatim in free text.
+    r"lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social)"
     r"(?:[_.-][A-Za-z0-9]+)*)\b"
     # Heavy51-D: fat-arrow/double-colon/unicode-arrow/entity/
     # double-percent separators and backtick/paren values.
@@ -176,7 +179,8 @@ _XML_SECRET_RE = re.compile(
     r"(?i)(<(?:password|passwd|passphrase|passkey|seed[_.-]?phrase|"
     r"mnemonic|secret|token|api[_.-]?key|"
     r"credential|otp|pin|signature|username|phone|email|"
-    r"whatsapp|address|iban|passport|name)>"
+    r"whatsapp|address|iban|passport|name|cin|dob|"
+    r"lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social)>"
     r"(?:<!\[CDATA\[)?)"
     r"([^<\s]{4,})(?:\]\]>)?(</)")
 # Heavy47-D: a standalone long-hex token (activation/reset tokens
@@ -206,7 +210,8 @@ _SECRET_SPACE_RE = re.compile(
     r"(?i)\b(password|passwd|secret|token|credential|"
     r"passphrase|signature|passkey|mnemonic|"
     r"api[_.-]?key|session[_.-]?id|cookie|username|phone|"
-    r"email|whatsapp|address|name)"
+    r"email|whatsapp|address|name|cin|dob|"
+    r"lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social)"
     r"(\s+(?:is\s+|-\s+)?)"
     r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
     r"([A-Za-z0-9_.-]{6,})")
@@ -330,11 +335,13 @@ def _scrub_text(value: str) -> str:
     # Heavy54-D: IPA/Coptic first letters (\u0283ecret=,
     # \u2c89mail=) join the assignment token alphabet.
     value = re.sub(
-        r"[A-Za-z\u00c0-\u024f\u0250-\u02af\u0370-\u03ff"
+        r"[A-Za-z$@!+\u20ac\u00a3\u00a5\u00a2"
+        r"\u00c0-\u024f\u0250-\u02af\u0370-\u03ff"
         r"\u0400-\u04ff\u0530-\u058f\u1d00-\u1d2f"
-        r"\u2c80-\u2cff\u13a0-\u13ff\U0001f150-\U0001f189"
+        r"\u2c80-\u2cff\u13a0-\u13ff\u10a0-\u10ff\u1400-\u167f\u16a0-\u16ff\u2c00-\u2c5f\u2d30-\u2d7f\ua4d0-\ua4ff\uab70-\uabbf\U0001f150-\U0001f189"
         r"\U0001f1e6-\U0001f1ff]"
-        r"[\w.\-%\u0300-\u036f]*"
+        r"[\w.\-%!$@+\u20ac\u00a3\u00a5\u00a2"
+        r"\u0300-\u036f]*"
         r"(?=\s*(?:=|:|%3D|%3A)|\s+(?:is\s+|-\s+))",
         lambda m: canonical_assignment_key(
             _unquote(_unquote(m.group(0))), leet=True),
@@ -342,7 +349,7 @@ def _scrub_text(value: str) -> str:
     value = re.sub(
         r"<(/?)([A-Za-z\u00c0-\u024f\u0250-\u02af"
         r"\u0370-\u03ff\u0400-\u04ff\u0530-\u058f"
-        r"\u2c80-\u2cff\u13a0-\u13ff\U0001f150-\U0001f189"
+        r"\u2c80-\u2cff\u13a0-\u13ff\u10a0-\u10ff\u1400-\u167f\u16a0-\u16ff\u2c00-\u2c5f\u2d30-\u2d7f\ua4d0-\ua4ff\uab70-\uabbf\U0001f150-\U0001f189"
         r"\U0001f1e6-\U0001f1ff]"
         r"[\w.\-\u0259\u018f]*)>",
         lambda m: "<" + m.group(1) + canonical_assignment_key(

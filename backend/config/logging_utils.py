@@ -111,6 +111,95 @@ _HOMOGLYPHS = str.maketrans({
     "\u13da": "s", "\u13df": "c",
     "\u01a4": "P", "\u01a5": "p", "\u01a8": "s",
     "\u01a9": "S", "\u026f": "m",
+    # Heavy57-D: Greek zeta/xi, Cyrillic zhe/yu/ya/ie/yi/je,
+    # Armenian f/v/h/l/i, Georgian (heavy56-D residual),
+    # Cherokee beyond the folded subset + small letters,
+    # Runic, Glagolitic, Lisu, Tifinagh and Canadian
+    # syllabics respellings dodged every key judge.
+    # Psi/upsilon/Armenian yi/Georgian in/man are ambiguous
+    # -- variant readings below, not a single fold.
+    "\u03b6": "s", "\u0396": "S", "\u03be": "e",
+    "\u039e": "E",
+    "\u0436": "w", "\u0416": "W", "\u044e": "u",
+    "\u042e": "U", "\u044f": "r", "\u042f": "R",
+    "\u0454": "e", "\u0404": "E", "\u0457": "i",
+    "\u0407": "I", "\u0458": "j", "\u0408": "J",
+    "\u0586": "f", "\u0556": "F", "\u057e": "v",
+    "\u0555": "O",
+    "\u054e": "V", "\u0570": "h", "\u056c": "l",
+    "\u053c": "L", "\u056b": "i", "\u053b": "I",
+    "\u10d0": "a", "\u10d1": "b", "\u10d2": "g",
+    "\u10d3": "d", "\u10d4": "e", "\u10d5": "v",
+    "\u10d6": "z", "\u10d7": "t", "\u10d9": "k",
+    "\u10da": "l", "\u10dc": "n", "\u10dd": "o",
+    "\u10de": "p", "\u10e0": "r", "\u10e1": "s",
+    "\u10e2": "t", "\u10e3": "u", "\u10e4": "f",
+    "\u10e5": "k", "\u10e7": "q", "\u10ea": "c",
+    "\u10ec": "c", "\u10ee": "x", "\u10ef": "j",
+    "\u10f0": "h", "\u10f6": "f",
+    "\u10a0": "A", "\u10a1": "B", "\u10a2": "G",
+    "\u10a3": "D", "\u10a4": "E", "\u10a5": "V",
+    "\u10a6": "Z", "\u10a7": "T", "\u10a8": "I",
+    "\u10a9": "K", "\u10aa": "L", "\u10ab": "M",
+    "\u10ac": "N", "\u10ad": "O", "\u10ae": "P",
+    "\u10b0": "R", "\u10b1": "S", "\u10b2": "T",
+    "\u10b3": "U", "\u10b4": "F", "\u10b5": "K",
+    "\u10b7": "Q", "\u10ba": "C", "\u10be": "X",
+    "\u10bf": "J", "\u10c0": "H",
+    "\u13a1": "e", "\u13a2": "i", "\u13a3": "o",
+    "\u13a4": "u", "\u13a5": "v", "\u13a6": "g",
+    "\u13a7": "k", "\u13ad": "h", "\u13b3": "l",
+    "\u13b9": "m", "\u13be": "n", "\u13cd": "s",
+    "\u13d3": "d", "\u13d4": "t", "\u13e9": "w",
+    "\uab70": "a", "\uab71": "e", "\uab72": "i",
+    "\uab73": "o", "\uab74": "u", "\uab75": "v",
+    "\uab76": "g", "\uab77": "k", "\uab7d": "h",
+    "\uab83": "l", "\uab89": "m", "\uab8e": "n",
+    "\uab9d": "s", "\uaba3": "d", "\uaba4": "t",
+    "\uabb2": "p", "\uabb9": "w", "\uab82": "v",
+    "\u16a0": "f", "\u16a2": "u", "\u16a8": "a",
+    "\u16b1": "r", "\u16b4": "k", "\u16b7": "g",
+    "\u16b9": "w", "\u16ba": "h", "\u16be": "n",
+    "\u16c1": "i", "\u16c3": "j", "\u16c8": "p",
+    "\u16ca": "s", "\u16cd": "c", "\u16cf": "t",
+    "\u16d2": "b", "\u16d6": "e", "\u16d7": "m",
+    "\u16da": "l", "\u16de": "d", "\u16df": "o",
+    "\u16ea": "x",
+    "\u2c30": "a", "\u2c31": "b", "\u2c32": "v",
+    "\u2c33": "g", "\u2c34": "d", "\u2c35": "e",
+    "\u2c38": "z", "\u2c3b": "i", "\u2c3d": "k",
+    "\u2c3e": "l", "\u2c3f": "m", "\u2c40": "n",
+    "\u2c41": "o", "\u2c42": "p", "\u2c43": "r",
+    "\u2c44": "s", "\u2c45": "t", "\u2c46": "u",
+    "\u2c47": "f", "\u2c48": "h", "\u2c4c": "c",
+    "\u2c00": "A", "\u2c01": "B", "\u2c02": "V",
+    "\u2c03": "G", "\u2c04": "D", "\u2c05": "E",
+    "\u2c08": "Z", "\u2c0b": "I", "\u2c0d": "K",
+    "\u2c0e": "L", "\u2c0f": "M", "\u2c10": "N",
+    "\u2c11": "O", "\u2c12": "P", "\u2c13": "R",
+    "\u2c14": "S", "\u2c15": "T", "\u2c16": "U",
+    "\u2c17": "F", "\u2c18": "H", "\u2c1c": "C",
+    "\ua4d0": "b", "\ua4d1": "p", "\ua4d3": "d",
+    "\ua4d4": "t", "\ua4d6": "g", "\ua4d7": "k",
+    "\ua4d9": "j", "\ua4da": "c", "\ua4df": "m",
+    "\ua4e0": "n", "\ua4e1": "l", "\ua4e2": "s",
+    "\ua4e6": "h", "\ua4e9": "f", "\ua4ea": "w",
+    "\ua4ee": "a", "\ua4f0": "e", "\ua4f2": "i",
+    "\ua4f3": "o", "\ua4f4": "u",
+    "\u2d30": "a", "\u2d31": "b", "\u2d33": "g",
+    "\u2d37": "d", "\u2d3c": "f", "\u2d3d": "k",
+    "\u2d40": "h", "\u2d49": "i", "\u2d4d": "l",
+    "\u2d4e": "m", "\u2d4f": "n", "\u2d52": "p",
+    "\u2d53": "u", "\u2d54": "r", "\u2d59": "s",
+    "\u2d5c": "t", "\u2d61": "w", "\u2d62": "y",
+    "\u2d63": "z", "\u2d66": "e", "\u2d67": "o",
+    "\u1401": "e", "\u1403": "i", "\u1405": "o",
+    "\u1406": "u", "\u140a": "a", "\u142f": "p",
+    "\u1438": "pa", "\u144c": "t", "\u144e": "t",
+    "\u146d": "k", "\u1472": "k", "\u1490": "c",
+    "\u14aa": "m", "\u14c7": "n", "\u14da": "l",
+    "\u14f4": "s", "\u1528": "y", "\u152d": "y",
+    "\u1559": "f", "\u1417": "w",
 })
 # Heavy54-D: parenthesised letters (\u24ab\u249c\u24ae...) --
 # NFKC turns them into "(p)(a)..." so the assignment token
@@ -152,7 +241,14 @@ _FORMAT_CHARS = ("\u200b\u200c\u200d\ufeff\u2060\u00ad"
 # Heavy50-D: symbol leet (p@ssword, pa$$word, $ecret, @pi_key)
 # dodged the digit-only leet fold.
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a",
-                       "5": "s", "7": "t", "@": "a", "$": "s"})
+                       "5": "s", "7": "t", "@": "a", "$": "s",
+                       # Heavy57-D: symbol leet (!/+/
+                       # euro/pound/yen/cent) dodged the
+                       # digit+@$ fold and the assignment
+                       # token alphabet ($ecret=, p!n=).
+                       "!": "i", "+": "t", "\u20ac": "e",
+                       "\u00a3": "l", "\u00a5": "y",
+                       "\u00a2": "c"})
 
 
 def fold_key_text(text, leet=False) -> str:
@@ -181,7 +277,7 @@ def fold_key_text(text, leet=False) -> str:
 # judging must try every reading; a single fold cannot. Variants
 # are generated only when a schwa is present (normal keys keep
 # the one-variant fast path).
-_SCHWA_MARKERS = tuple(chr(0xE000 + i) for i in range(23))
+_SCHWA_MARKERS = tuple(chr(0xE000 + i) for i in range(31))
 # Heavy54-D: omega readings (o/w) join the schwa readings --
 # passw\u03c9rd and pass\u03c9ord are both password respellings.
 # Heavy55-D: pi / Cyrillic pe / wynn are ambiguous the same
@@ -208,15 +304,41 @@ _SCHWA_READINGS = (("e", "o", "a"), ("E", "O", "A"),
                    # claimed by heavy56-D but no variant
                    # reading landed; targeted union proof
                    # caught it.
-                   ("y", "h"))
+                   ("y", "h"),
+                   # Heavy57-D: psi (\u03c8assword p /
+                   # cit\u03c8 y), upsilon (a\u03c5th u /
+                   # \u03c5sername u, y reading kept),
+                   # Armenian yi (\u0575sername y /
+                   # \u0575mac h), Georgian in/man
+                   # (p\u10d8n i / t\u10d8ken o,
+                   # e\u10dbail m / p\u10dbssword a).
+                   ("p", "y"), ("P", "Y"), ("u", "y"),
+                   ("U", "Y"), ("y", "h"), ("i", "o"),
+                   ("m", "a"), ("Y", "H"))
 _VARIANT_CHARS = ("\u0259\u018f\u03c9\u03a9\u03c0\u03a0"
                   "\u043f\u041f\u01bf\u01f7"
                   "\u03b3\u0393\u039b\u03c6\u03a6\u0448\u0428"
-                  "\u0449\u0429\u0444\u0424\u0394\u028e")
+                  "\u0449\u0429\u0444\u0424\u0394\u028e"
+                  "\u03c8\u03a8\u03c5\u03a5\u0575\u10d8"
+                  "\u10db\u0545")
 
 
 def fold_key_variants(text, leet=False) -> tuple:
     raw = str(text or "")
+    # Heavy57-D: leet 1/! read i (p1n/p!n) or l (te1/te!,
+    # mobi1e) -- the single 1->i fold judged te1 as the
+    # non-keyword "tei". Try the l reading too.
+    if leet and ("1" in raw or "!" in raw):
+        base = fold_key_variants(raw, leet=False)
+        # base here is the non-leet variant set; re-fold each
+        # with leet for the i reading, plus the l reading.
+        variants = []
+        for variant in base:
+            variants.append(fold_key_text(variant, leet=True))
+            variants.append(fold_key_text(
+                variant.replace("1", "l").replace("!", "l"),
+                leet=True))
+        return tuple(dict.fromkeys(variants))
     if not any(c in raw for c in _VARIANT_CHARS):
         return (fold_key_text(raw, leet=leet),)
     marked = raw
@@ -265,6 +387,15 @@ _ASSIGNMENT_MARKERS = (
     # assignment scrub in Sentry + sales.
     "username", "name", "address", "iban", "cin",
     "passport", "dob", "latitude", "longitude", "plate",
+    # Heavy57-D: PII parity names canonicalise too, so a
+    # respelled lat/tel/mobile/city assignment anchors.
+    "lat", "lng", "gps", "city", "street", "town",
+    "postal", "zip", "tel", "mobile", "msisdn", "imei",
+    "cvv", "cvc", "card", "salary", "birth", "licence",
+    "license", "account", "wallet", "device",
+    "fingerprint", "customer", "guest", "driver",
+    "location", "coords", "coord", "bank", "national",
+    "social",
 )
 
 
@@ -431,6 +562,9 @@ _SENSITIVE_KEY_MARKERS = (
     # digest keys logged verbatim.
     "passkey", "seed_phrase", "mnemonic", "master_key",
     "recovery_key", "hmac", "digest",
+    # Heavy57-D: licence/license query keys logged verbatim
+    # (sentry dict lane already judged them).
+    "licence", "license",
 )
 
 # Heavy43-D: part-matched query keys (substring would over-hit:

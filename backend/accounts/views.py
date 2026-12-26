@@ -43,7 +43,6 @@ from django.core.management import call_command
 from .authentication import (
     CustomerSessionAuthentication,
     session_customer_id,
-    strict_session_customer_id,
 )
 from .messaging import send_password_reset_email
 from .models import Customer, CustomerOrderRef, SavedAddress, WalletTransaction
@@ -627,6 +626,14 @@ class LoginView(APIView):
             # mirroring _rotate_customer_session / login().
             request.session.cycle_key()
             _drop_customer_identity(request)
+            # Heavy57-D: the pending challenge must not layer
+            # beside a prior staff identity (it completed
+            # into a switch while the old identity stayed
+            # usable meanwhile). Issuing a challenge is a
+            # switch-user door: drop the prior staff keys.
+            for _key in ("_auth_user_id", "_auth_user_backend",
+                         "_auth_user_hash"):
+                request.session.pop(_key, None)
             request.session["_mfa_pending_user_id"] = user.pk
             request.session["_mfa_pending_ts"] = _tz_now().timestamp()
             # M-10: mark this pending challenge as enrollment-required so the
@@ -904,6 +911,16 @@ def _drop_customer_identity(request):
         session = getattr(request, "session", None)
         if session is not None:
             session.pop("customer_id", None)
+            # Heavy57-D: a stale mfa_verified_at stamp (admin
+            # gate) and pending-MFA keys ride cycle_key()
+            # the same way -- a fresh staff login that
+            # presented no second factor must not inherit
+            # either. MFA verify/confirm mint the stamp
+            # after login() themselves.
+            session.pop("mfa_verified_at", None)
+            session.pop("_mfa_pending_user_id", None)
+            session.pop("_mfa_pending_ts", None)
+            session.pop("_mfa_enrollment_required", None)
     except Exception:
         pass
 
@@ -924,10 +941,17 @@ def _staff_session_conflict(request):
         session = getattr(request, "session", None)
         raw_staff = (session.get("_auth_user_id")
                      if session is not None else None)
+        # Heavy57-D: a pending-MFA challenge is a half staff
+        # login -- customer login must not layer onto it
+        # either (sign out / finish MFA first).
+        raw_pending = (session.get("_mfa_pending_user_id")
+                       if session is not None else None)
     except Exception:
         raw_staff = "unreadable"
+        raw_pending = "unreadable"
     user = getattr(request, "user", None)
-    if raw_staff not in (None, "") or (
+    if raw_staff not in (None, "") or raw_pending not in (
+            None, "") or (
             user is not None
             and getattr(user, "is_authenticated", False)):
         return Response(
@@ -6195,10 +6219,10 @@ VOUCHER_REDEEM_LOCK_SECONDS = 900    # lockout / counting window (15 min)
 def _voucher_redeem_fail_cache_key(request, customer) -> str:
     """Per-actor key for failed voucher redemptions (prefer session customer id, fall
     back to the resolved customer id, then the request IP)."""
-    cid = None
+    # Heavy57-D: central layered-aware reader (a layered
+    # session must not alias the customer's lockout bucket).
     try:
-        cid = strict_session_customer_id(
-            request.session.get("customer_id"))
+        cid = session_customer_id(request.session)
     except Exception:
         cid = None
     if not cid:

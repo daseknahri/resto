@@ -230,6 +230,11 @@ def _strict_pending_pk(request):
     if isinstance(_cid, int) and not isinstance(_cid, bool) \
             and 1 <= _cid <= 9223372036854775807:
         return None
+    # Heavy57-D: a pending challenge layered beside a staff
+    # identity (LoginView issuance now drops the prior
+    # identity; legacy rows) must not complete either.
+    if session.get("_auth_user_id") not in (None, ""):
+        return None
     pk = session.get("_mfa_pending_user_id")
     ts = session.get("_mfa_pending_ts")
     if isinstance(pk, bool) or not isinstance(pk, int):
@@ -490,12 +495,6 @@ class MFAConfirmView(APIView):
         _clear_mfa_lockout(user.pk)
         logger.info("MFA confirmed for user %s", user.pk)
 
-        # H-7: enrollment completion verified a live TOTP code in this
-        # session, so the user need not log out/in to reach /admin/ after
-        # enrolling. Same flag as MFAVerifyView.
-        request.session["mfa_verified_at"] = int(timezone.now().timestamp())
-        request.session.modified = True
-
         if via_pending:
             # M-10: this confirm completes the deferred login from the 202
             # enrollment challenge — the user proved a live TOTP code from
@@ -508,7 +507,15 @@ class MFAConfirmView(APIView):
             # customer identity (login() cycle_key preserves
             # session data, customer_id included).
             request.session.pop("customer_id", None)
+            # Heavy57-D: drop any stale stamp before login()
+            # and mint this user's stamp after it (a stamp
+            # set before a different-user login() flush was
+            # lost; a stale one must never be inherited).
+            request.session.pop("mfa_verified_at", None)
             login(request, user)
+            request.session["mfa_verified_at"] = int(
+                timezone.now().timestamp())
+            request.session.modified = True
             return Response(
                 {
                     "detail": "MFA confirmed. Save these backup codes — they will not be shown again.",
@@ -518,6 +525,11 @@ class MFAConfirmView(APIView):
                 status=status.HTTP_200_OK,
             )
 
+        # H-7: enrollment completion verified a live TOTP code in this
+        # session, so the user need not log out/in to reach /admin/ after
+        # enrolling. Same flag as MFAVerifyView.
+        request.session["mfa_verified_at"] = int(timezone.now().timestamp())
+        request.session.modified = True
         return Response(
             {
                 "detail": "MFA confirmed. Save these backup codes — they will not be shown again.",
@@ -700,7 +712,10 @@ class MFAVerifyView(APIView):
         request.session.pop("_mfa_pending_user_id", None)
         request.session.pop("_mfa_pending_ts", None)
         # Heavy56-D: see MFAConfirmView -- no layering.
+        # Heavy57-D: no inherited stamp either (minted below).
         request.session.pop("customer_id", None)
+        request.session.pop("mfa_verified_at", None)
+        request.session.pop("_mfa_enrollment_required", None)
 
         login(request, user)
 
