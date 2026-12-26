@@ -34,6 +34,7 @@
             {{ t("forgotPassword.identifier") }}
             <input
               v-model="identifier"
+              :disabled="submitting"
               type="text"
               autocomplete="username"
               class="ui-input mt-1"
@@ -99,6 +100,10 @@ const signinLink = computed(() => {
 });
 
 const submit = async () => {
+  // Heavy56-A: Enter-repeat / double submit re-posted the reset
+  // request while the first was in flight (button disabled, form
+  // was not) — duplicate reset emails / rate-limit burn.
+  if (submitting.value) return;
   identifierError.value = "";
   if (!identifier.value.trim()) {
     identifierError.value = t("forgotPassword.identifierRequired");
@@ -107,8 +112,9 @@ const submit = async () => {
   submitting.value = true;
   message.value = "";
   error.value = "";
+  const submittedIdentifier = identifier.value;
   try {
-    await api.post("/password-reset/request/", { identifier: identifier.value });
+    await api.post("/password-reset/request/", { identifier: submittedIdentifier });
     message.value = t("forgotPassword.successFallback");
   } catch (err) {
     error.value = extractApiErrorMessage(err, t("forgotPassword.requestFailed"));

@@ -57,13 +57,20 @@ let _bellTrigger = null; // button that opened the dropdown — focus is restore
 
 const POLL_MS = 60000; // poll the cheap count-only endpoint every 60s while signed in
 
+// Heavy56-A: sequence-guard the poll — a slow poll resolving after
+// sign-out resurrected the badge, one started before the inbox
+// mark-read overwrote its update, and a previous customer's poll
+// could land over the next customer's count after an identity switch.
+let fetchSeq = 0;
 const fetchUnread = async () => {
+  const seq = ++fetchSeq;
   if (!customerStore.isAuthenticated) {
     unreadCount.value = 0;
     return;
   }
   try {
     const { data } = await api.get("/customer/notifications/", { params: { count_only: 1 } });
+    if (seq !== fetchSeq || !customerStore.isAuthenticated) return;
     unreadCount.value = Number(data?.unread_count || 0);
   } catch {
     /* best-effort: keep the last known count */
@@ -71,6 +78,7 @@ const fetchUnread = async () => {
 };
 
 const onUpdateUnread = (n) => {
+  fetchSeq += 1; // inbox truth supersedes any poll already in flight
   unreadCount.value = Number(n || 0);
 };
 
@@ -118,6 +126,7 @@ watch(
   (auth) => {
     if (auth) startPolling();
     else {
+      fetchSeq += 1; // invalidate the signed-out customer's poll
       stopPolling();
       unreadCount.value = 0;
       open.value = false;
@@ -131,6 +140,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  fetchSeq += 1;
   stopPolling();
   document.removeEventListener("click", onDocClick);
 });

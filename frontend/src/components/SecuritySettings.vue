@@ -38,6 +38,7 @@
             <input
               ref="disableInputRef"
               v-model="disableCredential"
+              :disabled="disabling"
               type="password"
               autocomplete="current-password"
               class="ui-input mt-1 font-normal"
@@ -61,7 +62,7 @@
               <svg v-if="disabling" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3.5 w-3.5 animate-spin shrink-0"><path d="M3 8a5 5 0 1 0 1.2-3.2M3 5v3h3"/></svg>
               {{ disabling ? t("mfa.disabling") : t("mfa.disableConfirmBtn") }}
             </button>
-            <button type="button" class="rounded-xl border border-slate-700/60 px-4 py-2 text-sm text-slate-300 transition hover:bg-slate-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/60" @click="cancelDisable">{{ t("common.cancel") }}</button>
+            <button type="button" class="rounded-xl border border-slate-700/60 px-4 py-2 text-sm text-slate-300 transition hover:bg-slate-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/60"  :disabled="disabling" @click="cancelDisable">{{ t("common.cancel") }}</button>
           </div>
         </div>
       </template>
@@ -80,6 +81,7 @@
                 <input
                   ref="setupPasswordInputRef"
                   v-model="setupPassword"
+                  :disabled="setupLoading"
                   type="password"
                   autocomplete="current-password"
                   class="ui-input mt-1 font-normal"
@@ -152,6 +154,7 @@
             <input
               ref="confirmCodeInputRef"
               v-model="confirmCode"
+              :disabled="confirming"
               type="text"
               inputmode="numeric"
               autocomplete="one-time-code"
@@ -178,7 +181,7 @@
               <svg v-if="confirming" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" class="h-3.5 w-3.5 animate-spin shrink-0"><path d="M3 8a5 5 0 1 0 1.2-3.2M3 5v3h3"/></svg>
               {{ confirming ? t("mfa.confirming") : t("mfa.confirmBtn") }}
             </button>
-            <button type="button" class="rounded-xl border border-slate-700/60 px-4 py-2 text-sm text-slate-300 transition hover:bg-slate-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/60" @click="cancelSetup">{{ t("common.cancel") }}</button>
+            <button type="button" class="rounded-xl border border-slate-700/60 px-4 py-2 text-sm text-slate-300 transition hover:bg-slate-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500/60"  :disabled="confirming" @click="cancelSetup">{{ t("common.cancel") }}</button>
           </div>
         </div>
 
@@ -312,6 +315,9 @@ onMounted(async () => {
 
 // ── setup flow ─────────────────────────────────────────────────────────────
 const startSetup = async () => {
+  // Heavy56-A: re-entry while a setup POST was in flight created a
+  // second pending device/secret racing the first.
+  if (setupLoading.value) return;
   setupError.value = "";
   if (!setupPassword.value.trim()) {
     setupError.value = t("mfa.setupPasswordRequired");
@@ -319,9 +325,10 @@ const startSetup = async () => {
     return;
   }
   setupLoading.value = true;
+  const submittedPassword = setupPassword.value;
   try {
-    const { data } = await api.post("/mfa/setup/", { password: setupPassword.value });
-    setupPassword.value = "";
+    const { data } = await api.post("/mfa/setup/", { password: submittedPassword });
+    if (setupPassword.value === submittedPassword) setupPassword.value = "";
     setupSecret.value = data.secret || "";
     await generateQr(data.provisioning_uri);
     step.value = "scan";
@@ -348,6 +355,10 @@ const startSetup = async () => {
 };
 
 const cancelSetup = () => {
+  // Heavy56-A: cancelling during the confirm POST abandoned the
+  // step, then its success resurrected backup codes over idle
+  // (or its error landed hidden).
+  if (confirming.value) return;
   step.value = "idle";
   setupError.value = "";
   confirmCode.value = "";
@@ -357,14 +368,18 @@ const cancelSetup = () => {
 };
 
 const confirmSetup = async () => {
+  // Heavy56-A: re-entry double-posted the confirm — the second
+  // could 409 already-confirmed over the backup-codes step.
+  if (confirming.value) return;
   confirmError.value = "";
   if (!confirmCode.value.trim()) {
     confirmError.value = t("mfa.codeRequired");
     return;
   }
   confirming.value = true;
+  const submittedCode = confirmCode.value.trim();
   try {
-    const { data } = await api.post("/mfa/confirm/", { code: confirmCode.value.trim() });
+    const { data } = await api.post("/mfa/confirm/", { code: submittedCode });
     backupCodes.value = data.backup_codes || [];
     step.value = "backup";
   } catch (err) {
@@ -411,6 +426,7 @@ const finishSetup = () => {
 
 // ── disable flow ───────────────────────────────────────────────────────────
 const startDisable = () => {
+  if (disabling.value) return;
   showDisable.value = true;
   disableCredential.value = "";
   disableError.value = "";
@@ -418,23 +434,29 @@ const startDisable = () => {
 };
 
 const cancelDisable = () => {
+  // Heavy56-A: cancelling during the disable POST hid its error
+  // in the closed form.
+  if (disabling.value) return;
   showDisable.value = false;
   disableCredential.value = "";
   disableError.value = "";
 };
 
 const confirmDisable = async () => {
+  // Heavy56-A: re-entry double-posted the disable.
+  if (disabling.value) return;
   disableError.value = "";
   if (!disableCredential.value.trim()) {
     disableError.value = t("mfa.disableCredentialRequired");
     return;
   }
   disabling.value = true;
+  const submittedCredential = disableCredential.value;
   try {
-    await api.post("/mfa/disable/", { password: disableCredential.value });
+    await api.post("/mfa/disable/", { password: submittedCredential });
     enrolled.value = false;
     showDisable.value = false;
-    disableCredential.value = "";
+    if (disableCredential.value === submittedCredential) disableCredential.value = "";
   } catch (err) {
     disableError.value = extractError(err, t("mfa.disableFailed"));
   } finally {

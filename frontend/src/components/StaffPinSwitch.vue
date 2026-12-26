@@ -139,7 +139,12 @@ const submitting = ref(false);
 const initials = (name) =>
   String(name || "?").trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join("") || "?";
 
+// Heavy56-A: sequence-guard the candidates fetch — close/reopen
+// raced two loads and the slow earlier one overwrote the newer
+// list (or its finally cleared loading mid-flight).
+let candidatesSeq = 0;
 const open = async () => {
+  const seq = ++candidatesSeq;
   visible.value = true;
   selected.value = null;
   pin.value = "";
@@ -148,34 +153,40 @@ const open = async () => {
   loadError.value = false;
   try {
     const res = await api.get("/staff/pin-switch/candidates/");
+    if (seq !== candidatesSeq) return;
     candidates.value = res.data?.results ?? [];
   } catch {
+    if (seq !== candidatesSeq) return;
     loadError.value = true;
   } finally {
-    loading.value = false;
+    if (seq === candidatesSeq) loading.value = false;
   }
 };
 
 const close = () => {
   if (submitting.value) return;
+  candidatesSeq += 1; // a load landing after close must not seed the next open
   visible.value = false;
   pin.value = "";
   selected.value = null;
 };
 
 const select = (c) => {
+  if (submitting.value) return;
   selected.value = c;
   pin.value = "";
   error.value = "";
 };
 
 const backToList = () => {
+  if (submitting.value) return;
   selected.value = null;
   pin.value = "";
   error.value = "";
 };
 
 const press = (d) => {
+  if (submitting.value) return;
   if (pin.value.length < 6) pin.value += d;
 };
 
@@ -183,8 +194,13 @@ const submit = async () => {
   if (!selected.value || pin.value.length < 4 || submitting.value) return;
   submitting.value = true;
   error.value = "";
+  // Heavy56-A: capture the identity being switched to — the toast
+  // re-read selected.value after the POST, so a forced back/select
+  // during flight renamed the completed switch.
+  const selectedSnap = selected.value;
+  const pinSnap = pin.value;
   try {
-    const res = await api.post("/staff/pin-switch/", { staff_id: selected.value.id, pin: pin.value });
+    const res = await api.post("/staff/pin-switch/", { staff_id: selectedSnap.id, pin: pinSnap });
     // Heavy31-D: the signed-in staffer just changed in place on a
     // shared tablet -- the previous user's owner.* caches (guest
     // phone/email, staff, billing) must not carry over. Sign-out
@@ -194,7 +210,7 @@ const submit = async () => {
     pin.value = "";
     visible.value = false;
     await session.fetchSession(true);
-    toast.show(t("pinSwitch.switched", { name: selected.value.name }), "success");
+    toast.show(t("pinSwitch.switched", { name: selectedSnap.name }), "success");
     const perms = res.data?.user?.permissions || {};
     // Kitchen-only staff land on the KDS; everyone else on the waiter floor.
     if (perms.kitchen && !perms.manage_orders) {

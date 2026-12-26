@@ -36,6 +36,7 @@
               <input
                 id="reset-token-input"
                 v-model="token"
+                :disabled="submitting"
                 type="text"
                 autocomplete="one-time-code"
                 class="ui-input mt-1 font-normal"
@@ -53,6 +54,7 @@
               <input
                 id="reset-password-input"
                 v-model="password"
+                :disabled="submitting"
                 type="password"
                 autocomplete="new-password"
                 class="ui-input mt-1 font-normal"
@@ -71,6 +73,7 @@
               <input
                 id="reset-confirm-input"
                 v-model="confirmPassword"
+                :disabled="submitting"
                 type="password"
                 autocomplete="new-password"
                 class="ui-input mt-1 font-normal"
@@ -151,6 +154,10 @@ onMounted(() => {
 });
 
 const submit = async () => {
+  // Heavy56-A: Enter-repeat / double submit re-posted the confirm
+  // while the first was in flight — the second could error
+  // token-used over the first's success.
+  if (submitting.value) return;
   fieldErrors.token = "";
   fieldErrors.password = "";
   fieldErrors.confirm = "";
@@ -169,8 +176,10 @@ const submit = async () => {
   submitting.value = true;
   message.value = "";
   error.value = "";
+  const submittedToken = token.value;
+  const submittedPassword = password.value;
   try {
-    await api.post("/password-reset/confirm/", { token: token.value, password: password.value });
+    await api.post("/password-reset/confirm/", { token: submittedToken, password: submittedPassword });
     message.value = t("resetPassword.successFallback");
   } catch (err) {
     // The confirm endpoint answers with non_field_errors / a bare list ("Token expired or

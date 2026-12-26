@@ -53,7 +53,7 @@
                 maxlength="30"
                 class="ui-input ui-touch-target"
                 :placeholder="t('customerAuth.phonePlaceholder')"
-                :disabled="requesting"
+                :disabled="requesting || googleBusy"
                 :aria-invalid="phoneError ? 'true' : undefined"
                 :aria-describedby="phoneError ? 'auth-phone-error' : undefined"
                 aria-required="true"
@@ -70,7 +70,7 @@
             </p>
             <button
               class="ui-btn-primary ui-touch-target w-full gap-1.5"
-              :disabled="requesting || !phone"
+              :disabled="requesting || googleBusy || !phone"
               @click="requestOtp"
             >
               <AppIcon v-if="!requesting" name="chat" class="h-3.5 w-3.5" aria-hidden="true" />
@@ -92,7 +92,7 @@
                 maxlength="6"
                 class="ui-input ui-touch-target text-center text-xl font-mono tracking-widest"
                 :placeholder="t('customerAuth.otpPlaceholder')"
-                :disabled="verifying"
+                :disabled="verifying || googleBusy"
                 :aria-invalid="otpError ? 'true' : undefined"
                 :aria-describedby="otpError ? 'auth-otp-error' : undefined"
                 aria-required="true"
@@ -221,6 +221,11 @@ const setupName   = ref("");
 const requesting  = ref(false);
 const verifying   = ref(false);
 const savingName  = ref(false);
+// Heavy56-A: the Google credential callback checked authBusy but
+// never set a busy flag of its own — a double callback double-posted
+// /customer/auth/google/, close during the POST emitted
+// authenticated after cancel, and an OTP request could race it.
+const googleBusy  = ref(false);
 const phoneError  = ref("");
 const otpError    = ref("");
 const generalError = ref("");
@@ -243,7 +248,7 @@ const _alreadyWelcomed = () => {
   // Escape unmounted the modal, then finishAuth emitted authenticated
   // after the user cancelled), and finishAuth fires exactly once (skip
   // during name-save + the save resolving double-emitted it).
-const authBusy = computed(() => requesting.value || verifying.value || savingName.value);
+const authBusy = computed(() => requesting.value || verifying.value || savingName.value || googleBusy.value);
 const closeModal = () => { if (!authBusy.value) emit("close"); };
 let _authFinished = false;
 const finishAuth = (customer) => {
@@ -282,7 +287,7 @@ const startResendCountdown = () => {
 
 const requestOtp = async () => {
   // Heavy43-A: Enter re-entered while in flight (button was disabled).
-  if (requesting.value || verifying.value) return;
+  if (requesting.value || verifying.value || googleBusy.value) return;
   phoneError.value = "";
   otpError.value = "";
   generalError.value = "";
@@ -306,7 +311,7 @@ const requestOtp = async () => {
 };
 
 const verifyOtp = async () => {
-  if (verifying.value) return;
+  if (verifying.value || googleBusy.value) return;
   otpError.value = "";
   generalError.value = "";
   if (!otpCode.value) {
@@ -380,7 +385,7 @@ const skipName = () => {
 };
 
 const backToPhone = () => {
-  if (requesting.value || verifying.value) return;
+  if (requesting.value || verifying.value || googleBusy.value) return;
   step.value    = "phone";
   otpCode.value = "";
   otpError.value = "";
@@ -406,6 +411,7 @@ let googleScriptEl = null;
 
 const handleGoogleCredential = async (response) => {
   if (authBusy.value || _authFinished) return;
+  googleBusy.value = true;
   generalError.value = "";
   try {
     const res = await api.post("/customer/auth/google/", { credential: response.credential });
@@ -415,6 +421,8 @@ const handleGoogleCredential = async (response) => {
     finishAuth(res.data.customer);
   } catch (err) {
     generalError.value = extractApiErrorMessage(err, t("customerAuth.googleError"));
+  } finally {
+    googleBusy.value = false;
   }
 };
 
