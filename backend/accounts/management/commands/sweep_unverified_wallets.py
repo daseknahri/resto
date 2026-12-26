@@ -10,11 +10,46 @@ the balances, writing an auditable ADJUSTMENT WalletTransaction for each.
     python manage.py sweep_unverified_wallets            # dry-run report
     python manage.py sweep_unverified_wallets --apply     # perform the sweep
 """
+import re
 from decimal import Decimal
 
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.db.models import Sum
+
+
+def _sweep_amount(value):
+    """Positive plain cent-exact stored balance, or None.
+
+    Heavy55 B fresh: bare Decimal(str(...)).quantize coerced
+    respelled stored text (Arabic-Indic/fullwidth, underscore,
+    exponent, ".5"/"10." shorthand) and rounded sub-cent text
+    into the debit that zeroes the wallet; True debited 1.00,
+    NaN crashed the <= comparison, huge crashed quantize.
+    Plain cent-exact decimal text only for strings; stored
+    Decimal/int/float unchanged, unreadable sweeps nothing.
+    """
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return None
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return None
+        try:
+            amount = Decimal(value.strip())
+            if amount != amount.quantize(Decimal("0.01")):
+                return None
+        except Exception:
+            return None
+    else:
+        try:
+            amount = Decimal(str(value))
+        except Exception:
+            return None
+    if not amount.is_finite() or amount <= 0 \
+            or amount >= Decimal("1000000000000"):
+        return None
+    return amount.quantize(Decimal("0.01"))
 
 
 class Command(BaseCommand):
@@ -97,9 +132,9 @@ class Command(BaseCommand):
                 # cannot slip between the check and the debit. debit_wallet re-locks
                 # the same row in this same transaction — a no-op in PostgreSQL.
                 cust = Customer.objects.select_for_update().get(pk=cust_id)
-                if cust.phone_verified or Decimal(str(cust.wallet_balance or "0")) <= 0:
+                amount = _sweep_amount(cust.wallet_balance)
+                if cust.phone_verified or amount is None:
                     continue
-                amount = Decimal(str(cust.wallet_balance)).quantize(Decimal("0.01"))
                 try:
                     tx = debit_wallet(
                         cust.id,

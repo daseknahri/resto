@@ -240,6 +240,74 @@ def _strict_money_value(raw):
     return quantized if value == quantized else None
 
 
+def _stored_money_value(value):
+    """Stored money read for marketplace checkout guards.
+
+    Heavy55 B fresh: bare Decimal(str(...)) coerced respelled
+    stored text (Arabic-Indic/fullwidth, underscore, exponent,
+    ".5"/"10." shorthand) and sub-cent text into the delivery
+    minimum / wallet-available figures, True read as 1, NaN
+    crashed the comparisons. Plain cent-exact decimal text
+    only for strings; stored Decimal/int/float unchanged,
+    unreadable reads 0 (wallet covers nothing).
+    """
+    from decimal import Decimal as _Dec
+
+    if isinstance(value, bool) or value is None or not isinstance(
+            value, (int, float, str, _Dec)):
+        return _Dec("0")
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return _Dec("0")
+        try:
+            amount = _Dec(value.strip())
+            if amount != amount.quantize(_Dec("0.01")):
+                return _Dec("0")
+        except Exception:
+            return _Dec("0")
+        return amount
+    try:
+        amount = _Dec(str(value))
+    except Exception:
+        return _Dec("0")
+    if not amount.is_finite() or abs(amount) >= _Dec("1000000000000"):
+        return _Dec("0")
+    return amount
+
+
+def _marketplace_rate_value(value):
+    """Stored marketplace commission rate, default 0.10.
+
+    Heavy55 B fresh: bare Decimal(str(...)) read True as a
+    100% commission rate, respelled "1_0" as 1000%, a negative
+    rate as negative commission, NaN crashed downstream.
+    Plain decimal text only for strings (rate sub-cent
+    keeps); stored Decimal/int/float unchanged inside
+    [0, 1], anything else falls back to the 0.10 default.
+    """
+    from decimal import Decimal as _Dec
+
+    default = _Dec("0.10")
+    if isinstance(value, bool) or value is None or not isinstance(
+            value, (int, float, str, _Dec)):
+        return default
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return default
+        try:
+            rate = _Dec(value.strip())
+        except Exception:
+            return default
+    else:
+        try:
+            rate = _Dec(str(value))
+        except Exception:
+            return default
+    if not rate.is_finite() or rate < 0 or rate > 1:
+        return default
+    return rate
+
+
 def _override_text(data, *keys):
     """Next35 C fresh: required-reason gates str()-coerced a list
     reason into "['x']", which passed as typed text. Only a real
@@ -7699,7 +7767,7 @@ class MarketplacePlaceOrderView(APIView):
     throttle_classes = [MarketplaceOrderThrottle]
 
     def post(self, request, *args, **kwargs):
-        from decimal import Decimal, InvalidOperation
+        from decimal import Decimal
         from tenancy.models import Tenant
         from django_tenants.utils import schema_context as _sc
         import secrets as _sec
@@ -8153,7 +8221,7 @@ class MarketplacePlaceOrderView(APIView):
 
                 # Reject delivery orders below the restaurant's configured minimum.
                 if fulfillment_type == "delivery":
-                    _min_order = Decimal(str(getattr(profile, "delivery_minimum_order", None) or "0"))
+                    _min_order = _stored_money_value(getattr(profile, "delivery_minimum_order", None))
                     if _min_order > 0 and food_subtotal < _min_order:
                         return Response(
                             {
@@ -8342,13 +8410,8 @@ class MarketplacePlaceOrderView(APIView):
                 # a fraction — 0.10 = 10%), defaulting to 0.10 so behaviour is unchanged unless
                 # the platform overrides it for this tenant. Fall back to 0.10 if the field is
                 # null/missing/unparseable (a malformed rate must never 500 a checkout).
-                _mkt_rate_raw = getattr(profile, "marketplace_commission_pct", None)
-                try:
-                    commission_rate = (
-                        Decimal(str(_mkt_rate_raw)) if _mkt_rate_raw is not None else Decimal("0.10")
-                    )
-                except (InvalidOperation, ValueError, TypeError):
-                    commission_rate = Decimal("0.10")
+                commission_rate = _marketplace_rate_value(
+                    getattr(profile, "marketplace_commission_pct", None))
                 # BASIS: commission bills the POST-discount food total the restaurant
                 # actually keeps — food_subtotal minus both discounts, floored at zero
                 # (delivery fee + tip stay OUT). The rate snapshot is fixed here, but the
@@ -8503,7 +8566,7 @@ class MarketplacePlaceOrderView(APIView):
                                  "amount_due": str(total)},
                                 status=status.HTTP_403_FORBIDDEN,
                             )
-                        _wallet_avail = Decimal(str(_linked_customer.wallet_balance or "0"))
+                        _wallet_avail = _stored_money_value(_linked_customer.wallet_balance)
                         if _wallet_avail < total:
                             return Response(
                                 {"detail": "Your wallet balance doesn't cover this order. Please top up your wallet.",
@@ -8532,7 +8595,7 @@ class MarketplacePlaceOrderView(APIView):
 
                 _wallet_deduction = Decimal("0")
                 if use_wallet and _linked_customer:
-                    _available = Decimal(str(_linked_customer.wallet_balance or "0"))
+                    _available = _stored_money_value(_linked_customer.wallet_balance)
                     _wallet_deduction = min(_available, total)
                     if _wallet_deduction <= Decimal("0"):
                         _wallet_deduction = Decimal("0")
@@ -8696,11 +8759,11 @@ class MarketplacePlaceOrderView(APIView):
                                 raise _GuestCodRejected(_cap_err)
                             # Re-check wallet balance for pay-now orders on the corrected total.
                             if use_wallet and _linked_customer and _requires_prepay:
-                                _wallet_avail_now = Decimal(str(_linked_customer.wallet_balance or "0"))
+                                _wallet_avail_now = _stored_money_value(_linked_customer.wallet_balance)
                                 if _wallet_avail_now < total:
                                     raise _PrepayUnpaid()
                             if use_wallet and _linked_customer:
-                                _available_now = Decimal(str(_linked_customer.wallet_balance or "0"))
+                                _available_now = _stored_money_value(_linked_customer.wallet_balance)
                                 _wallet_deduction = min(_available_now, total)
 
                         if _best_promo is not None:

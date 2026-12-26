@@ -22,7 +22,8 @@ Since the response gives  "1 MAD = X <code>", we invert to get mad_per_unit:
 import logging
 import urllib.request
 import json
-from decimal import Decimal, InvalidOperation
+import re
+from decimal import Decimal
 
 from django.core.management.base import BaseCommand, CommandError
 from django_tenants.utils import schema_context
@@ -34,6 +35,34 @@ logger = logging.getLogger(__name__)
 
 FRANKFURTER_URL = "https://api.frankfurter.app/latest?base=MAD&symbols=EUR,SAR,AED"
 TIMEOUT_SECONDS = 10
+
+
+def _mad_per_unit(rate_from_mad):
+    """Invert a fetched rate to mad_per_unit (6dp), or None.
+
+    Heavy55 B fresh: float() coerced respelled/bool rate text
+    (True inverted to a stored 1.0), inf inverted to a stored
+    0 rate, NaN stored as NaN, and a tiny rate inverted past
+    the CurrencyRate column width (max_digits=12, 6dp). Plain
+    decimal text only for strings; JSON numbers/Decimal
+    unchanged, unreadable/out-of-bound rates are skipped.
+    """
+    if isinstance(rate_from_mad, bool) or not isinstance(
+            rate_from_mad, (int, float, str, Decimal)):
+        return None
+    if isinstance(rate_from_mad, str) and not re.fullmatch(
+            r"[+-]?[0-9]+(\.[0-9]+)?", rate_from_mad.strip()):
+        return None
+    try:
+        rate_float = float(rate_from_mad)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not (0 < rate_float < float("inf")):
+        return None
+    inverse = round(1.0 / rate_float, 6)
+    if not (0 < inverse < 1000000):
+        return None
+    return Decimal(str(inverse))
 
 
 class Command(BaseCommand):
@@ -56,22 +85,22 @@ class Command(BaseCommand):
         except Exception as exc:
             raise CommandError(f"Failed to fetch rates: {exc}") from exc
 
-        raw_rates = payload.get("rates", {})
-        if not raw_rates:
+        raw_rates = payload.get("rates", {}) if isinstance(
+            payload, dict) else {}
+        if not isinstance(raw_rates, dict) or not raw_rates:
             raise CommandError("Empty rates payload received from Frankfurter.")
 
         # Parse + invert once (1 MAD = X <code>  →  1 <code> = 1/X MAD).
         parsed = {}
         bad = []
         for code, rate_from_mad in raw_rates.items():
-            try:
-                rate_float = float(rate_from_mad)
-                if rate_float <= 0:
-                    raise ValueError("non-positive rate")
-                parsed[code] = Decimal(str(round(1.0 / rate_float, 6)))
-            except (TypeError, ValueError, InvalidOperation) as exc:
-                self.stderr.write(f"  Skipping {code}: bad rate value {rate_from_mad!r} ({exc})")
+            mad_per_unit = _mad_per_unit(rate_from_mad)
+            if mad_per_unit is None:
+                self.stderr.write(
+                    f"  Skipping {code}: bad rate value {rate_from_mad!r}")
                 bad.append(code)
+            else:
+                parsed[code] = mad_per_unit
 
         if dry_run:
             for code, mad_per_unit in parsed.items():

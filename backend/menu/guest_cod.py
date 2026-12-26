@@ -212,6 +212,36 @@ def _expanded_flag_digits(digits_set):
     return expanded
 
 
+_NO_SHOW_UNREADABLE = 1000000000
+
+
+def _flag_no_show_count(flag) -> int:
+    """Stored no-show count, fail-closed when unreadable.
+
+    Heavy55 B fresh (heavy53/54-B residual): int() coerced
+    respelled count text (Arabic-Indic/fullwidth, underscore)
+    onto the block guard, garbage crashed _worst_flag, and
+    the trusted lane read garbage as 0 -- loosening the
+    block. Plain integer text only; unreadable reads as a
+    sentinel above any threshold, never 0.
+    """
+    if flag is None:
+        return 0
+    value = getattr(flag, "no_show_count", 0)
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return _NO_SHOW_UNREADABLE
+    if isinstance(value, int):
+        return value if 0 <= value <= _NO_SHOW_UNREADABLE \
+            else _NO_SHOW_UNREADABLE
+    if isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r"[0-9]{1,12}", text):
+            return min(int(text), _NO_SHOW_UNREADABLE)
+    return _NO_SHOW_UNREADABLE
+
+
 def _worst_flag(flag_model, digits_set):
     """Most-severe GuestCodPhoneFlag among ``digits_set`` or None.
 
@@ -226,7 +256,7 @@ def _worst_flag(flag_model, digits_set):
         return None
     return max(rows, key=lambda f: (
         bool(getattr(f, "blocked", False)),
-        int(getattr(f, "no_show_count", 0) or 0),
+        _flag_no_show_count(f),
     ))
 
 
@@ -376,7 +406,7 @@ def check_guest_cod(profile, *, phone, ip, total, items,
     flag = _worst_flag(GuestCodPhoneFlag, _flag_digits)
     threshold = _cfg_int_or_off(
         profile, "guest_cod_no_show_block_threshold", 3)
-    if flag and (flag.blocked or (threshold > 0 and flag.no_show_count >= threshold)):
+    if flag and (flag.blocked or (threshold > 0 and _flag_no_show_count(flag) >= threshold)):
         return {
             "detail": "Cash on delivery is not available for this phone number. Please sign in or call the restaurant.",
             "code": "guest_cod_blocked",
@@ -521,10 +551,7 @@ def check_trusted_cod(profile, *, phone, customer_id, total,
     _flag_digits = {d for d in (digits, phone_digits(account_phone)) if d}
     flag = _worst_flag(GuestCodPhoneFlag, _flag_digits)
     threshold = _profile_int(profile, "guest_cod_no_show_block_threshold", 3)
-    try:
-        no_show_count = int(getattr(flag, "no_show_count", 0) or 0)
-    except (TypeError, ValueError):
-        no_show_count = 0
+    no_show_count = _flag_no_show_count(flag)
     if flag and (getattr(flag, "blocked", False) is True
                  or (threshold > 0 and no_show_count >= threshold)):
         return {
@@ -617,7 +644,8 @@ def record_guest_no_show(profile, *, phone, reason=""):
                     )
                     # Lock the fresh row for the increment below.
                     flag = GuestCodPhoneFlag.objects.select_for_update().get(pk=flag.pk)
-                flag.no_show_count = (flag.no_show_count or 0) + 1
+                flag.no_show_count = min(
+                    _flag_no_show_count(flag) + 1, _NO_SHOW_UNREADABLE)
                 if phone:
                     flag.phone = str(phone)[:30]
                 if reason:
@@ -692,9 +720,9 @@ def guest_risk_map(orders):
             _prev = flags.get(_canon)
             if _prev is None or (
                     bool(getattr(f, "blocked", False)),
-                    int(getattr(f, "no_show_count", 0) or 0)) >= (
+                    _flag_no_show_count(f)) >= (
                     bool(getattr(_prev, "blocked", False)),
-                    int(getattr(_prev, "no_show_count", 0) or 0)):
+                    _flag_no_show_count(_prev)):
                 flags[_canon] = f
     out = {}
     for order in guest_orders:
@@ -703,7 +731,7 @@ def guest_risk_map(orders):
         )
         h = history.get(digits, {})
         flag = flags.get(digits)
-        no_shows = int(getattr(flag, "no_show_count", 0) or 0)
+        no_shows = _flag_no_show_count(flag)
         blocked = bool(getattr(flag, "blocked", False))
         cancelled = int(h.get("cancelled") or 0)
         out[order.id] = {

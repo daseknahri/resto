@@ -118,6 +118,100 @@ def _strict_small_int(raw, minimum, maximum):
     return value if minimum <= value <= maximum else None
 
 
+def _stored_threshold_value(value):
+    """Stored money threshold (delivery minimum / promo minimum).
+
+    Heavy55 B fresh: bare Decimal(str(...)) coerced respelled
+    stored text (Arabic-Indic/fullwidth, underscore, exponent,
+    ".5"/"10." shorthand) and sub-cent text into the guard
+    figure, True read as 1, NaN crashed the comparison. Plain
+    cent-exact decimal text only for strings; stored
+    Decimal/int/float unchanged, None reads 0, unreadable
+    returns None so the guard fails closed (threshold never
+    met) instead of silently dropping to no minimum.
+    """
+    if value is None:
+        return Decimal("0")
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return None
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return None
+        try:
+            amount = Decimal(value.strip())
+            if amount != amount.quantize(Decimal("0.01")):
+                return None
+        except Exception:
+            return None
+        return amount
+    try:
+        amount = Decimal(str(value))
+    except Exception:
+        return None
+    if not amount.is_finite() or abs(amount) >= Decimal("1000000000000"):
+        return None
+    return amount
+
+
+def _stored_rate_value(value):
+    """Stored rate/multiplier read (per-km, loyalty value/tier).
+
+    Plain decimal text only for strings (rate sub-cent
+    keeps); stored Decimal/int/float unchanged, None/""
+    reads 0, unreadable returns None.
+    """
+    if value is None or value == "":
+        return Decimal("0")
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return None
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return None
+        try:
+            rate = Decimal(value.strip())
+        except Exception:
+            return None
+    else:
+        try:
+            rate = Decimal(str(value))
+        except Exception:
+            return None
+    if not rate.is_finite() or abs(rate) >= Decimal("1000000000000"):
+        return None
+    return rate
+
+
+def _plain_count_value(value):
+    """Plain integer count read, or None when unreadable.
+
+    Heavy55 B fresh: int() coerced respelled count text
+    (Arabic-Indic/fullwidth, underscore), truncated floats,
+    read True as 1 and crashed on NaN/huge text.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if abs(value) <= 2000000000 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if not re.fullmatch(r"[+-]?[0-9]{1,12}", text):
+            return None
+        return int(text)
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")) \
+                or value != int(value) or abs(value) > 2000000000:
+            return None
+        return int(value)
+    if isinstance(value, Decimal):
+        if not value.is_finite() or value != value.to_integral_value() \
+                or abs(value) > 2000000000:
+            return None
+        return int(value)
+    return None
+
+
 def _invalid_body_response(request):
     """Heavy38-D: direct-call non-object body guard (HTTP JSON is
     already refused at ObjectJSONParser). Returns a 400 Response
@@ -676,17 +770,23 @@ def _size_loyalty_redemption(cfg, available_points, requested_points, pre_tip_to
     points the applied discount actually consumes are spent.
     """
     from decimal import Decimal as _D
-    try:
-        requested_points = int(requested_points or 0)
-    except (TypeError, ValueError):
-        requested_points = 0
+    # Heavy55 B fresh: int()/Decimal(str(...)) coerced respelled
+    # stored points_value/threshold/count text into the sized
+    # discount (True read as 1 MAD/point), NaN crashed the
+    # comparisons. Plain text only; unreadable value/threshold
+    # disables redemption, unreadable counts move nothing.
+    requested_points = _plain_count_value(requested_points) or 0
     if requested_points <= 0:
         return _D("0"), 0, None
     if cfg is None or not getattr(cfg, "enabled", False):
         return _D("0"), 0, "loyalty_disabled"
-    pts_value = _D(str(getattr(cfg, "points_value", 0) or "0"))
-    threshold = int(getattr(cfg, "redeem_threshold", 0) or 0)
-    avail = int(available_points or 0)
+    pts_value = _stored_rate_value(getattr(cfg, "points_value", 0))
+    _threshold_raw = getattr(cfg, "redeem_threshold", 0)
+    threshold = 0 if _threshold_raw is None else _plain_count_value(
+        _threshold_raw)
+    if pts_value is None or pts_value > _D("10000") or threshold is None:
+        return _D("0"), 0, "loyalty_disabled"
+    avail = _plain_count_value(available_points) or 0
     if requested_points > avail:
         return _D("0"), 0, "loyalty_insufficient_points"
     if requested_points < threshold:
@@ -712,8 +812,20 @@ def _loyalty_points_earned(food_subtotal, points_per_unit, tier_multiplier):
     Shared by the storefront and marketplace checkouts so both award identically.
     Never negative (a zero/negative subtotal earns nothing).
     """
-    exact = Decimal(str(food_subtotal)) * Decimal(str(points_per_unit)) * Decimal(str(tier_multiplier))
-    return max(0, int(exact.to_integral_value(rounding=ROUND_FLOOR)))
+    # Heavy55 B fresh: bare Decimal(str(...)) coerced respelled
+    # stored rate/multiplier text into minted points, NaN
+    # crashed to_integral_value, huge inputs overflowed the
+    # points column. Plain text only, unreadable earns 0.
+    subtotal = _stored_threshold_value(food_subtotal)
+    per_unit = _stored_rate_value(points_per_unit)
+    multiplier = _stored_rate_value(tier_multiplier)
+    if subtotal is None or per_unit is None or multiplier is None \
+            or subtotal <= 0 or per_unit <= 0 or multiplier <= 0 \
+            or per_unit > 100000 or multiplier > 1000:
+        return 0
+    exact = subtotal * per_unit * multiplier
+    return min(2000000000,
+               max(0, int(exact.to_integral_value(rounding=ROUND_FLOOR))))
 
 
 def _award_append_loyalty(order, appended_food_subtotal) -> int:
@@ -727,9 +839,8 @@ def _award_append_loyalty(order, appended_food_subtotal) -> int:
     Caller holds the append atomic block (order row locked).
     """
     customer_id = getattr(order, "customer_id", None)
-    try:
-        appended = Decimal(str(appended_food_subtotal or "0"))
-    except Exception:
+    appended = _stored_threshold_value(appended_food_subtotal)
+    if appended is None:
         return 0
     # Real linked customers only: mock/legacy orders carry non-int
     # customer_id placeholders and must not hit the DB (next12 int:
@@ -749,15 +860,17 @@ def _award_append_loyalty(order, appended_food_subtotal) -> int:
     if cust is None:
         return 0
     if getattr(cfg, "tier_enabled", False):
-        lifetime = int(getattr(cust, "lifetime_loyalty_points", 0) or 0)
-        gold = int(getattr(cfg, "tier_gold_threshold", 2000) or 2000)
-        silver = int(getattr(cfg, "tier_silver_threshold", 500) or 500)
+        lifetime = _plain_count_value(
+            getattr(cust, "lifetime_loyalty_points", 0)) or 0
+        gold = _plain_count_value(
+            getattr(cfg, "tier_gold_threshold", 2000)) or 2000
+        silver = _plain_count_value(
+            getattr(cfg, "tier_silver_threshold", 500)) or 500
         if lifetime >= gold:
-            tier_mul = Decimal(str(
-                getattr(cfg, "tier_gold_multiplier", "2.00") or "2.00"))
+            tier_mul = getattr(cfg, "tier_gold_multiplier", "2.00") or "2.00"
         elif lifetime >= silver:
-            tier_mul = Decimal(str(
-                getattr(cfg, "tier_silver_multiplier", "1.50") or "1.50"))
+            tier_mul = getattr(
+                cfg, "tier_silver_multiplier", "1.50") or "1.50"
         else:
             tier_mul = Decimal("1")
     else:
@@ -3276,10 +3389,11 @@ class OrderHandoffView(APIView):
         )
         if error_code:
             return None
-        try:
-            distance_priced = Decimal(str(getattr(profile, "delivery_per_km", 0) or 0)) > 0
-        except Exception:
-            distance_priced = False
+        # Heavy55 B fresh: respelled per-km text read as
+        # distance-priced / unreadable read as flat-fee. Plain
+        # rate text only; unreadable fails closed (priced).
+        _per_km = _stored_rate_value(getattr(profile, "delivery_per_km", 0))
+        distance_priced = _per_km is None or _per_km > 0
         if distance_priced and distance_km is None:
             return None
         return fee
@@ -3790,13 +3904,14 @@ class OrderHandoffView(APIView):
 
         if payload.get("fulfillment_type") == "delivery" and priced_lines \
                 and not unpriced_quote_lines:
-            _min_order = Decimal(str(getattr(profile, "delivery_minimum_order", None) or "0"))
-            if _min_order > 0 and total < _min_order:
+            _min_order = _stored_threshold_value(
+                getattr(profile, "delivery_minimum_order", None))
+            if _min_order is None or (_min_order > 0 and total < _min_order):
                 return Response(
                     {
-                        "detail": f"Minimum order for delivery is {_min_order}.",
+                        "detail": ("Minimum order for delivery is "f"{_min_order if _min_order is not None else 'unavailable'}."),
                         "code": "below_delivery_minimum",
-                        "minimum": str(_min_order),
+                        "minimum": str(_min_order) if _min_order is not None else "",
                     },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
@@ -5253,13 +5368,15 @@ class PlaceOrderView(APIView):
 
         # Reject delivery orders below the restaurant's configured minimum order amount.
         if fulfillment_type == Order.FulfillmentType.DELIVERY:
-            _min_order = Decimal(str(getattr(profile, "delivery_minimum_order", None) or "0"))
-            if _min_order > 0 and _food_subtotal < _min_order:
+            _min_order = _stored_threshold_value(
+                getattr(profile, "delivery_minimum_order", None))
+            if _min_order is None or (
+                    _min_order > 0 and _food_subtotal < _min_order):
                 return Response(
                     {
-                        "detail": f"Minimum order for delivery is {_min_order}.",
+                        "detail": ("Minimum order for delivery is "f"{_min_order if _min_order is not None else 'unavailable'}."),
                         "code": "below_delivery_minimum",
-                        "minimum": str(_min_order),
+                        "minimum": str(_min_order) if _min_order is not None else "",
                         "current": str(_food_subtotal),
                     },
                     status=status.HTTP_400_BAD_REQUEST,
@@ -5333,7 +5450,9 @@ class PlaceOrderView(APIView):
                 _code_valid = False
             if _code_promo.max_uses is not None and _code_promo.use_count >= _code_promo.max_uses:
                 _code_valid = False
-            if Decimal(str(_code_promo.min_order_amount or "0")) > _food_subtotal:
+            _code_min = _stored_threshold_value(
+                _code_promo.min_order_amount)
+            if _code_min is None or _code_min > _food_subtotal:
                 _code_valid = False
             if not _is_promo_active_now(_code_promo, now_local=_promo_now_local):
                 _code_valid = False
@@ -5367,7 +5486,9 @@ class PlaceOrderView(APIView):
                     continue
                 if _promo.max_uses is not None and _promo.use_count >= _promo.max_uses:
                     continue
-                if Decimal(str(_promo.min_order_amount or "0")) > _food_subtotal:
+                _promo_min = _stored_threshold_value(
+                    _promo.min_order_amount)
+                if _promo_min is None or _promo_min > _food_subtotal:
                     continue
                 if not _is_promo_active_now(_promo, now_local=_promo_now_local):
                     continue
@@ -14120,13 +14241,12 @@ def _finite_money(value) -> Decimal:
     Infinity row read as fully collected and minted infinite
     refund-due rows on cancel. Finite negative correction rows
     still net -- only non-finite/bool/unparseable reads 0."""
-    if isinstance(value, bool):
-        return Decimal("0")
-    try:
-        amount = Decimal(str(value if value is not None else "0"))
-    except Exception:
-        return Decimal("0")
-    return amount if amount.is_finite() else Decimal("0")
+    # Heavy55 B fresh: respelled/sub-cent stored text counted
+    # as collected/refund money, huge finite text passed into
+    # downstream quantize. Plain cent-exact text only for
+    # strings; stored Decimal/int/float unchanged.
+    amount = _stored_threshold_value(value)
+    return amount if amount is not None else Decimal("0")
 
 
 def _refund_wallet_for_cancelled_order(order, tenant_id=None) -> None:
@@ -14561,19 +14681,21 @@ def _loyalty_points_int(value) -> int:
     whose int() is 1 — that must never move phantom points. Only real
     int/Decimal/numeric-str values count; anything else is 0.
     """
-    if isinstance(value, bool):
-        return 0
-    if isinstance(value, int):
-        return value
-    if isinstance(value, Decimal):
-        # Next19 B fresh: int(NaN/Infinity) raised in the mover.
-        return int(value) if value.is_finite() else 0
+    # Heavy55 B fresh: int(Decimal(...)) coerced respelled
+    # text ("1_0", "1e2", Arabic-Indic) and truncated
+    # fractional points into moved points. Plain integral
+    # decimal text only; fractional/huge reads 0.
     if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return 0
         try:
-            return int(Decimal(value))
+            parsed = Decimal(value.strip())
         except Exception:
             return 0
-    return 0
+        return _plain_count_value(parsed) or 0
+    if isinstance(value, float):
+        return 0
+    return _plain_count_value(value) or 0
 
 
 def _loyalty_points_for_moved_subtotal(points_earned, moved_subtotal, pre_transfer_subtotal) -> int:
