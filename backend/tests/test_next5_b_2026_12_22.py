@@ -495,11 +495,14 @@ class Next5BPgTests(TransactionTestCase):
         self.assertEqual(resp.status_code, 201, getattr(resp, "data", None))
         self.assertEqual(Decimal(resp.data["total"]), Decimal("115.00"))
         self.assertEqual(Decimal(resp.data["tip_amount"]), Decimal("15.00"))
-        # Commission bills food only: 10% of 100, tip excluded.
-        self.assertEqual(Decimal(resp.data["commission_amount"]),
-                         Decimal("10.00"))
+        # Heavy57-C: the platform commission no longer ships to
+        # the marketplace customer (owner billing reads the
+        # statement endpoint). Commission still bills food only:
+        # 10% of 100, tip excluded -- judged on the stored order.
+        self.assertNotIn("commission_amount", resp.data)
         with schema_context(SCHEMA):
             placed = Order.objects.get(order_number=resp.data["order_number"])
+            self.assertEqual(placed.commission_amount, Decimal("10.00"))
             self.assertEqual(placed.tip_amount, Decimal("15.00"))
             self.assertTrue(placed.is_trusted_cod)
 
