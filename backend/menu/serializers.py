@@ -47,6 +47,30 @@ def _normalize_locale(value) -> str:
     return ""
 
 
+class _StrictBoolFieldsMixin:
+    """Next85 A fresh (next84 residual): the writable menu
+    booleans went through DRF BooleanField coercion, so
+    "false"/"true"/0/1/"0"/"1" respelled the toggle (a menu
+    import could silently publish/unpublish a dish or disable a
+    category on a string never typed as a boolean; profile/
+    sales/HappyHour booleans already require a real boolean).
+    Real booleans only; absent (partial PATCH) unchanged."""
+
+    _STRICT_BOOL_FIELDS = ()
+
+    def _refuse_respelled_bools(self, data):
+        if isinstance(data, dict):
+            for _field in self._STRICT_BOOL_FIELDS:
+                if _field in data and not isinstance(
+                        data.get(_field), bool):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be a boolean."})
+
+    def to_internal_value(self, data):
+        self._refuse_respelled_bools(data)
+        return super().to_internal_value(data)
+
+
 class LocalizedContentMixin:
     def _force_locale_enabled(self) -> bool:
         request = self.context.get("request")
@@ -157,7 +181,8 @@ class LocalizedContentMixin:
         return base
 
 
-class SuperCategorySerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class SuperCategorySerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.ModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_published", "is_temporarily_disabled")
     category_count = serializers.IntegerField(read_only=True)
 
     class Meta:
@@ -200,7 +225,8 @@ class SuperCategorySerializer(LocalizedContentMixin, serializers.ModelSerializer
         return data
 
 
-class DishOptionSerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class DishOptionSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.ModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_required",)
     dish = serializers.PrimaryKeyRelatedField(queryset=Dish.objects.all(), write_only=True)
     group = serializers.PrimaryKeyRelatedField(
         queryset=OptionGroup.objects.all(), write_only=False, allow_null=True, required=False
@@ -273,7 +299,8 @@ class OptionGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer):
         return data
 
 
-class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class DishSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.ModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_published", "is_available")
     options = serializers.SerializerMethodField()
     option_groups = OptionGroupSerializer(many=True, read_only=True)
     category_slug = serializers.CharField(source="category.slug", read_only=True)
@@ -722,6 +749,7 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
     def to_internal_value(self, data):
         """Extract combo_components from the write payload before standard field
         validation so we can validate it ourselves and pass it to create/update."""
+        self._refuse_respelled_bools(data)
         # Pop before DRF processes fields (combo_components is a read-only
         # SerializerMethodField so DRF ignores it in writes by default).
         raw_combo = data.get("combo_components")  # may be absent
@@ -770,7 +798,8 @@ class DishSerializer(LocalizedContentMixin, serializers.ModelSerializer):
         return data
 
 
-class CategorySerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class CategorySerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.ModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_published", "is_temporarily_disabled")
     dishes = DishSerializer(many=True, read_only=True)
     super_category_slug = serializers.CharField(source="super_category.slug", read_only=True)
     super_category_name = serializers.SerializerMethodField()
@@ -861,7 +890,8 @@ class CategorySerializer(LocalizedContentMixin, serializers.ModelSerializer):
         return data
 
 
-class TableLinkSerializer(serializers.ModelSerializer):
+class TableLinkSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_active",)
     # POS-UX-42/47: open-order count per table, annotated by
     # TableLinkViewSet.get_queryset. Read-only; default 0 so a fresh
     # (unannotated) instance — e.g. a create response — still serializes.
@@ -1108,7 +1138,8 @@ class HappyHourSerializer(serializers.ModelSerializer):
         return instance
 
 
-class IngredientSerializer(serializers.ModelSerializer):
+class IngredientSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_active",)
     is_low_stock = serializers.SerializerMethodField()
 
     class Meta:
