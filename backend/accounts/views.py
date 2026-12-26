@@ -2976,8 +2976,15 @@ class OwnerStaffListCreateView(APIView):
         name, _name_err = _strict_text_value(request.data, "name", 200)
         if _name_err:
             return _name_err
+        # Next81 B fresh (next80 residual): the invite door
+        # truncated to 254 before its regex (a 255-char address
+        # was stored as a different truncated address) and the
+        # regex admits whitespace ("a b@example.com" created a
+        # staff account). Read untruncated (1000, like the OTP
+        # doors) and apply the sibling _email_shape_ok belt
+        # below; the domain-dot regex is kept.
         email, _email_err = _strict_text_value(
-            request.data, "email", 254)
+            request.data, "email", 1000)
         if _email_err:
             return _email_err
         email = email.lower()
@@ -2986,7 +2993,8 @@ class OwnerStaffListCreateView(APIView):
             return Response({"detail": "Name must be at least 2 characters.", "code": "name_required"}, status=status.HTTP_400_BAD_REQUEST)
         if not email or "@" not in email:
             return Response({"detail": "A valid email address is required.", "code": "email_required"}, status=status.HTTP_400_BAD_REQUEST)
-        if not _re.match(r"^[^@]+@[^@]+\.[^@]+$", email):
+        if not _email_shape_ok(email) or not _re.match(
+                r"^[^@]+@[^@]+\.[^@]+$", email):
             return Response({"detail": "A valid email address is required.", "code": "email_invalid"}, status=status.HTTP_400_BAD_REQUEST)
 
         from .models import User
@@ -6691,6 +6699,31 @@ def _plain_min_rating(raw):
     return repr(float(text))
 
 
+def _plain_coord(raw):
+    """Next81 C fresh (next80 residual): ?lat=&lng= were parsed
+    with raw float(), so respelled text (+35.7, 035.7, 35_7,
+    Arabic-Indic digits, 3.57e1, inf, nan, .5, 35.) distance-
+    sorted on coordinates never typed in plain form and
+    canonicalised into the plain cache lane. Plain decimal text
+    only (optional leading "-", digits, optional fraction, no
+    sign/leading-zero respelling); returns the canonical repr
+    string for the cache key, or None. Plain forms still
+    canonicalise ("35.70" == "35.7")."""
+    text = (raw or "").strip() if isinstance(raw, str) else ""
+    if not text or len(text) > 20:
+        return None
+    body = text[1:] if text[:1] == "-" else text
+    int_part, dot, frac_part = body.partition(".")
+    if not int_part.isascii() or not int_part.isdigit():
+        return None
+    if len(int_part) > 1 and int_part.startswith("0"):
+        return None
+    if dot and (not frac_part.isascii()
+                or not frac_part.isdigit()):
+        return None
+    return repr(float(text))
+
+
 def _public_list_cache_key(prefix, request):
     """Cache key from the CANONICAL filter params only.
 
@@ -6717,35 +6750,13 @@ def _public_list_cache_key(prefix, request):
     def _text(name):
         return (raw.get(name) or "").strip().lower()
 
-    def _num(name, cast):
-        # Heavy46 B: float()/int() canonicalised respelled numeric
-        # filters (Arabic-Indic/fullwidth/underscore/exponent,
-        # NaN/Infinity, huge price_tier) onto the plain cache
-        # entry while the view now reads them as absent. Plain
-        # decimal text only, finite, bounded -- same judgement as
-        # the marketplace filter parsers below.
-        import math as _math_num
-        import re as _re_num
-
-        text = (raw.get(name) or "").strip()
-        if cast is int:
-            if not _re_num.fullmatch(r"[+-]?[0-9]{1,10}", text):
-                return ""
-        elif not _re_num.fullmatch(
-                r"[+-]?[0-9]+(\.[0-9]+)?", text):
-            return ""
-        try:
-            value = cast(text)
-        except (TypeError, ValueError):
-            return ""
-        if isinstance(value, float) and not _math_num.isfinite(value):
-            return ""
-        return repr(value)
-
     fulfillment = _text("fulfillment")
     if fulfillment == "any":
         fulfillment = ""
-    lat, lng = _num("lat", float), _num("lng", float)
+    # Next81 C: only plain decimal text keys the distance lane;
+    # respelled text reads as no coordinates (see below).
+    lat = _plain_coord(raw.get("lat")) or ""
+    lng = _plain_coord(raw.get("lng")) or ""
     if not lat or not lng:
         lat = lng = ""
     tags = ",".join(sorted({t.strip().lower() for t in (raw.get("tags") or "").split(",") if t.strip()}))
@@ -6936,19 +6947,14 @@ class MarketplaceView(APIView):
         lng_raw = (request.query_params.get("lng") or "").strip()
         user_lat = None
         user_lng = None
-        if lat_raw and lng_raw:
-            # Heavy46 B: respelled/exponent coordinates float()-
-            # parsed while the cache key reads them as absent --
-            # judge plain decimal text the same way in both.
-            import re as _re_geo
-
-            if _re_geo.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", lat_raw)                     and _re_geo.fullmatch(
-                        r"[+-]?[0-9]+(\.[0-9]+)?", lng_raw):
-                try:
-                    user_lat = float(lat_raw)
-                    user_lng = float(lng_raw)
-                except ValueError:
-                    pass
+        # Next81 C: plain decimal text only (see _plain_coord);
+        # respelled/garbage text reads as no coordinates, like
+        # other garbage marketplace params.
+        _plain_lat = _plain_coord(lat_raw)
+        _plain_lng = _plain_coord(lng_raw)
+        if _plain_lat is not None and _plain_lng is not None:
+            user_lat = float(_plain_lat)
+            user_lng = float(_plain_lng)
 
         # R9: page/page_size (backward-compatible — default page_size=100 = the old cap,
         # so a no-param request from the un-updated frontend still gets up to 100 rows on

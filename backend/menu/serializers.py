@@ -1437,6 +1437,17 @@ class HappyHourSerializer(StrictModelSerializer):
         return [c.id for c in instance.categories.all()]
 
     def to_internal_value(self, data):
+        # Next81 A fresh (next80 residual): is_active went through
+        # DRF BooleanField coercion -- "false"/"true"/0/1/"0"/"1"
+        # landed as an active flag never sent as a real bool
+        # (sibling is_active doors require a real boolean; days/
+        # percent_off/category_ids already refuse respellings in
+        # this serializer). Real bool only, refused before DRF
+        # coerces; absent (partial PATCH) unchanged.
+        if isinstance(data, dict) and "is_active" in data \
+                and not isinstance(data.get("is_active"), bool):
+            raise serializers.ValidationError(
+                {"is_active": "is_active must be a boolean."})
         # Next80 A fresh: percent_off went through DRF IntegerField
         # int() coercion -- 20.0, "+20", "020", "2_0" and
         # Arabic-Indic/fullwidth digits landed as a discount never
