@@ -5999,7 +5999,10 @@ def _public_list_cache_key(prefix, request):
         f"q={_text('q')}", f"city={_text('city')}", f"cuisine={_text('cuisine')}",
         f"fulfillment={fulfillment}", f"open={'1' if raw.get('open') == '1' else ''}",
         f"min_rating={_num('min_rating', float)}",
-        f"price_tier={_num('price_tier', int)}", f"tags={tags}",
+        # Next79 C: only plain tier text keys the filtered lane;
+        # respelled text reads as no filter (see MarketplaceView).
+        f"price_tier={_text('price_tier') if _text('price_tier') in ('1', '2', '3') else ''}",
+        f"tags={tags}",
         f"lat={lat}", f"lng={lng}", f"business_type={business}",
         f"page={page}", f"page_size={page_size}",
     ]
@@ -6201,12 +6204,15 @@ class MarketplaceView(APIView):
                 except ValueError:
                     pass
 
-            price_tier_filter = None
-            if price_tier_raw:
-                try:
-                    price_tier_filter = int(price_tier_raw)
-                except ValueError:
-                    pass
+            # Next79 C fresh (next78 residual): raw int() let
+            # respelled text (+2, 02, Arabic-Indic/fullwidth
+            # digits) filter to a tier never typed in plain
+            # form. Only the exact plain tier text (the model
+            # choices 1/2/3) filters; anything else reads as
+            # no tier filter, like other garbage params here.
+            price_tier_filter = (
+                int(price_tier_raw)
+                if price_tier_raw in ("1", "2", "3") else None)
 
             required_tags = [t.strip().lower() for t in tags_raw.split(",") if t.strip()] if tags_raw else []
 
