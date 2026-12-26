@@ -14,7 +14,18 @@ cycle.
 """
 from __future__ import annotations
 
+import re as _re
 from typing import TYPE_CHECKING
+
+# Next77 A fresh (next76 residual): stored dish/promo times were
+# compared lexicographically with only a non-string guard, so a
+# respelled close sorted after every ASCII time (open at 23:00),
+# "09:60" opened at noon and "9:00" wrapped overnight. A
+# non-blank stored time is usable only as plain ASCII HH:MM
+# (the next76 business-hours write-door shape); garbage reads
+# closed, never coerced and never all-day. Blank/partial-plain
+# all-day semantics are unchanged.
+_TIME_RE = _re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -54,6 +65,9 @@ def day_time_window_open(days, time_start, time_end, *, now_local: datetime) -> 
     # create/PATCH strictness stops non-text promo times at write.
     ts = time_start.strip() if isinstance(time_start, str) else ""
     te = time_end.strip() if isinstance(time_end, str) else ""
+    if (ts and not _TIME_RE.fullmatch(ts)) \
+            or (te and not _TIME_RE.fullmatch(te)):
+        return False
 
     # Next16 B fresh: equal start/end fell into the overnight branch
     # and was open ALL day (evening now>=start, morning now<end).

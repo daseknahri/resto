@@ -117,10 +117,16 @@ def _parse_coord(value, lo: float, hi: float) -> float | None:
     non-finite inputs (inf, NaN) to prevent corrupt coordinates reaching the DB."""
     if value is None or isinstance(value, bool):
         return None
-    # Heavy47 B: float() parsed respelled/underscore/exponent
-    # text onto a coordinate (delivery-fee distance, zone centre,
-    # driver destination) never typed in plain form. Plain
-    # decimal text only for strings; JSON numbers unchanged.
+    # Heavy55 integrate union: heavy47-B plain-decimal regex is
+    # the strict superset of next77-C's digit/dot check (same
+    # respelled/underscore/exponent/non-ASCII refusals, plus
+    # ".5" / "33." trailing-dot forms next77-C would accept);
+    # kept, no guard weakened, no pin flips (neither lane pins
+    # those forms). float() parsed respelled text onto a
+    # coordinate (delivery-fee distance, zone centre, driver
+    # GPS/destination, checkout/address) never typed in plain
+    # form. Plain decimal text only for strings; JSON numbers
+    # unchanged.
     if isinstance(value, str):
         import re as _re_coord
 
@@ -128,7 +134,7 @@ def _parse_coord(value, lo: float, hi: float) -> float | None:
             return None
     try:
         f = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return f if (math.isfinite(f) and lo <= f <= hi) else None
 
@@ -2554,6 +2560,17 @@ class CustomerEmailVerifyView(APIView):
             return Response({"detail": "Email and code are required."}, status=status.HTTP_400_BAD_REQUEST)
         if len(email) > 254 or not _is_valid_otp_email(email):
             return Response({"detail": "A valid email address is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Next77 B fresh (next76 residual): the request door
+        # refuses a no-"@" / over-254 email, but verify never
+        # re-checked it, so a planted OTP lane keyed by such an
+        # email could mint/link an identity no sibling door
+        # recognises. Same door as request, before the cache.
+        if "@" not in email or len(email) > 254:
+            return Response(
+                {"detail": "A valid email address is required.",
+                 "code": "invalid_email"},
+                status=status.HTTP_400_BAD_REQUEST)
 
         conflict = _staff_session_conflict(request)
         if conflict is not None:

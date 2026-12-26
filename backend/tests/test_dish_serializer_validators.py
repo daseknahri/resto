@@ -364,9 +364,13 @@ class DishGetIsScheduleAvailableTests(SimpleTestCase):
         self.assertFalse(self._s(_MONDAY_10H).get_is_schedule_available(obj))
 
     # ── malformed time → degrade to available, never raise ─────────────────
-    def test_invalid_time_format_does_not_raise_returns_true(self):
+    def test_invalid_time_format_does_not_raise_returns_false(self):
+        # Next77 A: stored garbage times read CLOSED (plain ASCII
+        # HH:MM only), reversing the old degrade-to-available pin
+        # -- a respelled/impossible stored window must not open
+        # wrongly (promo discount / dish availability leak).
         obj = self._obj({"time_start": "bad", "time_end": "also_bad"})
-        self.assertTrue(self._s(_MONDAY_14H).get_is_schedule_available(obj))
+        self.assertFalse(self._s(_MONDAY_14H).get_is_schedule_available(obj))
 
     # ── combined day + time restriction ───────────────────────────────────
     def test_correct_day_and_within_time_is_true(self):
