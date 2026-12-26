@@ -7401,7 +7401,22 @@ class StaffAppendOrderItemsView(APIView):
         # same-key submit refuse as in-progress instead of double-appending
         # (within one cache backend; a dedup-row migration remains the
         # cross-process backstop if that's ever needed).
-        idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        # Next83 B fresh (next82 residual): the key was str()-coerced
+        # and truncated to 128 before lookup/store, so distinct keys
+        # sharing a 128-char prefix collapsed into one replay lane
+        # (checkout doors already refuse overlong/non-string hard).
+        # Refuse before any replay lookup/create.
+        _raw_idem83 = request.data.get("idempotency_key")
+        if _raw_idem83 is not None and (
+                not isinstance(_raw_idem83, str)
+                or len(_raw_idem83) > 128):
+            return Response(
+                {"detail": "idempotency_key must be text of 128 "
+                           "characters or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        idempotency_key = _raw_idem83 or None
         # Next29 B carried: reserved ledger prefixes are
         # server-minted only -- the remaining cache-only lanes
         # (append/mark-paid/drawer) refuse them at write too.
@@ -9901,7 +9916,21 @@ class StaffOrderPaymentView(APIView):
         # committed, the retry is short-circuited here and the current order
         # payload is returned without creating a duplicate row.  The cache TTL
         # is 5 minutes — long enough to cover any realistic network-retry window.
-        idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        # Next83 B fresh (next82 residual): str()-coerced + truncated
+        # to 128 before the payment-row lookup/store -- distinct keys
+        # sharing a 128-char prefix collapsed into one replay lane.
+        # Refuse non-string/overlong hard, before any lookup/create.
+        _raw_idem83 = request.data.get("idempotency_key")
+        if _raw_idem83 is not None and (
+                not isinstance(_raw_idem83, str)
+                or len(_raw_idem83) > 128):
+            return Response(
+                {"detail": "idempotency_key must be text of 128 "
+                           "characters or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        idempotency_key = _raw_idem83 or None
         # Next26 B carried: reserved ledger prefixes are server-minted
         # only (cancel refunds, handed-back markers, void/comp wallet
         # refunds). A client key carrying one pre-plants a row the
@@ -13970,7 +13999,21 @@ class OwnerOrderStatusUpdateView(APIView):
         # stale-retry case ("already_at_target" / "already_advanced"), so this
         # is purely belt-and-suspenders: it avoids acquiring the select_for_update
         # lock on a fast-path cache hit for duplicate in-flight retries.
-        _idem_key = str(request.data.get("idempotency_key") or "")[:64] or None
+        # Next83 B fresh (next82 residual): str()-coerced + truncated
+        # to 64 before the cache-marker lookup/store -- distinct keys
+        # sharing a 64-char prefix collapsed into one replay lane.
+        # Refuse non-string/overlong hard, before any lookup/create.
+        _raw_idem83 = request.data.get("idempotency_key")
+        if _raw_idem83 is not None and (
+                not isinstance(_raw_idem83, str)
+                or len(_raw_idem83) > 64):
+            return Response(
+                {"detail": "idempotency_key must be text of 64 "
+                           "characters or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        _idem_key = _raw_idem83 or None
         _idem_cache_key = None
         if _idem_key and new_status:
             from django.db import connection as _stu_conn
@@ -14923,7 +14966,21 @@ class OwnerOrderMarkPaidView(APIView):
         # The SPA mints a key when the settle action is triggered and resends it on retry.
         # Under the lock, if the order is already PAID we return success immediately
         # without a second wallet debit or payment row.
-        idempotency_key = str(request.data.get("idempotency_key") or "")[:128] or None
+        # Next83 B fresh (next82 residual): str()-coerced + truncated
+        # to 128 before the cache-marker lookup/store -- distinct keys
+        # sharing a 128-char prefix collapsed into one replay lane.
+        # Refuse non-string/overlong hard, before any lookup/create.
+        _raw_idem83 = request.data.get("idempotency_key")
+        if _raw_idem83 is not None and (
+                not isinstance(_raw_idem83, str)
+                or len(_raw_idem83) > 128):
+            return Response(
+                {"detail": "idempotency_key must be text of 128 "
+                           "characters or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        idempotency_key = _raw_idem83 or None
         # Next29 B carried: reserved-prefix block (see append lane).
         if idempotency_key and idempotency_key.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
