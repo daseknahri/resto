@@ -9812,6 +9812,20 @@ class StaffClockInView(APIView):
         from menu.models import Shift as _Shift
         from django.utils import timezone as _tz
 
+        # Next89 B fresh (next88 residual): clock-in note was
+        # truncated [:200] and a non-string note crashed
+        # .strip(). Real text within cap only, refused before
+        # the shift row; absent/null keeps "".
+        _raw_clock_note = request.data.get("note")
+        if _raw_clock_note is not None and (
+                not isinstance(_raw_clock_note, str)
+                or len(_raw_clock_note.strip()) > 200):
+            return Response(
+                {"detail": "note must be text of 200 "
+                           "characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         user_id = request.user.id
         # At most one OPEN shift per staffer. The check-then-create is a race — two
         # devices (or a double-tap racing the frontend clockBusy flag) could both pass
@@ -9840,7 +9854,7 @@ class StaffClockInView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
 
-            note = (request.data.get("note") or "").strip()[:200]
+            note = (_raw_clock_note or "").strip()
             shift = _Shift.objects.create(
                 user_id=user_id,
                 user_name=request.user.get_full_name() or request.user.username or "",
@@ -12442,9 +12456,22 @@ class OwnerCustomerRatingView(APIView):
             )
 
         # Validate score
+        # Next89 B fresh: int() read True as score 1, truncated
+        # 4.9 to 4 and respelled "+5"/non-ASCII digits. Plain
+        # int / ASCII digit text only.
         score_raw = request.data.get("score")
         try:
-            score = int(score_raw)
+            if isinstance(score_raw, str):
+                _score_text = score_raw.strip()
+                if not _score_text.isascii() \
+                        or not _score_text.isdigit():
+                    raise ValueError
+                score = int(_score_text)
+            elif isinstance(score_raw, bool) \
+                    or not isinstance(score_raw, int):
+                raise ValueError
+            else:
+                score = score_raw
             if score < 1 or score > 5:
                 raise ValueError
         except (TypeError, ValueError):
@@ -12453,7 +12480,19 @@ class OwnerCustomerRatingView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        note = str(request.data.get("note", "") or "").strip()[:200]
+        # Next89 B fresh (next88 residual): rating note was
+        # str()-coerced and truncated [:200] into the audited
+        # rating record. Real text within cap only.
+        _raw_rating_note = request.data.get("note")
+        if _raw_rating_note is not None and (
+                not isinstance(_raw_rating_note, str)
+                or len(_raw_rating_note.strip()) > 200):
+            return Response(
+                {"detail": "note must be text of 200 "
+                           "characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        note = (_raw_rating_note or "").strip()
 
         tenant = getattr(request, "tenant", None)
         tenant_id = tenant.id if tenant else 0
@@ -22080,10 +22119,23 @@ class OwnerWalletTopupView(APIView):
         # supplied customer_id must match the link; without one the link is
         # used. The partner need not have ordered at the restaurant.
         supplied_id = request.data.get("customer_id")
-        if supplied_id:
-            try:
-                supplied_id = int(supplied_id)
-            except (TypeError, ValueError):
+        if isinstance(supplied_id, str) \
+                and not supplied_id.strip():
+            supplied_id = None
+        if supplied_id is not None:
+            # Next89 B fresh (next88 residual): int() respelled
+            # the supplied id ("1_0" credited partner 10,
+            # True/7.9 read as 1/7, 0/False silently meant
+            # absent). Plain positive id only, before lookup.
+            if isinstance(supplied_id, str):
+                _sup_text = supplied_id.strip()
+                if not _sup_text.isascii() \
+                        or not _sup_text.isdigit():
+                    return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
+                supplied_id = int(_sup_text)
+            if isinstance(supplied_id, bool) \
+                    or not isinstance(supplied_id, int) \
+                    or supplied_id < 1:
                 return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
             # H-6 FIRST: a suspended account is denied (403) even when it is
             # not the linked partner - the suspension guard must not be
