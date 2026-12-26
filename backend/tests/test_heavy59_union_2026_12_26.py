@@ -8,7 +8,6 @@ wallet flags default OFF incl. legacy/shared/partner.
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from django.conf import settings
 from django.test import SimpleTestCase
 
 BACKEND = Path(__file__).resolve().parent.parent
@@ -35,6 +34,9 @@ class Heavy59UnionTests(SimpleTestCase):
         self.assertEqual(set(called_ids), {7, 9})
 
     def test_wallet_flags_default_off(self):
+        # tests/conftest forces WALLET_REAL_MONEY_ENABLED=True for the
+        # suite; pin the shipped settings.py defaults instead.
+        src = (BACKEND / "config" / "settings.py").read_text(encoding="utf-8")
         for name in ("WALLET_REAL_MONEY_ENABLED", "SHARED_WALLET_ENABLED",
                      "WALLET_P2P_ENABLED", "WALLET_PARTNER_P2P_ENABLED"):
-            self.assertFalse(getattr(settings, name, False), name)
+            self.assertIn(f'{name} = parse_bool_env("{name}", False)', src)
