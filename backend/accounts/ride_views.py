@@ -476,17 +476,24 @@ class RideCreateView(APIView):
             # Next6-C: non-string identity fields are refused, never
             # str()-coerced (a dict/list repr became the recipient name
             # and an SMS target).
-            for _field in ("recipient_name", "recipient_phone",
-                           "package_note"):
+            # Next90 C fresh: overlong package text was
+            # truncated [:80]/[:50]/[:200] -- a cut phone
+            # could text a wrong number. Column cap only,
+            # refused before any lookup/mutation.
+            for _field, _cap in (("recipient_name", 80),
+                                 ("recipient_phone", 50),
+                                 ("package_note", 200)):
                 _raw_field = request.data.get(_field)
-                if _raw_field is not None and not isinstance(
-                        _raw_field, str):
+                if _raw_field is not None and (
+                        not isinstance(_raw_field, str)
+                        or len(_raw_field) > _cap):
                     return Response(
-                        {"detail": f"{_field} must be a string.",
+                        {"detail": f"{_field} must be text of "
+                                   f"{_cap} characters or fewer.",
                          "code": f"bad_{_field}"},
                         status=status.HTTP_400_BAD_REQUEST)
-            recipient_name = str(request.data.get("recipient_name") or "").strip()[:80]
-            recipient_phone = str(request.data.get("recipient_phone") or "").strip()[:50]
+            recipient_name = (request.data.get("recipient_name") or "").strip()
+            recipient_phone = (request.data.get("recipient_phone") or "").strip()
             if not recipient_name:
                 return Response(
                     {"detail": "recipient_name is required for package trips.", "code": "missing_field"},
@@ -507,7 +514,7 @@ class RideCreateView(APIView):
                      "code": "bad_recipient_phone"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            package_note = str(request.data.get("package_note") or "").strip()[:200]
+            package_note = (request.data.get("package_note") or "").strip()
 
         # Parse optional scheduled_for
         scheduled_for = None
@@ -1322,6 +1329,24 @@ class DriverRideStatusView(APIView):
     def post(self, request, ride_id, *args, **kwargs):
         if (gate := _vertical_gate(None)) is not None:
             return gate
+
+        # Next90 C fresh (next89 residual): ride-door
+        # gps_override_reason / override_reason were read
+        # through _override_text, which truncates [:300] and
+        # ignores non-text -- an overlong reason passed the
+        # GPS gate cut, a list counted as no override. Real
+        # text within cap only, refused before any lookup.
+        for _override_key in ("gps_override_reason",
+                              "override_reason"):
+            _raw_override = request.data.get(_override_key)
+            if _raw_override is not None and (
+                    not isinstance(_raw_override, str)
+                    or len(_raw_override) > 300):
+                return Response(
+                    {"detail": f"{_override_key} must be text "
+                               "of 300 characters or fewer.",
+                     "code": f"bad_{_override_key}"},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         customer_id = request.session.get("customer_id")
         if not customer_id:
