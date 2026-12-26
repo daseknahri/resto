@@ -7513,18 +7513,35 @@ class StaffAppendOrderItemsView(APIView):
                 return Response({"detail": f"items[{idx}].note must be text of 120 characters or fewer.", "code": "invalid_items"},
                                 status=status.HTTP_400_BAD_REQUEST)
             note = _raw_note or ""
+            # Next89 A fresh (next88 residual): garbage option
+            # ids were silently dropped, int() respelled text
+            # ("1_0" = option 10), a "12" container read as
+            # options 1+2 and a non-list container crashed.
+            # Plain positive ids in a real list only; absent /
+            # null keeps [].
+            _raw_option_ids = entry.get("option_ids")
+            if _raw_option_ids is None:
+                _raw_option_ids = []
+            if not isinstance(_raw_option_ids, (list, tuple)):
+                return Response({"detail": f"items[{idx}].option_ids must be integers.", "code": "invalid_items"},
+                                status=status.HTTP_400_BAD_REQUEST)
             option_ids = []
-            for oid in (entry.get("option_ids") or []):
+            for oid in _raw_option_ids:
                 # Next8 B: bool option id meant option 1 and float
                 # truncated -- a different dish configuration than
                 # the waiter tapped. Refuse, never guess.
-                if isinstance(oid, bool) or isinstance(oid, float):
+                if isinstance(oid, str):
+                    _oid_text = oid.strip()
+                    if not _oid_text.isascii() \
+                            or not _oid_text.isdigit():
+                        return Response({"detail": f"items[{idx}].option_ids must be integers.", "code": "invalid_items"},
+                                        status=status.HTTP_400_BAD_REQUEST)
+                    oid = int(_oid_text)
+                if isinstance(oid, bool) \
+                        or not isinstance(oid, int) or oid < 1:
                     return Response({"detail": f"items[{idx}].option_ids must be integers.", "code": "invalid_items"},
                                     status=status.HTTP_400_BAD_REQUEST)
-                try:
-                    option_ids.append(int(oid))
-                except (TypeError, ValueError):
-                    pass
+                option_ids.append(oid)
             # WAITER-COURSING: optional per-line course override (0..4). When absent
             # or out of range we fall back to the category snapshot below — today's
             # behavior, unchanged for every existing caller.
@@ -7942,6 +7959,20 @@ class StaffVoidOrderItemView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # Next89 A fresh (next88 residual): void reason was
+        # str()-coerced and truncated [:120] into the audited
+        # void_reason. Real text within cap only, refused
+        # before any lookup/mutation; absent/null keeps "".
+        _raw_void_reason = request.data.get("reason")
+        if _raw_void_reason is not None and (
+                not isinstance(_raw_void_reason, str)
+                or len(_raw_void_reason) > 120):
+            return Response(
+                {"detail": "reason must be text of 120 "
+                           "characters or fewer.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         order = Order.objects.prefetch_related("items").filter(pk=order_id).first()
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
@@ -7998,7 +8029,7 @@ class StaffVoidOrderItemView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        reason = str(request.data.get("reason") or "")[:120]
+        reason = _raw_void_reason or ""
 
         # ── Atomic: void + restock + recompute totals ─────────────────────────
         with transaction.atomic():
@@ -9944,6 +9975,18 @@ class StaffOrderPaymentView(APIView):
                 # card tenders elsewhere refuse sub-cent (next8).
                 if isinstance(raw_amount, bool):
                     raise ValueError("bool amount")
+                # Next89 A fresh: Decimal(str(...)) respelled
+                # text ("1_0"/"1e1") recorded a tender never
+                # typed plain. Plain decimal text only.
+                if isinstance(raw_amount, str):
+                    _amt_text = raw_amount.strip()
+                    _amt_body = _amt_text[1:] \
+                        if _amt_text[:1] in "+-" else _amt_text
+                    if not _amt_text.isascii() \
+                            or _amt_body.count(".") > 1 \
+                            or not _amt_body.replace(
+                                ".", "", 1).isdigit():
+                        raise ValueError("respelled amount")
                 _parsed_amount = Decimal(str(raw_amount))
                 if not _parsed_amount.is_finite() or \
                         _parsed_amount != _parsed_amount.quantize(
@@ -9958,7 +10001,19 @@ class StaffOrderPaymentView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        note = str(request.data.get("note") or "")[:120]
+        # Next89 A fresh (next88 residual): payment note was
+        # str()-coerced and truncated [:120] into the ledger
+        # row. Real text within cap only; absent/null keeps "".
+        _raw_pay_note = request.data.get("note")
+        if _raw_pay_note is not None and (
+                not isinstance(_raw_pay_note, str)
+                or len(_raw_pay_note) > 120):
+            return Response(
+                {"detail": "note must be text of 120 "
+                           "characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        note = _raw_pay_note or ""
         # Optional client-supplied idempotency key (max 128 chars).
         # If provided and a payment row for this order with that key was already
         # committed, the retry is short-circuited here and the current order
