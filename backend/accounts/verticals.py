@@ -90,18 +90,22 @@ def business_types_for_tenant_ids(tenant_ids) -> dict:
     instead of a lookup per row. Best-effort: unresolvable ids are
     absent and callers fall back to the row's vertical.
     """
-    ids = {i for i in (tenant_ids or []) if i}
+    # Heavy59 union: Magic R1 int-only id belt (bool/str/<=0 dropped)
+    # over heavy41 set; blank type stays absent so callers fall back
+    # to the row vertical (shop never reads kitchen wording).
+    ids = {i for i in (tenant_ids or [])
+           if isinstance(i, int) and not isinstance(i, bool) and i > 0}
     if not ids:
         return {}
     try:
         from tenancy.models import Profile
 
         return {
-            tenant_id: bt
+            tenant_id: str(bt).strip().lower()
             for tenant_id, bt in Profile.objects.filter(
                 tenant_id__in=ids
             ).values_list("tenant_id", "business_type")
-            if bt
+            if bt and str(bt).strip()
         }
     except Exception:
         return {}

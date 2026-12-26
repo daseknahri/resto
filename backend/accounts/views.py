@@ -2216,6 +2216,8 @@ class CustomerMarketplaceOrdersView(APIView):
                     "total": str(r.total),
                     "currency": r.currency,
                     "vertical": r.vertical or "",
+                    "business_type": _bt_by_tenant.get(
+                        r.tenant_id, "restaurant"),
                     "created_at": r.order_created_at.isoformat() if r.order_created_at else None,
                     "scheduled_for": r.scheduled_for.isoformat() if r.scheduled_for else None,
                     "items_snapshot": r.items_snapshot or [],
