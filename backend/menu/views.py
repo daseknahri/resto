@@ -204,6 +204,21 @@ def _stored_money_value_or_none(value):
     return _stored_threshold_value(value)
 
 
+def _stored_money_matches(value, amount) -> bool:
+    """Stored row amount equals a plain tender amount, or not.
+
+    Heavy57 B fresh: replay equalities (mark-paid legs,
+    charge-request, instant-charge tx, drawer movement) read
+    the stored row with bare Decimal(str(...)), so a respelled/
+    sub-cent stored amount equalled the plain tender and the
+    replay was accepted as the same payment; True read as 1.
+    Plain cent-exact stored text only; unreadable never
+    matches, so the replay refuses idempotency_mismatch.
+    """
+    stored = _stored_money_value_or_none(value)
+    return stored is not None and stored == amount
+
+
 def _plain_count_value(value):
     """Plain integer count read, or None when unreadable.
 
@@ -10775,13 +10790,12 @@ class StaffTransferItemsView(APIView):
             # Next19 B fresh: a drifted line subtotal (NaN/Infinity/
             # negative) poisoned or crashed the pro-rata ratio.
             def _line_money(value):
-                if isinstance(value, bool):
-                    return Decimal("0")
-                try:
-                    amount = Decimal(str(value or "0"))
-                except Exception:
-                    return Decimal("0")
-                return amount if amount.is_finite() and amount > 0 else Decimal("0")
+                # Heavy57 B fresh: bare Decimal(str(...)) counted
+                # respelled/sub-cent line subtotals in the loyalty
+                # pro-rata ratio. Plain cent-exact positive only;
+                # unreadable reads 0 like drifted NaN/negative.
+                amount = _stored_money_value_or_none(value)
+                return amount if amount is not None and amount > 0 else Decimal("0")
 
             _pre_transfer_subtotal = sum(
                 (_line_money(i.subtotal) for i in _src_non_voided), Decimal("0")
@@ -11911,7 +11925,11 @@ class StaffSeatSplitView(APIView):
                 "is_comped": item.is_comped,
             })
             if not item.is_comped:
-                seat_map[seat_num]["subtotal"] += Decimal(str(item.subtotal))
+                # Heavy57 B fresh: bare Decimal(str(...)) billed
+                # respelled/sub-cent seat subtotals, True as 1,
+                # NaN/huge crashed the quantize below. Plain
+                # cent-exact only; unreadable reads 0.
+                seat_map[seat_num]["subtotal"] += _finite_money(item.subtotal)
 
         # Sort: assigned seats first (ascending), unassigned (0) last
         assigned = sorted([s for s in seat_map.values() if s["seat"] > 0], key=lambda s: s["seat"])
@@ -14667,13 +14685,12 @@ def _move_promotion_to_destination(src, dest) -> bool:
     # stacked onto the destination. Only finite positive money
     # moves; a drifted destination amount reads as 0.
     def _move_money(value):
-        if isinstance(value, bool):
-            return Decimal("0")
-        try:
-            amount = Decimal(str(value or "0"))
-        except Exception:
-            return Decimal("0")
-        return amount if amount.is_finite() and amount > 0 else Decimal("0")
+        # Heavy57 B fresh: bare Decimal(str(...)) moved
+        # respelled/sub-cent promotion discounts onto the
+        # destination bill. Plain cent-exact positive only;
+        # unreadable moves/reads 0 (either side).
+        amount = _stored_money_value_or_none(value)
+        return amount if amount is not None and amount > 0 else Decimal("0")
 
     _discount = _move_money(getattr(src, "promotion_discount", 0))
     _dest_discount = _move_money(getattr(dest, "promotion_discount", 0))
@@ -14742,13 +14759,11 @@ def _move_tip_to_destination(src, dest) -> bool:
     # Next18 B carried: same drift rule as the promotion mover --
     # NaN crashed, Infinity moved as a tip.
     def _tip_money(value):
-        if isinstance(value, bool):
-            return Decimal("0")
-        try:
-            amount = Decimal(str(value or "0"))
-        except Exception:
-            return Decimal("0")
-        return amount if amount.is_finite() and amount > 0 else Decimal("0")
+        # Heavy57 B fresh: same respelled/sub-cent move as the
+        # promotion mover above, for the tip. Plain cent-exact
+        # positive only; unreadable moves/reads 0.
+        amount = _stored_money_value_or_none(value)
+        return amount if amount is not None and amount > 0 else Decimal("0")
 
     _tip = _tip_money(getattr(src, "tip_amount", 0))
     _dest_tip = _tip_money(getattr(dest, "tip_amount", 0))
@@ -14998,10 +15013,14 @@ def _restore_redeemed_loyalty_for_emptied_order(order) -> bool:
     if not getattr(order, "customer_id", None):
         return False
     _redeemed = _loyalty_points_int(getattr(order, "redeemed_loyalty_points", 0))
-    try:
-        _discount = Decimal(str(getattr(order, "loyalty_discount", 0) or "0"))
-    except Exception:
-        _discount = Decimal("0")
+    # Heavy57 B fresh: bare Decimal(str(...)) let a respelled/
+    # sub-cent discount-only figure clear itself as restored,
+    # True read as 1, NaN crashed the comparison below. Plain
+    # cent-exact only; unreadable reads 0, so discount-only
+    # drift restores/clears nothing (redeemed points still
+    # restore on their own figure).
+    _discount = _stored_money_value_or_none(
+        getattr(order, "loyalty_discount", 0)) or Decimal("0")
     if _redeemed <= 0 and _discount <= 0:
         return False
     if _redeemed > 0:
@@ -15396,7 +15415,17 @@ def refund_and_cancel_delivery_order(order, tenant_id, allow_failed_picked_up=Fa
             # nothing was captured (the helper returns None — e.g. a
             # PENDING order cancelled before confirm).
             from accounts.wallet_service import reverse_marketplace_commission as _reverse_comm
-            _captured = Decimal(str((locked.commission_captured if locked is not None else order.commission_captured) or "0"))
+            # Heavy57 B fresh: bare Decimal(str(...)) reversed a
+            # respelled/sub-cent captured counter, True as 1,
+            # NaN crashed downstream. Plain cent-exact only;
+            # unreadable raises inside the cancel atomic so the
+            # cancel rolls back for retry instead of stranding
+            # the captured commission.
+            _captured = _stored_money_value_or_none(
+                locked.commission_captured if locked is not None
+                else order.commission_captured)
+            if _captured is None:
+                raise ValueError("money_unreadable")
             _reverse_comm(order, tenant_id=tenant_id, amount=_captured, reason="cancel", reference_suffix="cancel")
 
     try:
@@ -15819,8 +15848,14 @@ class OwnerOrderStatusUpdateView(APIView):
                 # pickup/delivery orders (paid up front at placement, see
                 # OwnerOrderMarkPaidView's PAID semantics) complete normally.
                 if new_status == Order.Status.COMPLETED:
-                    _k2_total = Decimal(str(order.total or "0"))
-                    if _k2_total > Decimal("0") and order.payment_status != Order.PaymentStatus.PAID:
+                    # Heavy57 B fresh: bare Decimal(str(...))
+                    # crashed on NaN/unparseable totals and read
+                    # True/sub-cent as owing. Plain cent-exact
+                    # only; unreadable total fails closed (the
+                    # unpaid-balance refusal), plain <= 0 passes
+                    # as before.
+                    _k2_total = _stored_money_value_or_none(order.total)
+                    if (_k2_total is None or _k2_total > Decimal("0")) and order.payment_status != Order.PaymentStatus.PAID:
                         return Response(
                             {
                                 "detail": "This order still has an unpaid balance. Settle payment before completing it.",
@@ -16192,9 +16227,14 @@ class OwnerOrderStatusUpdateView(APIView):
         if new_status == Order.Status.CANCELLED:
             try:
                 from menu.models import OrderPayment as _OP
+                # Heavy57 B fresh: bare Decimal(str(...)) counted
+                # respelled/sub-cent cash rows in the return-the-
+                # cash warning (NaN swallowed the warning whole).
+                # Plain cent-exact only; unreadable rows read 0.
                 _cash_total = sum(
-                    Decimal(str(p.amount))
-                    for p in _OP.objects.filter(order_id=order.id, method="cash")
+                    (_finite_money(p.amount)
+                     for p in _OP.objects.filter(order_id=order.id, method="cash")),
+                    Decimal("0"),
                 )
                 if _cash_total > Decimal("0"):
                     cash_collected = str(_cash_total)
@@ -16659,8 +16699,14 @@ class OwnerOrderWeightRepriceView(APIView):
                 return Response(
                     {"detail": "Order is in a terminal state and cannot be modified.",
                      "code": "bad_status"}, status=status.HTTP_409_CONFLICT)
+            # Heavy57 B fresh: bare Decimal(str(...)) crashed on
+            # a NaN wallet counter. Plain cent-exact only;
+            # unreadable wallet-paid fails closed (money may
+            # already be taken, so no re-price).
+            _wallet_paid = _stored_money_value_or_none(
+                order.wallet_amount_paid)
             if (order.payment_status == Order.PaymentStatus.PAID
-                    or Decimal(str(order.wallet_amount_paid or "0")) > 0
+                    or _wallet_paid is None or _wallet_paid > 0
                     or order.payments.exists()):
                 return Response(
                     {"detail": "This order already has money taken; re-price "
@@ -16983,7 +17029,7 @@ class OwnerOrderMarkPaidView(APIView):
                     _row = _mp_rows.get(_mp_leg_key(_leg))
                     if _amt is not None:
                         if _row is None or _row.method != _method or \
-                                Decimal(str(_row.amount)) != _amt:
+                                not _stored_money_matches(_row.amount, _amt):
                             _mp_mismatch = True
                     elif _row is not None:
                         _mp_mismatch = True
@@ -18596,9 +18642,23 @@ class StaffPaymentMethodCorrectionView(APIView):
             )
             if locked_order is None:
                 return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
-            _counter = Decimal(str(locked_order.wallet_amount_paid or "0"))
+            # Heavy57 B fresh: bare Decimal(str(...)) credited a
+            # respelled/sub-cent counter/row reversal to the
+            # wallet, True as 1, NaN/huge crashed quantize.
+            # Plain cent-exact only; unreadable refuses 409
+            # money_unreadable before any credit/write.
+            _counter = _stored_money_value_or_none(
+                locked_order.wallet_amount_paid)
+            _payment_amount = _stored_money_value_or_none(
+                locked_payment.amount)
+            if _counter is None or _payment_amount is None:
+                return Response(
+                    {"detail": "Stored payment amount could not be read.",
+                     "code": "money_unreadable"},
+                    status=status.HTTP_409_CONFLICT,
+                )
             _reversal = min(
-                Decimal(str(locked_payment.amount)),
+                _payment_amount,
                 max(Decimal("0"), _counter),
             ).quantize(Decimal("0.01"))
             if _reversal > 0:
@@ -18628,7 +18688,7 @@ class StaffPaymentMethodCorrectionView(APIView):
             # row was already refunded) instead of flipping the full row and
             # booking already-refunded money as till cash.
             update_fields = ["method", "corrected_at", "corrected_by_name"]
-            if _reversal < Decimal(str(locked_payment.amount)):
+            if _reversal < _payment_amount:
                 locked_payment.amount = _reversal
                 update_fields.append("amount")
             if not locked_payment.original_method:
@@ -23340,7 +23400,16 @@ def _validate_wallet_charge_order(order_number, amount, order=None, tenant_id=No
         # the ledger read does: the strict recheck 503s (and the caller
         # reverses the debit), the fail-open request path still degrades
         # to the sync-time check (which now defers via strict too).
-        _outstanding = Decimal(str(order.total or "0")) - _order_collected_net(order, tenant_id, strict=strict)
+        # Heavy57 B fresh: bare Decimal(str(...)) computed the
+        # outstanding from a respelled/sub-cent total, so the
+        # charge fitted a bill never typed plain. Plain
+        # cent-exact only; unreadable raises into the handler
+        # below (strict recheck 503s, request path degrades to
+        # the sync defer, exactly like a read failure).
+        _total = _stored_money_value_or_none(order.total)
+        if _total is None:
+            raise ValueError("money_unreadable")
+        _outstanding = _total - _order_collected_net(order, tenant_id, strict=strict)
     except Exception:
         if strict:
             # R9-13: fail closed in the instant-charge recheck only — the
@@ -23655,7 +23724,7 @@ class OwnerWalletChargeView(APIView):
                     break
                 if (cr.customer_id != int(customer_id)
                         or cr.tenant_id != tenant.id
-                        or Decimal(str(cr.amount)) != amount
+                        or not _stored_money_matches(cr.amount, amount)
                         or (cr.order_number or "") != order_number
                         or (cr.note or "") != note):
                     return Response(
@@ -23747,7 +23816,7 @@ class OwnerWalletChargeView(APIView):
             _existing_tx = None
         if _existing_tx is not None:
             if (_existing_tx.customer_id != _cid
-                    or Decimal(str(_existing_tx.amount)) != amount
+                    or not _stored_money_matches(_existing_tx.amount, amount)
                     or (_existing_tx.reference or "") != order_number
                     or _existing_tx.tenant_id != tenant.id):
                 return Response(
@@ -24038,7 +24107,14 @@ def _sync_charged_request_bills(tenant_id, order_numbers):
                 # R11-M7: strict - a refund-read failure must defer here too
                 # (before this wave _prior_wallet_refunds swallowed it and
                 # the sync applied on the gross figure).
-                _sync_outstanding = Decimal(str(_sync_order.total or "0")) - _order_collected_net(_sync_order, tenant_id, strict=True)
+                # Heavy57 B fresh: same respelled/sub-cent total
+                # as the validate lane; unreadable raises into
+                # the defer below (unsynced, retried), never
+                # applies against a reinterpreted bill.
+                _sync_total = _stored_money_value_or_none(_sync_order.total)
+                if _sync_total is None:
+                    raise ValueError("money_unreadable")
+                _sync_outstanding = _sync_total - _order_collected_net(_sync_order, tenant_id, strict=True)
             except Exception:
                 # R10 M4: fail CLOSED — an unreadable outstanding is a
                 # distinct skip, NOT a pass. The old fall-through left
@@ -25864,7 +25940,7 @@ class DrawerTransactionView(APIView):
             # exact retry after close (or into a new session) must
             # replay the recorded movement, not mismatch/404.
             if (existing.kind != kind
-                    or Decimal(str(existing.amount)) != amount
+                    or not _stored_money_matches(existing.amount, amount)
                     or (existing.reason or "") != reason):
                 return Response(
                     {"detail": "Idempotency key was used for a "

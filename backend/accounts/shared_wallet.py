@@ -100,6 +100,42 @@ def _amount(value):
         raise WalletError("invalid amount") from None
 
 
+def _stored_balance_value(value):
+    """Stored customer wallet balance read, or None unreadable.
+
+    Heavy57 B fresh (heavy56-B residual): the counter-top-up
+    cap check read cust.wallet_balance with bare
+    Decimal(str(...)), so respelled/sub-cent stored text
+    coerced into the cap figure and NaN crashed the
+    comparison. Plain cent-exact decimal text only for
+    strings; stored Decimal/int/float unchanged, None/""
+    reads 0, unreadable returns None so the cap fails closed.
+    Wallet OFF incl. legacy -- code lane only.
+    """
+    if value is None or value == "":
+        return Decimal("0")
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, Decimal)):
+        return None
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+            return None
+        try:
+            amount = Decimal(value.strip())
+            if amount != amount.quantize(CENT):
+                return None
+        except Exception:
+            return None
+        return amount
+    try:
+        amount = Decimal(str(value))
+    except Exception:
+        return None
+    if not amount.is_finite() or abs(amount) >= Decimal("1000000000000"):
+        return None
+    return amount
+
+
 def _require_enabled():
     if not shared_flag_enabled():
         raise WalletError("shared wallet is disabled (license gate)")
@@ -327,7 +363,8 @@ def counter_topup(*, tenant_id, customer_id, amount, actor_user_id=None,
     cust = Customer.objects.select_for_update().get(pk=customer_id)
     if cust.is_suspended:
         raise WalletError("account suspended")
-    if Decimal(str(cust.wallet_balance)) + amount > _cfg("SHARED_WALLET_MAX_BALANCE_MAD", "5000"):
+    _balance = _stored_balance_value(cust.wallet_balance)
+    if _balance is None or _balance + amount > _cfg("SHARED_WALLET_MAX_BALANCE_MAD", "5000"):
         # Idempotent replay of an already-posted top-up must not trip cap.
         if not SharedWalletEntry.objects.filter(group_key=idempotency_key).exists():
             raise WalletError("wallet balance cap exceeded")
