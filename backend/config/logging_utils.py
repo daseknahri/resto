@@ -402,6 +402,16 @@ _ASSIGNMENT_MARKERS = (
     "bic", "routing", "imsi", "mac", "puk", "maiden",
     "birthplace", "security", "backupcode", "recoverycode",
     "sortcode",
+    # Heavy59-D: bearer-routing + special-category/financial
+    # names canonicalise too, so a respelled webhook /
+    # diagnosis / credit_score assignment anchors.
+    "webhook", "subscription", "referral", "promo", "cursor",
+    "search", "nonce", "forwarded", "endpoint", "callback",
+    "redirect", "diagnosis", "medical", "blood", "allergy",
+    "disability", "biometric", "voiceprint", "retina",
+    "iris", "wage", "income", "credit", "debt", "loan",
+    "mortgage", "pension", "religion", "ethnicity", "race",
+    "gender", "orientation", "political",
 )
 
 
@@ -571,6 +581,16 @@ _SENSITIVE_KEY_MARKERS = (
     # Heavy57-D: licence/license query keys logged verbatim
     # (sentry dict lane already judged them).
     "licence", "license",
+    # Heavy59-D: special-category / financial-standing query
+    # keys logged verbatim (diagnosis/medical/biometric/
+    # credit_score/wage/religion...); long unambiguous names
+    # substring-matched, short ones part-matched below so
+    # grace/trace/research/credited stay readable.
+    "diagnosis", "medical", "allergy", "allergies",
+    "disability", "biometric", "voiceprint", "retina",
+    "income", "mortgage", "pension", "religion",
+    "religious", "ethnicity", "gender", "orientation",
+    "political",
 )
 
 # Heavy43-D: part-matched query keys (substring would over-hit:
@@ -590,6 +610,12 @@ _SENSITIVE_QUERY_PARTS = frozenset({
     "ssn", "tax", "vat", "ice", "cnss", "patente", "rc",
     "swift", "bic", "routing", "imsi", "mac", "puk", "maiden",
     "birthplace", "security",
+    # Heavy59-D: short special-category/financial parts
+    # (blood_type, wage_amount, debt, loan, race, iris) and
+    # bearer-routing parts substring would over-hit
+    # (research/promote/grace stay readable).
+    "blood", "wage", "credit", "debt", "loan", "race", "iris",
+    "promo", "search", "nonce",
 })
 
 

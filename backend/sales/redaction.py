@@ -48,6 +48,10 @@ _ANCHORED_TOKEN_RE = re.compile(
     # Heavy58-D: fiscal/bank/identity assignments, part-guarded
     # like name (price=/taxi=/machine= values stay readable).
     r"(?<![A-Za-z0-9])(?:ssn|tax|vat|ice|cnss|patente|rc|swift|bic|routing|imsi|mac|puk|maiden|birthplace|security)|"
+    # Heavy59-D: bearer-routing + special-category/financial
+    # assignments, part-guarded like name (credited=/
+    # research=/grace= values stay readable).
+    r"(?<![A-Za-z0-9])(?:webhook|subscription|referral|promo|cursor|search|nonce|forwarded|endpoint|callback|redirect|diagnosis|medical|blood|allergy|allergies|disability|biometric|voiceprint|retina|iris|wage|income|credit|debt|loan|mortgage|pension|religion|religious|ethnicity|race|gender|orientation|political)|"
     # name only as its own/compound part -- filename=/
     # hostname= values stay readable (no \b anchor here).
     r"(?<![A-Za-z0-9])name|cin|dob)"
@@ -102,7 +106,10 @@ _XML_SECRET_RE = re.compile(
     r"phone|email|whatsapp|address|iban|passport|name|"
     r"cin|dob|lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social|"
     # Heavy58-D: fiscal/bank/identity XML, compound suffix too.
-    r"ssn|tax|vat|ice|cnss|patente|rc|swift|bic|routing|imsi|mac|puk|maiden|birthplace|security|sort|recovery|backup)"
+    r"ssn|tax|vat|ice|cnss|patente|rc|swift|bic|routing|imsi|mac|puk|maiden|birthplace|security|sort|recovery|backup|"
+    # Heavy59-D: bearer-routing + special-category/financial
+    # XML, compound suffix too.
+    r"webhook|subscription|referral|promo|cursor|search|nonce|forwarded|endpoint|callback|redirect|diagnosis|medical|blood|allergy|allergies|disability|biometric|voiceprint|retina|iris|wage|income|credit|debt|loan|mortgage|pension|religion|religious|ethnicity|race|gender|orientation|political)"
     r"(?:[_.-][A-Za-z0-9]+)*>"
     r"(?:<!\[CDATA\[)?)([^<\s]{4,})(?:\]\]>)?(</)")
 # Heavy49-D: space/is/dash assignment forms beyond token-space
@@ -117,7 +124,11 @@ _SECRET_SPACE_RE = re.compile(
     # Heavy58-D: fiscal/bank/identity space forms + compounds.
     r"ssn|cnss|patente|bic|imsi|maiden|birthplace|"
     r"(?:tax|vat|ice|rc|swift|routing|mac|puk|security|sort|"
-    r"recovery|backup)(?:[_.-][A-Za-z0-9]+)*)\s+(?:is\s+|-\s+)?)"
+    r"recovery|backup)(?:[_.-][A-Za-z0-9]+)*|"
+    # Heavy59-D: bearer-routing + special-category/financial
+    # space forms + compounds.
+    r"(?:webhook|subscription|referral|promo|cursor|search|nonce|forwarded|endpoint|callback|redirect|diagnosis|medical|blood|allergy|allergies|disability|biometric|voiceprint|retina|iris|wage|income|credit|debt|loan|mortgage|pension|religion|religious|ethnicity|race|gender|orientation|political)(?![A-Za-z0-9])"
+    r"(?:[_.-][A-Za-z0-9]+)*)\s+(?:is\s+|-\s+)?)"
     r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
     r"([A-Za-z0-9_.-]{6,})")
 
@@ -300,6 +311,22 @@ def redact_tokens_in(value):
                 "rc", "swift", "bic", "routing", "sort",
                 "imsi", "mac", "puk", "maiden", "birthplace",
                 "security", "backup", "recovery",
+                # Heavy59-D: bearer-routing (webhook/
+                # subscription/referral/promo/cursor/search/
+                # nonce/forwarded/endpoint/callback/
+                # redirect) + special-category/financial
+                # dict parts stored raw in audit metadata.
+                "webhook", "subscription", "referral",
+                "promo", "cursor", "search", "nonce",
+                "forwarded", "endpoint", "callback",
+                "redirect",
+                "diagnosis", "medical", "blood", "allergy",
+                "allergies", "disability", "biometric",
+                "voiceprint", "retina", "iris", "wage",
+                "income", "credit", "debt", "loan",
+                "mortgage", "pension", "religion",
+                "religious", "ethnicity", "race", "gender",
+                "orientation", "political",
             }
             _parts = []
             for v in fold_key_variants(key, leet=True):
@@ -329,7 +356,20 @@ def redact_tokens_in(value):
                         # master/recovery/hmac/digest keys.
                         "passkey", "seedphrase", "mnemonic",
                         "masterkey", "recoverykey", "hmac",
-                        "digest"))):
+                        "digest",
+                        # Heavy59-D: joined bearer-routing /
+                        # special-category spellings
+                        # (webhookurl, diagnosiscode) stored
+                        # raw; short names stay part-matched.
+                        "webhook", "subscription", "referral",
+                        "cursor", "forwarded", "endpoint",
+                        "callback", "redirect", "diagnosis",
+                        "medical", "allergy", "disability",
+                        "biometric", "voiceprint", "retina",
+                        "income", "mortgage",
+                        "pension", "religion", "ethnicity",
+                        "gender", "orientation",
+                        "political"))):
                 out[key] = (mask_secret(item)
                             if isinstance(item, str)
                             else mask_secret(str(item))

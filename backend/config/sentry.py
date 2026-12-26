@@ -45,6 +45,17 @@ _SENSITIVE_KEY_FRAGMENTS = (
     "recovery_key", "hmac", "digest",
     # Heavy43-D: whats_app compacted is whatsapp (see compact check).
     "whatsapp",
+    # Heavy59-D: bearer-routing + special-category/financial
+    # fragments (webhook/subscription/diagnosis/medical/
+    # biometric/credit/religion keys rode verbatim; log
+    # query already judged the routing family). Short names
+    # are part-matched below (grace/research/credited stay).
+    "webhook", "subscription", "referral", "cursor",
+    "forwarded", "diagnosis", "medical", "allergy",
+    "allergies", "disability", "biometric", "voiceprint",
+    "retina", "income", "mortgage", "pension",
+    "religion", "religious", "ethnicity", "gender",
+    "orientation", "political",
 )
 # Heavy51-D: quoted-local ("alice smith"@...), IP-literal
 # (alice@[192.168.1.1]) and unicode local/domain emails rode
@@ -158,6 +169,11 @@ _SECRET_ASSIGN_RE = re.compile(
     r"ssn|tax|vat|ice|cnss|patente|rc|swift|bic|routing|imsi|"
     r"mac|puk|maiden|birthplace|security|sort[_.-]?code|"
     r"recovery[_.-]?code|"
+    # Heavy59-D: bearer-routing + special-category/financial
+    # assignments (webhook=/diagnosis=/credit_score=...)
+    # rode verbatim; suffix group boundary-guards the bare
+    # names so credited/research/grace stay readable.
+    r"webhook|subscription|referral|promo|cursor|search|nonce|forwarded|endpoint|callback|redirect|diagnosis|medical|blood|allergy|allergies|disability|biometric|voiceprint|retina|iris|wage|income|credit|debt|loan|mortgage|pension|religion|religious|ethnicity|race|gender|orientation|political|"
     # Heavy49-D: session_id/sessionid, cookie/set-cookie,
     # csrfmiddlewaretoken, id_token and secret_access_key
     # assignments rode verbatim -- no alternative anchored them.
@@ -190,7 +206,10 @@ _XML_SECRET_RE = re.compile(
     r"lat|lng|gps|city|street|town|postal|zip|tel|mobile|msisdn|imei|cvv|cvc|card|salary|birth|licence|license|account|wallet|device|fingerprint|customer|guest|driver|location|coords|coord|bank|national|social|"
     # Heavy58-D: fiscal/bank/identity XML elements, compound
     # suffix included (<tax_id>, <security_answer>).
-    r"ssn|tax|vat|ice|cnss|patente|rc|swift|bic|routing|imsi|mac|puk|maiden|birthplace|security|sort|recovery|backup)"
+    r"ssn|tax|vat|ice|cnss|patente|rc|swift|bic|routing|imsi|mac|puk|maiden|birthplace|security|sort|recovery|backup|"
+    # Heavy59-D: bearer-routing + special-category/financial
+    # XML elements, compound suffix included.
+    r"webhook|subscription|referral|promo|cursor|search|nonce|forwarded|endpoint|callback|redirect|diagnosis|medical|blood|allergy|allergies|disability|biometric|voiceprint|retina|iris|wage|income|credit|debt|loan|mortgage|pension|religion|religious|ethnicity|race|gender|orientation|political)"
     r"(?:[_.-][A-Za-z0-9]+)*>"
     r"(?:<!\[CDATA\[)?)"
     r"([^<\s]{4,})(?:\]\]>)?(</)")
@@ -227,7 +246,11 @@ _SECRET_SPACE_RE = re.compile(
     # included (tax_id <v>, security_answer <v>).
     r"ssn|cnss|patente|bic|imsi|maiden|birthplace|"
     r"(?:tax|vat|ice|rc|swift|routing|mac|puk|security|sort|"
-    r"recovery|backup)(?:[_.-][A-Za-z0-9]+)*)"
+    r"recovery|backup)(?:[_.-][A-Za-z0-9]+)*|"
+    # Heavy59-D: bearer-routing + special-category/financial
+    # space forms, compounds included.
+    r"(?:webhook|subscription|referral|promo|cursor|search|nonce|forwarded|endpoint|callback|redirect|diagnosis|medical|blood|allergy|allergies|disability|biometric|voiceprint|retina|iris|wage|income|credit|debt|loan|mortgage|pension|religion|religious|ethnicity|race|gender|orientation|political)(?![A-Za-z0-9])"
+    r"(?:[_.-][A-Za-z0-9]+)*)"
     r"(\s+(?:is\s+|-\s+)?)"
     r"(?=[A-Za-z0-9_.-]*\d)(?=[A-Za-z0-9_.-]*[A-Za-z])"
     r"([A-Za-z0-9_.-]{6,})")
@@ -269,6 +292,19 @@ _SENSITIVE_KEY_PARTS = frozenset({
     "ssn", "tax", "vat", "ice", "cnss", "patente", "rc",
     "swift", "bic", "routing", "sort", "imsi", "mac", "puk",
     "maiden", "birthplace", "security", "backup", "recovery",
+    # Heavy59-D: bearer-routing parts (promo/search/nonce
+    # substring would over-hit research/promote) and short
+    # special-category/financial parts (blood/wage/debt/
+    # loan/race/iris). endpoint/callback/redirect exact
+    # keys stay URL-scrubbed by design above.
+    "webhook", "subscription", "referral", "promo",
+    "cursor", "search", "nonce", "forwarded",
+    "diagnosis", "medical", "blood", "allergy", "allergies",
+    "disability", "biometric", "voiceprint", "retina",
+    "iris", "wage", "income", "credit", "debt", "loan",
+    "mortgage", "pension", "religion", "religious",
+    "ethnicity", "race", "gender", "orientation",
+    "political",
 })
 
 

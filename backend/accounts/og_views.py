@@ -206,6 +206,18 @@ class OGView(View):
                 "security_answer", "security_question",
                 "backup_code", "recovery_code", "rc_number",
                 "ssn",
+                # Heavy59-D: special-category / financial /
+                # bearer-routing params rode into the
+                # public-cached canonical. Compound/long
+                # fragments only -- bare wage/debt/race are
+                # exact-matched below so grace= survives.
+                "diagnosis", "medical", "blood_type",
+                "allergy", "allergies", "disability",
+                "biometric", "voiceprint", "retina", "iris",
+                "income", "credit_score", "mortgage", "pension",
+                "religion", "religious", "ethnicity",
+                "gender", "orientation", "political",
+                "callback", "redirect", "forwarded",
             )
             # Heavy46-D: pipe-joined params hid inside the
             # previous value (log-scrub parity, heavy43-D).
@@ -244,7 +256,12 @@ class OGView(View):
                                    "cnss", "patente", "swift",
                                    "bic", "routing", "imsi",
                                    "puk", "maiden",
-                                   "birthplace", "ssn"):
+                                   "birthplace", "ssn",
+                                   # Heavy59-D bare names
+                                   "wage", "debt", "loan",
+                                   "race", "blood", "promo",
+                                   "search", "nonce",
+                                   "cursor"):
                         return True
                     if any(f in lowered for f in _drop_fragments):
                         return True
