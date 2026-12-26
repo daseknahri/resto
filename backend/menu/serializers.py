@@ -219,6 +219,9 @@ class SuperCategorySerializer(LocalizedContentMixin, StrictModelSerializer):
         # keeps it for editing.
         if not self.context.get("can_preview"):
             data["disabled_note"] = ""
+            # Heavy59-C: category_count counts unpublished rows
+            # too; it is an owner builder figure, not public.
+            data["category_count"] = None
         return data
 
 
@@ -1327,6 +1330,10 @@ class CategorySerializer(LocalizedContentMixin, StrictModelSerializer):
             data["station"] = ""
             data["course"] = 0
             data["tva_rate"] = None
+            # Heavy59-C: dish_count counts unpublished/medicine
+            # rows too (owner delete-dialog figure); public
+            # catalogue must not leak the hidden-row count.
+            data["dish_count"] = None
         return data
 
 
