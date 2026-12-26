@@ -8480,6 +8480,21 @@ class StaffCompOrderItemView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # Next90 A fresh (next89 residual): comp reason was
+        # str()-coerced and truncated [:300] into the audited
+        # comp_reason. Real text within cap only, refused
+        # before any lookup/mutation; absent/blank keeps the
+        # existing reason_required refusal below.
+        _raw_comp_reason = request.data.get("reason")
+        if _raw_comp_reason is not None and (
+                not isinstance(_raw_comp_reason, str)
+                or len(_raw_comp_reason) > 300):
+            return Response(
+                {"detail": "reason must be text of 300 "
+                           "characters or fewer.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         order = Order.objects.prefetch_related("items").filter(pk=order_id).first()
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
@@ -8530,7 +8545,7 @@ class StaffCompOrderItemView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        reason = str(request.data.get("reason") or "").strip()[:300]
+        reason = (_raw_comp_reason or "").strip()
         if not reason:
             return Response({"detail": "A reason is required.", "code": "reason_required"},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -19400,14 +19415,39 @@ class OwnerCustomerLoyaltyGrantView(APIView):
     _MAX_DELTA = 100_000   # sanity cap per single grant
 
     def post(self, request, customer_id, *args, **kwargs):
+        # Next90 A fresh: delta int() respelled text ("1_0"
+        # granted 10, True granted 1, 4.9 truncated to 4) and
+        # the audited reason was str()-coerced/truncated
+        # [:500]. Plain delta / real text within cap only,
+        # refused before any lookup/mutation.
         raw_delta = request.data.get("delta")
-        try:
-            delta = int(raw_delta)
-        except (TypeError, ValueError):
+        if isinstance(raw_delta, str):
+            _delta_text = raw_delta.strip()
+            _delta_body = _delta_text[1:] \
+                if _delta_text[:1] == "-" else _delta_text
+            if not _delta_text.isascii() \
+                    or not _delta_body.isdigit():
+                return Response(
+                    {"detail": "'delta' must be an integer.", "code": "invalid_delta"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            raw_delta = int(_delta_text)
+        if isinstance(raw_delta, bool) \
+                or not isinstance(raw_delta, int):
             return Response(
                 {"detail": "'delta' must be an integer.", "code": "invalid_delta"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        delta = raw_delta
+        _raw_grant_reason = request.data.get("reason")
+        if _raw_grant_reason is not None and (
+                not isinstance(_raw_grant_reason, str)
+                or len(_raw_grant_reason) > 500):
+            return Response(
+                {"detail": "reason must be text of 500 "
+                           "characters or fewer.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
         if abs(delta) > self._MAX_DELTA:
             return Response(
                 {"detail": f"Adjustment magnitude exceeds the per-call cap of {self._MAX_DELTA} points."},
@@ -19416,7 +19456,7 @@ class OwnerCustomerLoyaltyGrantView(APIView):
 
         # R7-26: the reason is part of the audit row — read it (it used to be
         # documented but never read), plus the acting user for the actor fields.
-        reason = str(request.data.get("reason") or "")[:500]
+        reason = _raw_grant_reason or ""
         _actor_user_id = None
         _actor_name = ""
         _user = getattr(request, "user", None)
