@@ -6001,7 +6001,7 @@ def _plain_min_rating(raw):
     return repr(float(text))
 
 
-def _plain_coord(raw):
+def _plain_coord(raw, lo, hi):
     """Next81 C fresh (next80 residual): ?lat=&lng= were parsed
     with raw float(), so respelled text (+35.7, 035.7, 35_7,
     Arabic-Indic digits, 3.57e1, inf, nan, .5, 35.) distance-
@@ -6010,7 +6010,13 @@ def _plain_coord(raw):
     only (optional leading "-", digits, optional fraction, no
     sign/leading-zero respelling); returns the canonical repr
     string for the cache key, or None. Plain forms still
-    canonicalise ("35.70" == "35.7")."""
+    canonicalise ("35.70" == "35.7").
+    Next82 C fresh (next81 residual): plain out-of-range text
+    ("999", lat "90.1", lng "181") still distance-sorted and
+    minted its own cache lane -- coordinates that cannot exist
+    (the _parse_coord sibling doors already refuse out-of-range).
+    Plain value must lie within [lo, hi] (lat [-90, 90], lng
+    [-180, 180]); boundaries still sort."""
     text = (raw or "").strip() if isinstance(raw, str) else ""
     if not text or len(text) > 20:
         return None
@@ -6023,7 +6029,10 @@ def _plain_coord(raw):
     if dot and (not frac_part.isascii()
                 or not frac_part.isdigit()):
         return None
-    return repr(float(text))
+    _value = float(text)
+    if not lo <= _value <= hi:
+        return None
+    return repr(_value)
 
 
 def _public_list_cache_key(prefix, request):
@@ -6057,8 +6066,8 @@ def _public_list_cache_key(prefix, request):
         fulfillment = ""
     # Next81 C: only plain decimal text keys the distance lane;
     # respelled text reads as no coordinates (see below).
-    lat = _plain_coord(raw.get("lat")) or ""
-    lng = _plain_coord(raw.get("lng")) or ""
+    lat = _plain_coord(raw.get("lat"), -90, 90) or ""
+    lng = _plain_coord(raw.get("lng"), -180, 180) or ""
     if not lat or not lng:
         lat = lng = ""
     tags = ",".join(sorted({t.strip().lower() for t in (raw.get("tags") or "").split(",") if t.strip()}))
@@ -6252,8 +6261,8 @@ class MarketplaceView(APIView):
         # Next81 C: plain decimal text only (see _plain_coord);
         # respelled/garbage text reads as no coordinates, like
         # other garbage marketplace params.
-        _plain_lat = _plain_coord(lat_raw)
-        _plain_lng = _plain_coord(lng_raw)
+        _plain_lat = _plain_coord(lat_raw, -90, 90)
+        _plain_lng = _plain_coord(lng_raw, -180, 180)
         if _plain_lat is not None and _plain_lng is not None:
             user_lat = float(_plain_lat)
             user_lng = float(_plain_lng)
