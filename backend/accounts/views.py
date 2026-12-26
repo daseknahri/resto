@@ -1971,10 +1971,36 @@ class CustomerClaimOrderView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        restaurant_slug = (
-            request.data.get("restaurant") or request.data.get("tenant_slug") or ""
-        ).strip().lower()
-        order_number = str(request.data.get("order_number") or "").strip()[:20]
+        # Next93 B fresh: a non-string restaurant slug
+        # crashed .strip() as a 500 and order_number was
+        # str()-coerced/truncated [:20], so a number or an
+        # overlong value sharing a 20-char prefix could
+        # claim that order. Real text within cap only,
+        # refused before any lookup/mutation.
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object.",
+                 "code": "bad_body"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_slug = (request.data.get("restaurant")
+                     or request.data.get("tenant_slug"))
+        if _raw_slug is not None and not isinstance(
+                _raw_slug, str):
+            return Response(
+                {"detail": "restaurant must be text.",
+                 "code": "bad_restaurant"},
+                status=status.HTTP_400_BAD_REQUEST)
+        restaurant_slug = (_raw_slug or "").strip().lower()
+        _raw_order_number = request.data.get("order_number")
+        if _raw_order_number is not None and (
+                not isinstance(_raw_order_number, str)
+                or len(_raw_order_number.strip()) > 20):
+            return Response(
+                {"detail": "order_number must be text of 20 "
+                           "characters or fewer.",
+                 "code": "bad_order_number"},
+                status=status.HTTP_400_BAD_REQUEST)
+        order_number = (_raw_order_number or "").strip()
         if not restaurant_slug or not order_number:
             return Response(
                 {"detail": "restaurant and order_number are required.", "code": "missing_fields"},
