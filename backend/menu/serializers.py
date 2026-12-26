@@ -1453,16 +1453,11 @@ class HappyHourSerializer(StrictModelSerializer):
         if not isinstance(value, list) or len(value) == 0:
             raise serializers.ValidationError("days must be a non-empty list.")
         for d in value:
-<<<<<<< HEAD
-            # Heavy40-D: True is an int -- [True] stored as Monday.
+            # Heavy40-D / next78-A (identical guard, unioned at
+            # heavy56 integrate): True is an int -- [True] stored
+            # as a weekday. Real ints only.
             if (isinstance(d, bool) or not isinstance(d, int)
                     or d < 0 or d > 6):
-=======
-            # Next78 A: bool is an int subclass -- True passed
-            # as Tuesday. Real ints only.
-            if isinstance(d, bool) or not isinstance(d, int) \
-                    or d < 0 or d > 6:
->>>>>>> 055db4bbc55a909da558f6929381fbdc6449c8e3
                 raise serializers.ValidationError("Each day must be an integer 0–6.")
         if len(set(value)) != len(value):
             raise serializers.ValidationError("days must not contain duplicates.")
