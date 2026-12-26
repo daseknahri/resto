@@ -51,6 +51,26 @@ def _parse_pay_amount(raw_amount):
     return amount
 
 
+def _strict_idempotency_key(request):
+    """Next84 B fresh (next83 residual): both table-session pay
+    doors str()-coerced the client key and truncated it to 96
+    before pay_session lookup/store, so distinct keys sharing a
+    96-char prefix collapsed into one replay lane on a money door
+    (checkout/staff/owner doors already refuse overlong/non-string
+    hard). Refuse non-string/overlong hard, before pay_session.
+    Returns (key, error_response)."""
+    raw = request.data.get("idempotency_key")
+    if raw is not None and (not isinstance(raw, str)
+                            or len(raw) > 96):
+        return None, Response(
+            {"detail": "idempotency_key must be text of 96 "
+                       "characters or fewer.",
+             "code": "bad_idempotency_key"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return raw or None, None
+
+
 def _err(exc: svc.SessionError):
     return Response({"detail": exc.detail, "code": exc.code}, status=exc.http_status)
 
@@ -383,6 +403,9 @@ class StaffTableSessionPayView(APIView):
                 return Response({"detail": "amount must be a decimal.",
                                  "code": "bad_amount"},
                                 status=status.HTTP_400_BAD_REQUEST)
+        _idem_key, _idem_err = _strict_idempotency_key(request)
+        if _idem_err is not None:
+            return _idem_err
         try:
             payment, _after = svc.pay_session(
                 session,
@@ -395,7 +418,7 @@ class StaffTableSessionPayView(APIView):
                 customer_id=None,
                 recorded_by_user_id=request.user.id,
                 recorded_by_name=getattr(request.user, "name", "") or "",
-                idempotency_key=str(request.data.get("idempotency_key") or "")[:96] or None,
+                idempotency_key=_idem_key,
                 tenant_id=getattr(getattr(request, "tenant", None), "id", None),
                 note=str(request.data.get("note") or ""),
             )
@@ -566,6 +589,9 @@ class GuestTableSessionActionView(APIView):
                     {"detail": "Sign in to pay by wallet, or pay the waiter.",
                      "code": "sign_in_required"},
                     status=status.HTTP_403_FORBIDDEN)
+            _idem_key, _idem_err = _strict_idempotency_key(request)
+            if _idem_err is not None:
+                return _idem_err
             raw_amount = request.data.get("amount")
             amount = _parse_pay_amount(raw_amount)
             payment, _ = svc.pay_session(
@@ -575,7 +601,7 @@ class GuestTableSessionActionView(APIView):
                 item_ids=request.data.get("item_ids"),
                 shares=request.data.get("shares"),
                 customer_id=customer.pk,
-                idempotency_key=str(request.data.get("idempotency_key") or "")[:96] or None,
+                idempotency_key=_idem_key,
                 tenant_id=getattr(getattr(request, "tenant", None), "id", None),
             )
             session.refresh_from_db()
