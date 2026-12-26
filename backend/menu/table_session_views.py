@@ -71,6 +71,23 @@ def _strict_idempotency_key(request):
     return raw or None, None
 
 
+def _bad_text(request, field, cap=None):
+    """Next91 B fresh (next90 residual): table-session text
+    lanes str()-coerced garbage (a list reason/note stored as
+    "['x']") and overlong note/split_key truncated in the
+    service or overflowed the column. Real text within cap
+    only; returns the 400 Response or None."""
+    raw = request.data.get(field)
+    if raw is not None and (not isinstance(raw, str)
+                            or (cap is not None and len(raw) > cap)):
+        detail = (f"{field} must be text of {cap} characters "
+                  f"or fewer." if cap is not None
+                  else f"{field} must be text.")
+        return Response({"detail": detail, "code": f"bad_{field}"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
 def _err(exc: svc.SessionError):
     return Response({"detail": exc.detail, "code": exc.code}, status=exc.http_status)
 
@@ -242,13 +259,17 @@ class StaffRoundConfirmView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
+        if self.action != "confirm":
+            _bad = _bad_text(request, "reason", 300)
+            if _bad is not None:
+                return _bad
         try:
             if self.action == "confirm":
                 svc.confirm_round(order, waiter_user_id=request.user.id)
             else:
                 svc.reject_round(
                     order, waiter_user_id=request.user.id,
-                    reason=str(request.data.get("reason") or ""),
+                    reason=request.data.get("reason") or "",
                     tenant_id=getattr(getattr(request, "tenant", None), "id", None))
         except svc.SessionError as exc:
             return _err(exc)
@@ -298,10 +319,14 @@ class StaffTableSessionActionView(APIView):
                         {"detail": "Manager PIN/permission required.",
                          "code": "manager_required"},
                         status=status.HTTP_403_FORBIDDEN)
+                for _field, _cap in (("reason", 300), ("note", 300)):
+                    _bad = _bad_text(request, _field, _cap)
+                    if _bad is not None:
+                        return _bad
                 session = svc.force_close(
                     session, manager_user_id=user.id,
-                    reason=str(request.data.get("reason") or ""),
-                    note=str(request.data.get("note") or ""),
+                    reason=request.data.get("reason") or "",
+                    note=request.data.get("note") or "",
                     tenant_id=getattr(
                         getattr(request, "tenant", None), "id", None),
                 )
@@ -385,7 +410,13 @@ class StaffTableSessionPayView(APIView):
         denied = _table_denied(request, session.table)
         if denied:
             return denied
-        if str(request.data.get("method") or "").lower() == "wallet":
+        for _field, _cap in (("method", None),
+                             ("split_mode", None),
+                             ("split_key", 80), ("note", 120)):
+            _bad = _bad_text(request, _field, _cap)
+            if _bad is not None:
+                return _bad
+        if (request.data.get("method") or "").lower() == "wallet":
             # Staff must never debit a wallet by customer_id alone (no
             # customer consent proof). Signed guest pays from their phone;
             # waiter takes cash/card.
@@ -409,10 +440,10 @@ class StaffTableSessionPayView(APIView):
         try:
             payment, _after = svc.pay_session(
                 session,
-                method=str(request.data.get("method") or "").lower(),
+                method=(request.data.get("method") or "").lower(),
                 amount=amount,
-                split_mode=str(request.data.get("split_mode") or "full"),
-                split_key=str(request.data.get("split_key") or ""),
+                split_mode=request.data.get("split_mode") or "full",
+                split_key=request.data.get("split_key") or "",
                 item_ids=request.data.get("item_ids"),
                 shares=request.data.get("shares"),
                 customer_id=None,
@@ -420,7 +451,7 @@ class StaffTableSessionPayView(APIView):
                 recorded_by_name=getattr(request.user, "name", "") or "",
                 idempotency_key=_idem_key,
                 tenant_id=getattr(getattr(request, "tenant", None), "id", None),
-                note=str(request.data.get("note") or ""),
+                note=request.data.get("note") or "",
             )
         except svc.SessionError as exc:
             return _err(exc)
@@ -570,6 +601,12 @@ class GuestTableSessionActionView(APIView):
         if action not in ("ask-bill", "pay-wallet"):
             return Response({"detail": "Unknown action.", "code": "bad_action"},
                             status=status.HTTP_400_BAD_REQUEST)
+        if action == "pay-wallet":
+            for _field, _cap in (("split_mode", None),
+                                 ("split_key", 80)):
+                _bad = _bad_text(request, _field, _cap)
+                if _bad is not None:
+                    return _bad
         table = TableLink.objects.filter(slug=table_slug, is_active=True).first()
         session = svc.live_session_for_table(table.pk) if table else None
         customer = customer_or_none(request)
@@ -596,8 +633,8 @@ class GuestTableSessionActionView(APIView):
             amount = _parse_pay_amount(raw_amount)
             payment, _ = svc.pay_session(
                 session, method="wallet", amount=amount,
-                split_mode=str(request.data.get("split_mode") or "full"),
-                split_key=str(request.data.get("split_key") or ""),
+                split_mode=request.data.get("split_mode") or "full",
+                split_key=request.data.get("split_key") or "",
                 item_ids=request.data.get("item_ids"),
                 shares=request.data.get("shares"),
                 customer_id=customer.pk,

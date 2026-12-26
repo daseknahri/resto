@@ -45,7 +45,19 @@ class StaffChatView(APIView):
         return Response({"results": [_serialize(m) for m in msgs]})
 
     def post(self, request):
-        body = str(request.data.get("body") or "").strip()[:1000]
+        # Next91 B fresh (next90 residual): chat body was
+        # str()-coerced/truncated [:1000] into the persisted
+        # staff message. Real text within cap only, refused
+        # before any create/broadcast; empty unchanged.
+        _raw_body = request.data.get("body")
+        if _raw_body is not None and (
+                not isinstance(_raw_body, str)
+                or len(_raw_body) > 1000):
+            return Response(
+                {"detail": "body must be text of 1000 "
+                           "characters or fewer.",
+                 "code": "bad_body"}, status=400)
+        body = (_raw_body or "").strip()
         if not body:
             return Response({"detail": "Message is empty.", "code": "empty"}, status=400)
         user = request.user
