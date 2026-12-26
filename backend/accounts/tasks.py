@@ -130,15 +130,38 @@ _inline_executor = ThreadPoolExecutor(
 # (int / str) EXCEPT a wallet ``amount`` Decimal, which JSON can't round-trip — so
 # Decimals are tagged on encode and rebuilt on decode, preserving the exact value.
 
+_PLAIN_DECIMAL_RE = None
+
+
+def _plain_cent_decimal(text):
+    """Heavy59-B: stored outbox decimal text, plain cent-exact
+    only. Encode writes str(Decimal) of a wallet amount; a
+    respelled (1e2 / padded / underscored), sub-cent, non-finite,
+    bool or huge stored value must fail closed at decode instead
+    of reaching the re-dispatched task as a live amount."""
+    global _PLAIN_DECIMAL_RE
+    if _PLAIN_DECIMAL_RE is None:
+        import re as _re
+        _PLAIN_DECIMAL_RE = _re.compile(r"[+-]?[0-9]+(\.[0-9]{1,2})?\Z")
+    if not isinstance(text, str) or not _PLAIN_DECIMAL_RE.fullmatch(text):
+        raise ValueError("outbox decimal is not plain cent-exact text")
+    value = Decimal(text)
+    if abs(value) > Decimal("999999999999.99"):
+        raise ValueError("outbox decimal out of range")
+    return value
+
+
 def _encode_arg(value):
     if isinstance(value, Decimal):
+        # Heavy59-B: never persist a decimal decode would refuse.
+        _plain_cent_decimal(str(value))
         return {"__decimal__": str(value)}
     return value
 
 
 def _decode_arg(value):
     if isinstance(value, dict) and list(value.keys()) == ["__decimal__"]:
-        return Decimal(value["__decimal__"])
+        return _plain_cent_decimal(value["__decimal__"])
     return value
 
 

@@ -7906,7 +7906,7 @@ class MarketplaceMenuView(APIView):
                             _best_disc = _fs.discount_value
                             flash_sale_info = {
                                 "name": _fs.name,
-                                "discount_pct": str(_fs.discount_value),
+                                "discount_pct": _format_flash_sale_discount(_fs.discount_value),
                                 "active_until": _fs.active_until.isoformat(),
                             }
         except Exception:
@@ -9894,7 +9894,12 @@ def _format_flash_sale_discount(value):
     # respelled/sub-cent/bool/NaN/huge stored discount as a
     # clean percent chip. Plain cent-exact only (the stored-
     # money read); unreadable reads "0".
-    return format(_stored_money_value(value).normalize(), "f")
+    amount = _stored_money_value(value)
+    # Heavy59-B: a stored discount outside 0-100% is unreadable,
+    # never a public/admin percent chip (huge/negative included).
+    if amount < 0 or amount > 100:
+        return "0"
+    return format(amount.normalize(), "f")
 
 
 def _serialize_flash_sale(fs, opted_in: bool = False):
@@ -10142,7 +10147,7 @@ class AdminFlashSaleListCreateView(APIView):
             target_repr=f"flash_sale:{fs.id}",
             metadata={
                 "name": fs.name,
-                "discount_value": str(fs.discount_value),
+                "discount_value": _format_flash_sale_discount(fs.discount_value),
                 "active_from": fs.active_from.isoformat(),
                 "active_until": fs.active_until.isoformat(),
                 "is_active": fs.is_active,
@@ -10283,7 +10288,7 @@ class AdminFlashSaleDetailView(APIView):
                     target_repr=f"flash_sale:{fs.id}",
                     metadata={
                         "changed_fields": update_fields,
-                        "discount_value": str(fs.discount_value),
+                        "discount_value": _format_flash_sale_discount(fs.discount_value),
                         "is_active": fs.is_active,
                     },
                 )
@@ -10309,7 +10314,7 @@ class AdminFlashSaleDetailView(APIView):
             # records what discount was removed (the row itself is gone afterwards).
             fs_meta = {
                 "name": fs.name,
-                "discount_value": str(fs.discount_value),
+                "discount_value": _format_flash_sale_discount(fs.discount_value),
                 "is_active": fs.is_active,
             }
             fs.delete()
