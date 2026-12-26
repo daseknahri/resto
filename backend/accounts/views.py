@@ -6489,14 +6489,14 @@ def _promo_badge_from_denorm(promos, now_local=None):
         # not a live badge; keep scanning for a usable promo.
         if promo_type == "free_delivery":
             return "Free delivery"
-        from decimal import Decimal as _BadgeDec
-
-        try:
-            _dv = _BadgeDec(str(discount_value))
-        except Exception:
-            continue
-        if isinstance(discount_value, bool) or not _dv.is_finite() \
-                or _dv <= 0:
+        # Heavy58 B fresh (heavy57-B flash-format sibling): bare
+        # Decimal(str(...)) rendered respelled/sub-cent denorm
+        # text as a clean badge ("1_0" -> "10% off", "12.345" ->
+        # "12% off", fixed "-1_0 off"). Plain cent-exact stored
+        # text only; unreadable reads 0 and keeps scanning,
+        # plain badges byte-identical.
+        _dv = _stored_money_value(discount_value)
+        if _dv <= 0:
             continue
         if promo_type == "percentage":
             return f"{int(_dv)}% off"
@@ -8463,12 +8463,21 @@ class MarketplacePlaceOrderView(APIView):
                         continue
                     if _p.max_uses is not None and _p.use_count >= _p.max_uses:
                         continue
-                    try:
-                        _min_order = Decimal(
-                            str(_p.min_order_amount or "0"))
-                    except Exception:
-                        continue
-                    if not _min_order.is_finite() \
+                    # Heavy58 B fresh (heavy55-B residual): the
+                    # marketplace gate read the stored promo
+                    # minimum with bare Decimal(str(... or "0"))
+                    # while direct checkout uses the plain
+                    # cent-exact threshold reader -- respelled/
+                    # sub-cent text coerced, True read as a 1 MAD
+                    # minimum, so the promo applied here while
+                    # the same row was refused direct. Same
+                    # reader now; unreadable fails closed
+                    # (promo skipped), plain/None unchanged.
+                    from menu.views import (
+                        _stored_threshold_value as _promo_min_value)
+                    _min_order = _promo_min_value(
+                        _p.min_order_amount)
+                    if _min_order is None \
                             or _min_order > food_subtotal:
                         continue
                     if not _is_promo_active_now(_p, now_local=_promo_now_local):
