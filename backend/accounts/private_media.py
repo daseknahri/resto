@@ -53,22 +53,28 @@ def storage_path_from_url(url):
     """
     if not url:
         return None
-    # Next6-C: normalise backslashes before the prefix/traversal
-    # checks -- on a Windows filesystem "uploads\\private\\..\\x"
-    # is the same path the forward-slash checks were written for,
-    # and it slipped past both.
-    path = unquote(urlparse(str(url)).path or "").replace("\\", "/")
-    for prefix in PRIVATE_PREFIXES:
-        idx = path.find(prefix)
-        if idx >= 0:
-            rel = path[idx:]
-            if ".." in rel.split("/"):
-                return None
-            return rel
+    # Heavy55-D: judge the RESOLVED segments (the same judge
+    # as is_private_media_path), not the literal prefix --
+    # uploads//private, uploads/./private, UPLOADS/PRIVATE,
+    # unicode-slash, fullwidth and zero-width spellings
+    # were not recognised as our file, so delete-on-replace
+    # left the old KYC/proof file in storage and mint /
+    # revocation equality split across spellings. Return
+    # the canonical storage-relative path; a traversal
+    # that resolves OUT of the private prefix is not ours.
+    parts = _normalised_path_parts(
+        urlparse(str(url)).path or "",
+        preserve_case=True)
+    for idx in range(len(parts) - 2):
+        pair = [s.lower() for s in parts[idx:idx + 2]]
+        if pair in (["uploads", "private"],
+                    ["uploads", "driver-docs"]):
+            # Canonical prefix, filename case preserved.
+            return "/".join(pair + parts[idx + 2:])
     return None
 
 
-def _normalised_path_parts(path):
+def _normalised_path_parts(path, preserve_case=False):
     """Lexically resolved, case-folded path segments.
 
     Heavy52-D: the guarded handler prefix-checked the raw path,
@@ -93,13 +99,30 @@ def _normalised_path_parts(path):
         raw = raw.replace(_slash, "/")
     parts = []
     for seg in raw.replace("\\", "/").split("/"):
-        seg = seg.split(":", 1)[0].lower()
+        # Heavy55-D: fullwidth segment letters
+        # (\uff55\uff50\uff4c\uff4f\uff41\uff44\uff53) and
+        # zero-width/format chars inside a segment
+        # (pri\u200bvate) dodged the judge while proxies /
+        # filesystems normalise them; NFKC + strip first
+        # (fullwidth colon folds to the ADS colon too).
+        import unicodedata as _ud
+
+        seg = _ud.normalize("NFKC", seg)
+        seg = "".join(
+            c for c in seg
+            if c not in "\u200b\u200c\u200d\ufeff\u2060"
+            "\u00ad\u200e\u200f\u061c\u202a\u202b\u202c"
+            "\u202d\u202e\u2064\u2066\u2067\u2068\u2069"
+            "\u180e")
+        shown = seg.split(":", 1)[0]
+        seg = shown.lower()
         # Heavy54-D: unicode hyphen spellings in driver-docs
         # (driver\u2010docs) dodged the segment judge.
         for _hyphen in ("\u2010", "\u2011", "\u2012",
                         "\u2013", "\u2014", "\u2015",
                         "\u2212", "\uff0d"):
             seg = seg.replace(_hyphen, "-")
+            shown = shown.replace(_hyphen, "-")
         if seg in ("", "."):
             continue
         if seg == "..":
@@ -107,12 +130,16 @@ def _normalised_path_parts(path):
                 parts.pop()
             continue
         seg = seg.rstrip(". ")
+        shown = shown.rstrip(". ")
         # Heavy53-D: NTFS 8.3 short names (uploads/DRIVER~1/ for
         # driver-docs, private~1, uploads~1) resolve to the same
         # directory on a Windows filesystem but dodged the
         # segment judge. Judge the long-name reading.
-        seg = {"driver~1": "driver-docs", "private~1": "private",
-               "uploads~1": "uploads"}.get(seg, seg)
+        _mapped = {"driver~1": "driver-docs",
+                   "private~1": "private",
+                   "uploads~1": "uploads"}.get(seg)
+        if _mapped is not None:
+            seg = shown = _mapped
         # Heavy54-D: NTFS short names past ~1 (DRIVER~2 when a
         # sibling name took ~1) resolve the same way.
         import re as _re
@@ -122,8 +149,9 @@ def _normalised_path_parts(path):
         if _short:
             seg = {"driver": "driver-docs"}.get(
                 _short.group(1), _short.group(1))
+            shown = seg
         if seg:
-            parts.append(seg)
+            parts.append(shown if preserve_case else seg)
     return parts
 
 
@@ -359,9 +387,9 @@ class DriverOwnDocViewUrlView(APIView):
         return [RideDriverThrottle]
 
     def get(self, request, kind):
-        from accounts.authentication import strict_session_customer_id
-        customer_id = strict_session_customer_id(
-            request.session.get("customer_id"))
+        from accounts.authentication import session_customer_id
+        # Heavy55-D: layered session mints no own-doc URL.
+        customer_id = session_customer_id(request.session)
         if customer_id is None:
             return Response({"detail": "Customer session required."},
                             status=status.HTTP_401_UNAUTHORIZED)

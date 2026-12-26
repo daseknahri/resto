@@ -37,6 +37,31 @@ def strict_session_customer_id(value):
     return value
 
 
+def session_customer_id(session):
+    """Heavy55-D: the ONE hand-rolled session reader.
+
+    Strict pk shape (heavy46-D) AND the EITHER/OR identity
+    invariant (heavy54-D): a layered session carrying both
+    a staff ``_auth_user_id`` and a ``customer_id``
+    authenticates as NEITHER at hand-rolled readers (ride
+    driver doors, driver own-doc mint, session-me), not
+    only at CustomerSessionAuthentication + sockets.
+    Absent/unusable session state fails closed to None.
+    """
+    try:
+        if session is None:
+            return None
+        cid = strict_session_customer_id(
+            session.get("customer_id"))
+        if cid is None:
+            return None
+        if session.get("_auth_user_id") not in (None, ""):
+            return None
+        return cid
+    except Exception:
+        return None
+
+
 class CustomerSessionAuthentication(SessionAuthentication):
     """Set request.user to the signed-in Customer from session["customer_id"].
 
@@ -55,19 +80,14 @@ class CustomerSessionAuthentication(SessionAuthentication):
         # An unguarded `request.session` would turn that tolerated case into a 500 inside
         # the auth stack, so absent/unusable session state fails closed to anonymous.
         session = getattr(request, "session", None)
-        cid = strict_session_customer_id(
-            session.get("customer_id") if session is not None else None)
+        # Heavy54-D/55-D: a layered session carrying BOTH a
+        # staff _auth_user_id and a customer_id
+        # (legacy/pre-conflict rows) still authenticated as
+        # the customer, breaking the EITHER/OR invariant the
+        # login doors enforce. Fail closed at every reader
+        # via the central session_customer_id helper.
+        cid = session_customer_id(session)
         if cid is None:
-            return None
-        # Heavy54-D: a layered session carrying BOTH a staff
-        # _auth_user_id and a customer_id (legacy/pre-conflict
-        # rows) still authenticated as the customer, breaking
-        # the EITHER/OR invariant the login doors enforce.
-        # Fail closed at the reader too.
-        try:
-            if session.get("_auth_user_id") not in (None, ""):
-                return None
-        except Exception:
             return None
         from .models import Customer
 

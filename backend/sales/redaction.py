@@ -150,7 +150,9 @@ def redact_tokens(text):
     # alphabet (sentry parity).
     text = re.sub(
         r"[A-Za-z\u00c0-\u024f\u0250-\u02af\u0370-\u03ff"
-        r"\u0400-\u04ff\u1d00-\u1d2f\u2c80-\u2cff]"
+        r"\u0400-\u04ff\u0530-\u058f\u1d00-\u1d2f"
+        r"\u2c80-\u2cff\U0001f150-\U0001f189"
+        r"\U0001f1e6-\U0001f1ff]"
         r"[\w.\-%\u0300-\u036f]*"
         r"(?=\s*(?:=|:|%3D|%3A)|\s+(?:is\s+|-\s+))",
         lambda m: canonical_assignment_key(
@@ -158,7 +160,9 @@ def redact_tokens(text):
         text)
     text = re.sub(
         r"<(/?)([A-Za-z\u00c0-\u024f\u0250-\u02af"
-        r"\u0370-\u03ff\u0400-\u04ff\u2c80-\u2cff]"
+        r"\u0370-\u03ff\u0400-\u04ff\u0530-\u058f"
+        r"\u2c80-\u2cff\U0001f150-\U0001f189"
+        r"\U0001f1e6-\U0001f1ff]"
         r"[\w.\-\u0259\u018f]*)>",
         lambda m: "<" + m.group(1) + canonical_assignment_key(
             m.group(2), leet=True) + ">",

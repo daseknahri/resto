@@ -46,7 +46,7 @@ from tenancy.delivery_pricing import haversine_km, valid_coord
 
 from .authentication import (
     CustomerSessionAuthentication,
-    strict_session_customer_id,
+    session_customer_id,
 )
 from .models import Customer, RideRequest
 from .permissions import IsCustomer
@@ -339,8 +339,9 @@ def _session_guard(request, driver):
 
 def _get_driver(request):
     """Return (Customer, None) or (None, error Response). Driver must be approved + online."""
-    customer_id = strict_session_customer_id(
-        request.session.get("customer_id"))
+    # Heavy55-D: layered staff+customer session refuses
+    # here too (central reader), not only at the auth class.
+    customer_id = session_customer_id(request.session)
     if customer_id is None:
         return None, Response(
             {"detail": "Customer session required."},
@@ -1324,8 +1325,7 @@ class DriverRideStatusView(APIView):
         if (gate := _vertical_gate(None)) is not None:
             return gate
 
-        customer_id = strict_session_customer_id(
-            request.session.get("customer_id"))
+        customer_id = session_customer_id(request.session)
         if customer_id is None:
             return Response(
                 {"detail": "Customer session required."},
@@ -1764,8 +1764,7 @@ class DriverDocUploadView(APIView):
     throttle_classes = [DriverDocUploadThrottle]
 
     def post(self, request, *args, **kwargs):
-        customer_id = strict_session_customer_id(
-            request.session.get("customer_id"))
+        customer_id = session_customer_id(request.session)
         if customer_id is None:
             return Response(
                 {"detail": "Customer session required."},
@@ -1979,8 +1978,7 @@ class DriverRateRideView(APIView):
         if (gate := _vertical_gate(None)) is not None:
             return gate
 
-        customer_id = strict_session_customer_id(
-            request.session.get("customer_id"))
+        customer_id = session_customer_id(request.session)
         if customer_id is None:
             return Response(
                 {"detail": "Customer session required."},
@@ -2107,8 +2105,7 @@ class DriverRideHistoryView(APIView):
         if (gate := _vertical_gate(None)) is not None:
             return gate
 
-        customer_id = strict_session_customer_id(
-            request.session.get("customer_id"))
+        customer_id = session_customer_id(request.session)
         if customer_id is None:
             return Response(
                 {"detail": "Customer session required."},
