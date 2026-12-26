@@ -43,6 +43,20 @@ class _StrictIdField(serializers.IntegerField):
         return super().to_internal_value(data)
 
 
+class _StrictBoolField(serializers.BooleanField):
+    """Next83 A fresh (next82 residual): the writable sales booleans
+    went through DRF BooleanField coercion, so "false"/"true"/0/1/
+    "0"/"1" respelled the flag -- a bulk reminder could silently
+    widen/narrow its audience and a plan feature flag could flip on
+    a string never typed as a boolean (HappyHour is_active already
+    requires a real boolean). Real booleans only."""
+
+    def to_internal_value(self, data):
+        if not isinstance(data, bool):
+            self.fail("invalid")
+        return data
+
+
 def validate_reservation_booked_for(value):
     """Reservation time sanity (only runs when a booking time is supplied — plain
     acquisition leads have no booked_for). Stops past-dated and absurd-horizon bookings
@@ -321,7 +335,7 @@ class OwnerReservationBulkUpdateSerializer(serializers.Serializer):
 
 class OwnerReservationBulkReminderSerializer(serializers.Serializer):
     ids = serializers.ListField(child=_StrictIdField(), allow_empty=False, max_length=200)
-    require_failed_last_reminder = serializers.BooleanField(required=False, default=False)
+    require_failed_last_reminder = _StrictBoolField(required=False, default=False)
 
     def validate_ids(self, value):
         deduped = []
@@ -512,7 +526,7 @@ class TenantLifecycleUpdateSerializer(serializers.Serializer):
 
 class AdminPlanFeatureFlagItemSerializer(serializers.Serializer):
     key = serializers.CharField(max_length=100)
-    enabled = serializers.BooleanField()
+    enabled = _StrictBoolField()
     config = serializers.JSONField(required=False, allow_null=True)
 
     def validate_key(self, value):
