@@ -4990,7 +4990,13 @@ class AdminCustomerDetailView(APIView):
             _profile["phone"] = _phone
         if "email" in request.data:
             _email = (request.data["email"] or "").strip().lower()
-            if len(_email) > 254 or (_email and "@" not in _email):
+            # Next80 B fresh (next79 sibling door): profile + OTP
+            # doors apply _email_shape_ok, but this admin PATCH
+            # only checked "@" anywhere, storing "@" / "a@@b" /
+            # "alice@" / "a b@example.com" on the identity row.
+            # Same shape for a non-blank email; clearing stays
+            # allowed, before any save/audit below.
+            if _email and not _email_shape_ok(_email):
                 return Response({"detail": "Enter a valid email address."}, status=status.HTTP_400_BAD_REQUEST)
             if _email and Customer.objects.filter(email__iexact=_email).exclude(pk=c.pk).exists():
                 return Response(
