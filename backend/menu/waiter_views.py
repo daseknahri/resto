@@ -71,8 +71,30 @@ class WaiterCallCreateView(APIView):
     throttle_classes = [WaiterCallThrottle]
 
     def post(self, request):
-        table_slug = str(request.data.get("table") or request.data.get("table_slug") or "").strip()
-        note = str(request.data.get("note") or "").strip()[:200]
+        # Next90 B fresh (next89 residual): public door --
+        # table slug was str()-coerced (123 read as slug
+        # "123") and note str()-coerced/truncated [:200].
+        # Real text within cap only, refused before any
+        # lookup/mutation; absent/null keeps defaults.
+        for _table_key in ("table", "table_slug"):
+            _raw_table = request.data.get(_table_key)
+            if _raw_table is not None and _raw_table != "" \
+                    and not isinstance(_raw_table, str):
+                return Response(
+                    {"detail": "table must be text.",
+                     "code": "bad_table"}, status=400)
+        _raw_note = request.data.get("note")
+        if _raw_note is not None and (
+                not isinstance(_raw_note, str)
+                or len(_raw_note) > 200):
+            return Response(
+                {"detail": "note must be text of 200 "
+                           "characters or fewer.",
+                 "code": "bad_note"}, status=400)
+        table_slug = (request.data.get("table")
+                      or request.data.get("table_slug")
+                      or "").strip()
+        note = (_raw_note or "").strip()
         if not table_slug:
             return Response({"detail": "A table is required.", "code": "table_required"}, status=400)
 

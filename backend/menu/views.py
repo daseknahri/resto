@@ -17337,18 +17337,39 @@ def rate_order_in_current_schema(request, order_number, cache_bust_slug=""):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    # Next90 B fresh: score int() read True as 1, truncated
+    # 4.9 to 4 and respelled "+5"/non-ASCII digits; comment
+    # was str()-coerced/truncated [:1000]. Plain score /
+    # real text within cap only, refused before mutation.
     score_raw = request.data.get("score")
-    try:
-        score = int(score_raw)
-        if score < 1 or score > 5:
-            raise ValueError
-    except (TypeError, ValueError):
+    if isinstance(score_raw, str):
+        _score_text = score_raw.strip()
+        if not _score_text.isascii() \
+                or not _score_text.isdigit():
+            return Response(
+                {"detail": "Score must be an integer between 1 and 5.", "code": "invalid_score"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        score_raw = int(_score_text)
+    if isinstance(score_raw, bool) \
+            or not isinstance(score_raw, int) \
+            or score_raw < 1 or score_raw > 5:
         return Response(
             {"detail": "Score must be an integer between 1 and 5.", "code": "invalid_score"},
             status=status.HTTP_400_BAD_REQUEST,
         )
+    score = score_raw
 
-    comment = str(request.data.get("comment", "") or "").strip()[:1000]
+    _raw_comment = request.data.get("comment")
+    if _raw_comment is not None and (
+            not isinstance(_raw_comment, str)
+            or len(_raw_comment) > 1000):
+        return Response(
+            {"detail": "comment must be text of 1000 "
+                       "characters or fewer.",
+             "code": "bad_comment"},
+            status=status.HTTP_400_BAD_REQUEST)
+    comment = (_raw_comment or "").strip()
 
     # The ownership gate proved request.user IS this order's customer → it's the link.
     rating = Rating.objects.create(
