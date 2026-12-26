@@ -486,14 +486,38 @@ def prorated_upgrade_amount(current_amount, target_amount, period_start, period_
     # Next16 A fresh: non-finite/bool amounts crashed the diff
     # comparison/quantize. Unpriceable upgrade charges nothing here;
     # the sellability guard refuses the tier change itself.
-    if isinstance(current_amount, bool) or isinstance(target_amount, bool):
-        return Decimal("0.00")
-    try:
-        _current = Decimal(str(current_amount))
-        _target = Decimal(str(target_amount))
-    except Exception:
-        return Decimal("0.00")
-    if not (_current.is_finite() and _target.is_finite()):
+    # Heavy56 B fresh: bare Decimal(str(...)) coerced respelled /
+    # sub-cent stored plan-price text into the upgrade charge and
+    # huge text crashed quantize. Plain cent-exact decimal text
+    # only for strings; stored Decimal/int/float unchanged,
+    # unreadable charges nothing here.
+    def _plain_amount(value):
+        if isinstance(value, bool) or not isinstance(
+                value, (int, float, str, Decimal)):
+            return None
+        if isinstance(value, str):
+            if not re.fullmatch(
+                    r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+                return None
+            try:
+                amount = Decimal(value.strip())
+                if amount != amount.quantize(Decimal("0.01")):
+                    return None
+            except Exception:
+                return None
+        else:
+            try:
+                amount = Decimal(str(value))
+            except Exception:
+                return None
+        if not amount.is_finite() \
+                or abs(amount) >= Decimal("1000000000000"):
+            return None
+        return amount
+
+    _current = _plain_amount(current_amount)
+    _target = _plain_amount(target_amount)
+    if _current is None or _target is None:
         return Decimal("0.00")
     diff = _target - _current
     period_days = (period_end - period_start).days
