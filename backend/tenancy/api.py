@@ -614,9 +614,46 @@ class TranslateView(APIView):
                 status=503,
             )
 
-        text = str(request.data.get("text") or "").strip()
-        target_lang = str(request.data.get("target_lang") or "").strip().lower()
-        source_lang = str(request.data.get("source_lang") or "auto").strip().lower()
+        # Next93 A fresh: text/target_lang/source_lang were
+        # str()-coerced, so a list/dict/number text was sent
+        # to the provider as its repr (burning translation
+        # credit) and a garbage source_lang was accepted and
+        # echoed. Real text and supported langs only,
+        # refused before any provider call.
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object.",
+                 "code": "bad_body"}, status=400)
+        _raw_text = request.data.get("text")
+        if _raw_text is not None and not isinstance(
+                _raw_text, str):
+            return Response(
+                {"text": ["This field must be text."]},
+                status=400)
+        text = (_raw_text or "").strip()
+        _raw_target = request.data.get("target_lang")
+        if _raw_target is not None and not isinstance(
+                _raw_target, str):
+            return Response(
+                {"target_lang": ["This field must be text."]},
+                status=400)
+        target_lang = (_raw_target or "").strip().lower()
+        _raw_source = request.data.get("source_lang")
+        if _raw_source is not None and not isinstance(
+                _raw_source, str):
+            return Response(
+                {"source_lang": ["This field must be text."]},
+                status=400)
+        source_lang = (_raw_source or "auto").strip().lower() \
+            or "auto"
+        if source_lang != "auto" \
+                and source_lang not in _TRANSLATE_SUPPORTED:
+            return Response(
+                {"source_lang": [
+                    "Must be auto or one of: "
+                    + ", ".join(sorted(_TRANSLATE_SUPPORTED))
+                    + "."]},
+                status=400)
 
         if not text:
             return Response({"text": ["This field is required."]}, status=400)
@@ -716,7 +753,23 @@ class OwnerDeletionRequestView(APIView):
         if getattr(user, "tenant_id", None) != getattr(tenant, "id", None):
             return Response({"detail": "Owner access required."}, status=403)
 
-        reason = str(request.data.get("reason", "") or "").strip()[:500]
+        # Next93 A fresh: reason was str()-coerced and
+        # truncated [:500] into the stored reason, audit log
+        # and admin email. Real text within the column cap
+        # only, refused before any mutation.
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object.",
+                 "code": "bad_body"}, status=400)
+        _raw_reason = request.data.get("reason")
+        if _raw_reason is not None and (
+                not isinstance(_raw_reason, str)
+                or len(_raw_reason.strip()) > 500):
+            return Response(
+                {"detail": "reason must be text of 500 "
+                           "characters or fewer.",
+                 "code": "bad_reason"}, status=400)
+        reason = (_raw_reason or "").strip()
 
         from django.utils import timezone as _tz
         from django_tenants.utils import schema_context
