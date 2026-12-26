@@ -195,6 +195,17 @@ class OGView(View):
                 # recovery/hmac/digest params rode in too.
                 "passkey", "seed_phrase", "mnemonic",
                 "master_key", "recovery_key", "hmac", "digest",
+                # Heavy58-D: fiscal/bank/identity params rode
+                # into the public-cached canonical. Compound
+                # fragments only -- bare tax/vat/ice/mac are
+                # exact-matched below so price= survives.
+                "tax_id", "tax_number", "vat_number",
+                "ice_number", "cnss", "patente", "swift",
+                "bic_code", "routing", "sort_code", "imsi",
+                "mac_address", "puk", "maiden", "birthplace",
+                "security_answer", "security_question",
+                "backup_code", "recovery_code", "rc_number",
+                "ssn",
             )
             # Heavy46-D: pipe-joined params hid inside the
             # previous value (log-scrub parity, heavy43-D).
@@ -227,7 +238,13 @@ class OGView(View):
             def _og_key_dropped(k):
                 for variant in fold_key_variants(k, leet=True):
                     lowered = variant.lower()
-                    if lowered in ("t", "lat", "lng", "q"):
+                    if lowered in ("t", "lat", "lng", "q",
+                                   # Heavy58-D bare fiscal names
+                                   "tax", "vat", "ice", "mac",
+                                   "cnss", "patente", "swift",
+                                   "bic", "routing", "imsi",
+                                   "puk", "maiden",
+                                   "birthplace", "ssn"):
                         return True
                     if any(f in lowered for f in _drop_fragments):
                         return True
