@@ -13602,6 +13602,15 @@ class DriverJobStatusUpdateView(APIView):
                     {"detail": f"{_text_key} must be a string.",
                      "code": f"bad_{_text_key}"},
                     status=status.HTTP_400_BAD_REQUEST)
+            # Next88 C fresh: audited reason notes truncated
+            # [:300] instead of refusing. Exact cap still passes.
+            if isinstance(_text_raw, str) \
+                    and len(_text_raw.strip()) > 300:
+                return Response(
+                    {"detail": f"{_text_key} must be 300 "
+                               "characters or fewer.",
+                     "code": f"bad_{_text_key}"},
+                    status=status.HTTP_400_BAD_REQUEST)
         now = _tz.now()
         _proof_photo_url = ""
         _proof_photo_error = None
@@ -13610,8 +13619,8 @@ class DriverJobStatusUpdateView(APIView):
         _proof_gps_km = None
         _delivery_review_flags = []
         _cash_short_amount = None
-        _cash_short_reason = str(
-            request.data.get("cash_short_reason") or "").strip()[:300]
+        _cash_short_reason = (
+            request.data.get("cash_short_reason") or "").strip()
 
         # R6-10: the cash the driver actually collected on handover (COD). Parsed
         # + validated BEFORE the lock so a bad amount 400s without flipping the
@@ -13625,9 +13634,28 @@ class DriverJobStatusUpdateView(APIView):
                     from decimal import Decimal as _D
                     if isinstance(_raw_cash, bool):
                         raise ValueError("bool cash_collected")
+                    # Next88 C fresh: Decimal(str(...)) respelled
+                    # text ("1_0"/"1e1") and quantize rounded
+                    # sub-cent cash (10.015 -> 10.02) into the
+                    # short-cash/PAID settlement. Plain decimal
+                    # text / JSON numbers, exact 2dp only.
+                    if isinstance(_raw_cash, str):
+                        _cash_text = _raw_cash.strip()
+                        _cash_body = _cash_text[1:] \
+                            if _cash_text[:1] in "+-" \
+                            else _cash_text
+                        if not _cash_text.isascii() \
+                                or _cash_body.count(".") > 1 \
+                                or not _cash_body.replace(
+                                    ".", "", 1).isdigit():
+                            raise ValueError(
+                                "respelled cash_collected")
                     _cash_collected_input = _D(str(_raw_cash).strip())
                     if not _cash_collected_input.is_finite():
                         raise ValueError("non-finite cash_collected")
+                    if _cash_collected_input != \
+                            _cash_collected_input.quantize(_D("0.01")):
+                        raise ValueError("sub-cent cash_collected")
                     _cash_collected_input = _cash_collected_input.quantize(_D("0.01"))
                 except Exception:
                     return Response(
@@ -14370,7 +14398,8 @@ class DriverJobStatusUpdateView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
                 job.failure_reason = _reason
-                job.failure_note = str(request.data.get("failure_note") or "")[:300]
+                job.failure_note = (
+                    request.data.get("failure_note") or "")
                 job.failed_at = now
                 # R7-12: clear a stale REDISPATCHED from the previous dispatch
                 # cycle — the new failure is a new undecided event, and the
@@ -14415,10 +14444,10 @@ class DriverJobStatusUpdateView(APIView):
                     update_fields.append("delivery_review_flags")
             elif new_status == DeliveryJob.Status.RETURNING:
                 job.returning_at = now
-                job.return_reason = str(
+                job.return_reason = (
                     request.data.get("return_reason")
                     or request.data.get("failure_note")
-                    or request.data.get("reason") or "")[:300]
+                    or request.data.get("reason") or "")
                 update_fields += ["returning_at", "return_reason"]
             elif new_status == DeliveryJob.Status.RETURNED:
                 from accounts.delivery_config import return_payout as _ret_amt
@@ -15650,6 +15679,15 @@ class AdminDriverApprovalView(APIView):
                     {"detail": "reason must be a string.",
                      "code": "bad_reason"},
                     status=status.HTTP_400_BAD_REQUEST)
+            # Next88 C fresh: rejection reason truncated [:300]
+            # into the audited record. Refuse overlong instead.
+            if isinstance(_reject_reason, str) \
+                    and len(_reject_reason.strip()) > 300:
+                return Response(
+                    {"detail": "reason must be 300 characters "
+                               "or fewer.",
+                     "code": "bad_reason"},
+                    status=status.HTTP_400_BAD_REQUEST)
         try:
             driver = Customer.objects.get(pk=driver_id)
         except Customer.DoesNotExist:
@@ -15759,7 +15797,8 @@ class AdminDriverApprovalView(APIView):
             # driver re-approval must not inherit it sight-unseen
             # (car-approve is its own vetting decision).
             driver.driver_car_approved = False
-            driver.driver_rejection_reason = str(request.data.get("reason") or "")[:300]
+            driver.driver_rejection_reason = (
+                request.data.get("reason") or "")
             driver.driver_rejected_at = _tz.now()
             driver.save(update_fields=[
                 "driver_approved", "is_driver", "is_driver_online",
