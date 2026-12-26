@@ -1897,6 +1897,17 @@ class TableBulkGenerateView(APIView):
     permission_classes = [IsAuthenticated, IsTenantEditorOrReadOnly]
 
     def post(self, request, *args, **kwargs):
+        # Heavy55 C: bulk-generate bypassed the tables capability
+        # gate TableLinkViewSet enforces -- a shop owner created
+        # table links although shops have no table service.
+        from tenancy.capabilities import tenant_capability_enabled
+        if not tenant_capability_enabled(
+                getattr(request, "tenant", None), "tables"):
+            return Response(
+                {"detail": "Tables are not available for this business.",
+                 "code": "tables_unavailable"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         serializer = TableBulkGenerateInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         payload = serializer.validated_data
@@ -3107,6 +3118,17 @@ class TableContextView(PublishAccessMixin, APIView):
             return Response(
                 {"detail": "Table slug is required.", "code": "table_slug_required"},
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Heavy55 C: a legacy shop table must not resolve publicly
+        # (tables capability off; handoff/checkout already refuse
+        # the table context for shops).
+        from tenancy.capabilities import tenant_capability_enabled
+        if not tenant_capability_enabled(
+                getattr(request, "tenant", None), "tables"):
+            return Response(
+                {"detail": "Table link is unavailable.", "code": "table_unavailable"},
+                status=status.HTTP_404_NOT_FOUND,
             )
 
         table = TableLink.objects.filter(slug=slug, is_active=True).first()

@@ -895,7 +895,7 @@ import { afterFailedCheckout, checkoutSnapshot, isSameSnapshot, keyForCheckoutSn
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { pickBestAutoPromo, promoDiscountAmount } from '../lib/promoPreview';
 import { AVG_SPEED_KMH, ROAD_FACTOR, haversineKm, validCoord, parseCoordinateValue, parseCoordinatesFromMapUrl, deliveryFeeUnconfigured } from '../lib/deliveryPricing';
-import { resolveMarketplaceReorderItems } from '../lib/reorder';
+import { cartLineUnavailable, resolveMarketplaceReorderItems } from '../lib/reorder';
 import { dishSoldOutByStock, formatWeightQty, isPriceOnRequest, isQuoteMode, isWeightMode, lineQtyAmount, mergeWeightQty, nextWeightQty, packLineFields, stepLineQty, variantAvailable, variantUnitPrice, weightLineFields, weightMinOf } from '../lib/shopCatalog';
 import { classifyClosedOrderState } from '../lib/businessHours';
 import { useSavedAddresses } from '../composables/useSavedAddresses';
@@ -2388,7 +2388,9 @@ const unavailableSlugs = computed(() => {
   const slugs = new Set();
   for (const item of cart.value) {
     const live = map.get(item.slug);
-    if (live && (live.is_available === false || live.combo_unavailable === true || live.is_schedule_available === false)) {
+    // Heavy55 C: quote/on-request/stock-dead/dead-variant lines
+    // block checkout too (off-menu stays server-rejection marked).
+    if (live && cartLineUnavailable(item, live)) {
       slugs.add(item.slug);
     }
   }

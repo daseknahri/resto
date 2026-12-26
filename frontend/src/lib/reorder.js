@@ -47,6 +47,40 @@ import {
  *   The current menu keyed by dish slug (full live dish objects, incl. `option_groups`).
  * @returns {{ cart: Array<object>, priceChanged: boolean, dropped: boolean }}
  */
+/**
+ * Heavy55 C: live marketplace cart-line truth. A saved/restored line
+ * whose product turned quote / on-request / stock-dead, or whose
+ * selected clothing variant died (or two absolute variants, or a
+ * selected option left the menu), stayed orderable in the cart
+ * guard until checkout refused it. Mirror the heavy54 reorder
+ * drops; unknown live dish is the caller's call (menu may not be
+ * loaded yet), so it reads unavailable here only when passed.
+ */
+export function cartLineUnavailable(item, live) {
+  if (!live) return true;
+  if (live.is_available === false
+      || live.combo_unavailable === true
+      || live.is_schedule_available === false
+      || isQuoteMode(live) || isPriceOnRequest(live)
+      || dishSoldOutByStock(live)) return true;
+  const selected = (Array.isArray(item?.options) ? item.options : [])
+    .filter((o) => o && o.id != null);
+  if (!selected.length) return false;
+  const liveOptions = new Map();
+  for (const grp of live.option_groups || []) {
+    for (const opt of grp.options || []) {
+      if (opt && opt.id != null) liveOptions.set(opt.id, opt);
+    }
+  }
+  for (const opt of live.options || []) {
+    if (opt && opt.id != null) liveOptions.set(opt.id, opt);
+  }
+  const kept = selected.map((o) => liveOptions.get(o.id));
+  if (kept.some((o) => !o || !variantAvailable(o))) return true;
+  return kept.filter(
+    (o) => o.price_absolute != null && o.price_absolute !== '').length > 1;
+}
+
 export function resolveMarketplaceReorderItems(items, dishMap) {
   const cart = [];
   let priceChanged = false;

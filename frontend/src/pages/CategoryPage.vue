@@ -240,6 +240,7 @@ import { useI18n } from "../composables/useI18n";
 import { withImageFallback } from "../lib/images";
 import { dishVariantsSoldOut, isPriceOnRequest, isQuoteMode, packLineFields, quoteLineFields, variantAvailable, variantUnitPrice, weightLineFields } from "../lib/shopCatalog";
 import { canAddToCartNow } from "../lib/businessHours";
+import { currentlyClosedLabelKey } from "../lib/deliveryVocab";
 import { trackEvent } from "../lib/analytics";
 import { useCartStore } from "../stores/cart";
 import { useMenuStore } from "../stores/menu";
@@ -326,7 +327,7 @@ const addDishQuick = (dish) => {
   }
   // Dine-in + closed-now: immediate-only context with no order-ahead escape.
   if (dineInClosed.value) {
-    toast.show(t("cartPage.restaurantCurrentlyClosed"), "error");
+    toast.show(t(currentlyClosedLabelKey(tenant.businessType, "cartPage.restaurantCurrentlyClosed")), "error");
     return;
   }
 
