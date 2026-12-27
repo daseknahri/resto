@@ -2045,6 +2045,12 @@ class AdminTenantDeliveryView(APIView):
                 # customer-facing zone text at the column bound.
                 if _zone is not None and len(_zone) > 200:
                     return Response({"detail": "delivery_zone_description must be 200 characters or fewer.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
+                # Next97 A fresh: control characters stored in
+                # the customer-facing zone text unchecked.
+                if _zone is not None and any(
+                        ord(_c) < 32 or ord(_c) == 127
+                        for _c in _zone):
+                    return Response({"detail": "delivery_zone_description must be plain text.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
                 profile.delivery_zone_description = _zone or ""
                 update_fields.append("delivery_zone_description")
 
@@ -2180,7 +2186,11 @@ class AdminTenantSettingsImportView(APIView):
                 status=status.HTTP_400_BAD_REQUEST)
         body = request.data
         _mode_raw = body.get("mode", "replace")
-        mode = _mode_raw.strip().lower() if isinstance(_mode_raw, str) else ""
+        # Next97 A fresh: mode was strip/lower-coerced, so a
+        # respelled " REPLACE " ran the destructive replace
+        # import (FE sends exact dry_run/replace). Exact mode
+        # text only; a missing mode keeps the replace default.
+        mode = _mode_raw if isinstance(_mode_raw, str) else ""
         if mode not in {"replace", "dry_run"}:
             return Response(
                 {"detail": "Unsupported mode. Use replace or dry_run.",
