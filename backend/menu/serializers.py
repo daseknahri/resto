@@ -1,5 +1,5 @@
 ﻿import re
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
 from django.utils.text import slugify
@@ -1138,9 +1138,52 @@ class HappyHourSerializer(serializers.ModelSerializer):
         return instance
 
 
+class _PlainDecimalField(serializers.DecimalField):
+    """Plain exact decimal or refusal (next95 A, next94 residual).
+
+    Stock DRF DecimalField parses respelled text -- underscore
+    (1_0), exponent (1e1), Arabic-Indic digits -- storing a
+    value never typed plain. Plain decimal text only for
+    strings (padded plain text unchanged), JSON numbers
+    unchanged, exact to the column precision (sub-precision
+    refused, never rounded). Same shape as QuantizedMoneyField
+    at the field's own decimal_places.
+    """
+
+    def to_internal_value(self, data):
+        if isinstance(data, bool) or isinstance(
+                data, (list, tuple, dict)):
+            self.fail("invalid")
+        if isinstance(data, str):
+            _text = data.strip()
+            _body = _text[1:] if _text[:1] in "+-" else _text
+            if not _text.isascii() or _body.count(".") > 1 \
+                    or not _body.replace(".", "", 1).isdigit():
+                self.fail("invalid")
+        try:
+            _parsed = Decimal(str(data).strip())
+            _quantum = Decimal(1).scaleb(-self.decimal_places)
+            if not _parsed.is_finite() \
+                    or _parsed != _parsed.quantize(_quantum):
+                self.fail("invalid")
+        except (InvalidOperation, ValueError, TypeError):
+            self.fail("invalid")
+        return super().to_internal_value(_parsed)
+
+
 class IngredientSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
     _STRICT_BOOL_FIELDS = ("is_active",)
     is_low_stock = serializers.SerializerMethodField()
+    # Next95 A: explicit plain lanes (see _PlainDecimalField);
+    # required/allow_null mirror the model defaults/nulls.
+    stock_quantity = _PlainDecimalField(
+        max_digits=12, decimal_places=3, required=False)
+    low_stock_threshold = _PlainDecimalField(
+        max_digits=12, decimal_places=3, required=False,
+        allow_null=True)
+    cost_per_unit = _PlainDecimalField(
+        max_digits=10, decimal_places=4, required=False,
+        allow_null=True)
 
     class Meta:
         model = Ingredient
@@ -1157,6 +1200,8 @@ class IngredientSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
 
 
 class RecipeLineSerializer(serializers.ModelSerializer):
+    # Next95 A fresh: same plain lane as the recipe POST belt.
+    quantity = _PlainDecimalField(max_digits=10, decimal_places=3)
     ingredient_name = serializers.CharField(source="ingredient.name", read_only=True)
     ingredient_unit = serializers.CharField(source="ingredient.unit", read_only=True)
 

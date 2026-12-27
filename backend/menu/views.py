@@ -23240,7 +23240,8 @@ def _plain_pk(value):
 class OwnerIngredientAdjustView(APIView):
     """POST /api/owner/ingredients/<pk>/adjust/
 
-    Body: { "delta": <number>, "note": "<optional reason>" }
+    Body: { "delta": <number> } -- a supplied note is refused
+    (next95 A): it was documented but never stored.
     Positive delta = receiving stock; negative delta = manual waste/count correction.
     """
 
@@ -23256,6 +23257,14 @@ class OwnerIngredientAdjustView(APIView):
         delta = _plain_quantity(_data.get("delta", 0))
         if delta is None:
             return Response({"detail": "Invalid delta value."}, status=status.HTTP_400_BAD_REQUEST)
+        # Next95 A (next94 residual): note was accepted and
+        # silently dropped (no column, FE sends only delta) --
+        # the owner believed a reason was recorded. Refuse a
+        # supplied note before any lookup; absent/blank pass.
+        _note = _data.get("note")
+        if _note is not None and not (
+                isinstance(_note, str) and not _note.strip()):
+            return Response({"detail": "note is not supported for stock adjustments."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             ing = Ingredient.objects.get(pk=pk, is_active=True)
         except Ingredient.DoesNotExist:
