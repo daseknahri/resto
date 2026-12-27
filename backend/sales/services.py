@@ -1323,10 +1323,15 @@ def decide_tier_upgrade_request(
             # used to record it as cash. Refuse instead -- the request
             # stays pending and the owner can cancel/re-request with
             # cash or bank transfer, the only collection rails.
-            _method_raw = upgrade_request.payment_method
-            if isinstance(_method_raw, str) and _method_raw.strip() and (
-                _method_raw.strip().lower() not in ("cash", "bank_transfer")
-            ):
+            # Next102 A residual: a respelled stored method
+            # (" CASH ", "Bank_Transfer", blank) was strip/
+            # lower-healed into settling under that rail. The
+            # create door is exact (next100) and the serializer
+            # normalises, so a respelled stored row is drift:
+            # exact rail text only, the "other" refusal shape.
+            if isinstance(upgrade_request.payment_method, str) \
+                    and upgrade_request.payment_method not in (
+                        "cash", "bank_transfer"):
                 raise ValueError(
                     "Upgrade payment method must be cash or bank_transfer; "
                     "ask the owner to cancel and re-request with a "
@@ -1457,11 +1462,10 @@ def decide_tier_upgrade_request(
             _base_ids = quote.get("base_invoice_ids") or []
             if _base_ids:
                 _method = (
-                    upgrade_request.payment_method.strip().lower()
-                    if isinstance(upgrade_request.payment_method, str)
-                    and upgrade_request.payment_method.strip()
-                    else "cash"
-                )
+                    upgrade_request.payment_method
+                    if isinstance(
+                        upgrade_request.payment_method, str)
+                    else "cash")
                 _now = timezone.now()
                 for _inv in _locked_base:
                     _inv.status = SubscriptionInvoice.Status.PAID
@@ -1499,11 +1503,10 @@ def decide_tier_upgrade_request(
                 # today: record it as a paid invoice so the ledger, not
                 # just the subscription end date, proves the period.
                 _method = (
-                    upgrade_request.payment_method.strip().lower()
-                    if isinstance(upgrade_request.payment_method, str)
-                    and upgrade_request.payment_method.strip()
-                    else "cash"
-                )
+                    upgrade_request.payment_method
+                    if isinstance(
+                        upgrade_request.payment_method, str)
+                    else "cash")
                 _renewal, _created = SubscriptionInvoice.objects.get_or_create(
                     tenant_id=tenant_obj.id,
                     period_start=quote["period_start"],
