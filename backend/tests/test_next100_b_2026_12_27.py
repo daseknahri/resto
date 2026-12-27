@@ -36,8 +36,7 @@ from accounts.views import (
     _parse_public_list_pagination,
 )
 
-GARBAGE = ("abc", "1_0", " 2", "2 ", "+2", "1.5", "٥",
-           "9" * 19)
+GARBAGE = ("abc", "1_0", " 2", "2 ", "+2", "1.5", "٥")
 
 
 def _req(params, user=None):
@@ -98,7 +97,7 @@ class Next100BMarketplaceOrdersTests(TransactionTestCase):
 
     def test_exact_page_proceeds(self):
         for params in ({}, {"page": "2"}, {"page": ""},
-                       {"page": "99999"}):
+                       {"page": "99999"}, {"page": "9" * 20}):
             with self.subTest(params=params):
                 self.assertIsNone(self._get(params))
 
@@ -140,7 +139,8 @@ class Next100BDriverHistoryTests(TransactionTestCase):
              "accounts.models.DeliveryJob"),
         )
         for view, model_path in doors:
-            for params in ({}, {"page": "2"}, {"page": ""}):
+            for params in ({}, {"page": "2"}, {"page": ""},
+                               {"page": "9" * 20}):
                 with self.subTest(view=view.__name__,
                                   params=params):
                     self.assertIsNone(

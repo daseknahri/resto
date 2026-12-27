@@ -1775,12 +1775,12 @@ class CustomerOrdersView(APIView):
         # plain page overflowed the DB OFFSET. Plain-int
         # belt + 1000 cap (next99 B admin shape); absent/
         # empty keeps page 1, plain out-of-range clamps.
-        _belt = _accounts_pagination_belt(request, "page")
+        _belt = _own_page_belt(request)
         if _belt is not None:
             return _belt
         PAGE_SIZE = 20
-        page = min(1000, max(
-            1, int(request.query_params.get("page") or 1)))
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
         offset = (page - 1) * PAGE_SIZE
         # Fetch one extra to detect whether a further page exists.
         orders = list(
@@ -1889,12 +1889,12 @@ class CustomerMarketplaceOrdersView(APIView):
         from .models import CustomerOrderRef
         from .verticals import ALL_VERTICALS
         # Next100 B (next99 residual): see CustomerOrdersView.
-        _belt = _accounts_pagination_belt(request, "page")
+        _belt = _own_page_belt(request)
         if _belt is not None:
             return _belt
         PAGE_SIZE = 20
-        page = min(1000, max(
-            1, int(request.query_params.get("page") or 1)))
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
         offset = (page - 1) * PAGE_SIZE
         qs = CustomerOrderRef.objects.filter(customer_id=customer_id)
         # P3: optional per-service scoping. An invalid/blank vertical is ignored
@@ -5032,12 +5032,30 @@ def _plain_int_or_default(raw, default):
         return default
     if isinstance(raw, int):
         return raw
-    if not isinstance(raw, str) or not raw or len(raw) > 18:
+    if not isinstance(raw, str) or not raw:
         return default
     _body = raw[1:] if raw.startswith("-") else raw
     if not raw.isascii() or not _body.isdigit():
         return default
+    if len(_body) > 18:
+        # Plain huge digits clamp at the caller's cap
+        # (pinned driver-deliveries cap), never int() a
+        # >4300-digit string into a conversion crash.
+        return -1000000 if raw.startswith("-") else 1000000
     return int(raw)
+
+
+def _own_page_belt(request):
+    # Next100 B fix: plain huge digits are capped by the
+    # caller (pinned test_driver_deliveries_huge_page_
+    # capped, 20-digit page -> 1000), not refused; only
+    # garbage/respelled paging refuses.
+    _raw = request.query_params.get("page")
+    if _raw and _plain_int_or_default(_raw, None) is None:
+        return Response(
+            {"detail": "Invalid page filter."},
+            status=status.HTTP_400_BAD_REQUEST)
+    return None
 
 
 def _accounts_pagination_belt(request, *params):
@@ -5112,8 +5130,8 @@ class AdminCustomerListView(APIView):
         if request.query_params.get("verified_only") in ("1", "true"):
             qs = qs.filter(phone_verified=True)
 
-        page = min(1000, max(
-            1, int(request.query_params.get("page") or 1)))
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
         page_size = min(100, max(
             1, int(request.query_params.get("page_size") or 25)))
 
@@ -16462,13 +16480,13 @@ class DriverCashoutHistoryView(APIView):
 
         # Next100 B (next99 residual): see CustomerOrdersView
         # (the Next5-C 1000 cap stays).
-        _belt = _accounts_pagination_belt(request, "page")
+        _belt = _own_page_belt(request)
         if _belt is not None:
             return _belt
         from .models import DriverCashoutRequest
         PAGE_SIZE = 20
-        page = min(1000, max(
-            1, int(request.query_params.get("page") or 1)))
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
         offset = (page - 1) * PAGE_SIZE
         reqs = list(
             DriverCashoutRequest.objects.filter(
@@ -16799,13 +16817,13 @@ class DriverDeliveriesView(APIView):
         customer_id = request.user.id
 
         # Next100 B (next99 residual): see CustomerOrdersView.
-        _belt = _accounts_pagination_belt(request, "page")
+        _belt = _own_page_belt(request)
         if _belt is not None:
             return _belt
         from .models import DeliveryJob
         PAGE_SIZE = 20
-        page = min(1000, max(
-            1, int(request.query_params.get("page") or 1)))
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
         offset = (page - 1) * PAGE_SIZE
         jobs = list(
             DeliveryJob.objects.filter(
@@ -17668,8 +17686,8 @@ class AdminDeliveryJobListView(APIView):
         # unreachable. The response is now the envelope {results, total, page,
         # page_size}; ?page= (1-based, default 1) and ?page_size= (default 100,
         # clamped to 1..200) page through the full set.
-        page = min(1000, max(
-            1, int(request.query_params.get("page") or 1)))
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
         page_size = min(200, max(
             1, int(request.query_params.get("page_size") or 100)))
         total = qs.count()
