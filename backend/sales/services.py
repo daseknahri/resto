@@ -364,14 +364,23 @@ def _strict_requested_slug(requested_slug) -> None:
         # for. Derived slugs (lead identity) still truncate.
         raise ValueError(
             f"requested_slug is too long ({SLUG_MAX_LENGTH} characters max).")
+    if requested_slug and slugify(requested_slug) != requested_slug:
+        # Next101 A fresh (next100 residual): an explicit slug
+        # was slugify()-derived -- "My Shop!" / accented /
+        # punctuation-only slugs provisioned at a different
+        # address than asked (or fell back to the lead slug),
+        # and distinct explicit slugs collapsed onto one
+        # address. Exact slugify output only; absent/empty
+        # keeps the derived slug.
+        raise ValueError(
+            "requested_slug must be a valid slug "
+            "(lowercase letters, numbers, hyphens, underscores).")
 
 
 def preview_lead_provision(lead: Lead, domain_suffix: str = "localhost", requested_slug: str | None = None) -> dict:
     _strict_requested_slug(requested_slug)
     normalized_suffix = normalize_domain_suffix(domain_suffix)
-    base_slug = slugify(requested_slug or "")[:SLUG_MAX_LENGTH] if requested_slug else _base_slug_for_lead(lead)
-    if not base_slug:
-        base_slug = _base_slug_for_lead(lead)
+    base_slug = requested_slug if requested_slug else _base_slug_for_lead(lead)
 
     # Shared models are stored in public schema.
     with schema_context(get_public_schema_name()):
@@ -516,7 +525,7 @@ def provision_lead(lead: Lead, domain_suffix: str = "localhost", requested_slug:
         "lead_provision_start",
         lead_id=lead.id,
         lead_status=getattr(lead, "status", None),
-        requested_slug=(requested_slug or "").strip().lower() or None,
+        requested_slug=requested_slug or None,
         domain_suffix=normalize_domain_suffix(domain_suffix),
     )
 
