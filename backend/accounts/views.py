@@ -4815,19 +4815,23 @@ class AdminPlatformSettingsView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     # {field_name: (min_value, max_value_or_None)}
+    # Next97 A fresh: decimal fields had no column maximum, so
+    # a huge plain value overflowed the numeric column at
+    # save (500) -- the next61 admin-delivery family. Bound
+    # each field to its column max_digits.
     FIELD_RULES = {
-        "wallet_charge_approval_threshold": (0, None),
-        "ride_base_fare": (0, None),
-        "ride_per_km": (0, None),
-        "ride_per_minute": (0, None),
-        "ride_minimum_fare": (0, None),
+        "wallet_charge_approval_threshold": (0, "99999999.99"),
+        "ride_base_fare": (0, "999999.99"),
+        "ride_per_km": (0, "999999.99"),
+        "ride_per_minute": (0, "999999.99"),
+        "ride_minimum_fare": (0, "999999.99"),
         "ride_commission_pct": (0, 100),
         # Wave D-A: COD cash cap (0 disables). Default 1,000 MAD.
-        "driver_cash_cap": (0, None),
+        "driver_cash_cap": (0, "99999999.99"),
         # Wave D-B numeric delivery config.
-        "driver_min_payout": (0, None),
+        "driver_min_payout": (0, "99999999.99"),
         "delivery_return_payout_pct": (0, 100),
-        "delivery_pickup_gps_radius_km": (0, None),
+        "delivery_pickup_gps_radius_km": (0, "9999.99"),
     }
     INT_FIELD_RULES = {
         "delivery_noshow_wait_minutes": (0, 120),
@@ -4926,7 +4930,7 @@ class AdminPlatformSettingsView(APIView):
                     {"detail": f"{field} must be at least {min_val}."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            if max_val is not None and val > max_val:
+            if max_val is not None and val > type(val)(str(max_val)):
                 return Response(
                     {"detail": f"{field} cannot exceed {max_val}."},
                     status=status.HTTP_400_BAD_REQUEST,
