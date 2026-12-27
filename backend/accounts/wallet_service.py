@@ -1542,12 +1542,20 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
 
     from django.utils import timezone as _tz
 
+    # Next95 C (next94 residual): absurd-past received_at was
+    # unbounded at both doors -- cash "received" years ago
+    # recorded today backdated the receipt ledger. Aware,
+    # within the last 366 days (annual reconciliation window),
+    # non-future only. Replay amount mismatch stays the pinned
+    # R13-G4 warn-never-block design -- kept.
+    _now = _tz.now()
     if not isinstance(received_at, _datetime) \
             or _tz.is_naive(received_at) \
-            or received_at > _tz.now() + _timedelta(minutes=5):
+            or received_at > _now + _timedelta(minutes=5) \
+            or received_at < _now - _timedelta(days=366):
         raise WalletError(
-            "received_at must be an aware datetime, "
-            "not in the future")
+            "received_at must be an aware datetime within "
+            "the last 366 days, not in the future")
     settle_amount = None
     if settle_up_to is not None:
         settle_amount = _money(settle_up_to)
@@ -1578,6 +1586,20 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
                 "cash top-up replay with a different amount schema=%s tenant_id=%s receipt_id=%s",
                 _schema(), tenant_id, existing.id,
             )
+        # Next95 C fresh: a same-key replay carrying a
+        # different receipt_reference silently returned the
+        # original as duplicate -- the admin was told a second
+        # receipt was recorded when it was not (reference
+        # identity is 409-guarded on the fresh path; amount
+        # mismatch above stays warn-only by pinned design).
+        if existing.receipt_reference != reference:
+            payments_logger.error(
+                "cash top-up idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, idempotency_key,
+            )
+            raise WalletError(
+                "idempotency key collision: receipt_reference "
+                "does not match the original receipt")
         wallet_tx = None
         if existing.wallet_transaction_id:
             wallet_tx = WalletTransaction.objects.filter(

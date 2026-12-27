@@ -408,12 +408,15 @@ class TestCashTopup(_SettlementDBBase):
     def test_replay_different_amount_returns_original(self):
         cust = self._customer()
         self._link(cust)
+        ref = self._receipt_ref()
         r1 = self._post_cash(
-            self._cash_body(amount="100.00", idempotency_key="k-replay-2")
+            self._cash_body(amount="100.00", idempotency_key="k-replay-2",
+                            receipt_reference=ref)
         )
         self.assertEqual(r1.status_code, status.HTTP_201_CREATED, r1.data)
         r2 = self._post_cash(
-            self._cash_body(amount="150.00", idempotency_key="k-replay-2")
+            self._cash_body(amount="150.00", idempotency_key="k-replay-2",
+                            receipt_reference=ref)
         )
         self.assertEqual(r2.status_code, status.HTTP_200_OK, r2.data)
         self.assertTrue(r2.data.get("duplicate"))
