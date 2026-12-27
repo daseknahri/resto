@@ -550,6 +550,38 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
             raise WalletError(
                 "idempotency key mismatch: already used for a "
                 "different payout note or actor")
+        # Next102 C residual: replay never verified the
+        # wallet-debit leg exists -- a payout row whose
+        # single-ledger debit is missing (legacy pre-guard
+        # row) replayed as settled while the balance was
+        # never extinguished and the same earnings could
+        # still leave by cash-out. Legacy replay is pinned
+        # (next28/29), so complete the exact leg once here
+        # (insufficient balance refuses); a present but
+        # mismatched leg is tamper and refuses.
+        _leg = WalletTransaction.objects.filter(
+            idempotency_key=f"driverpayout:{existing.id}").first()
+        if _leg is None:
+            from .wallet_service import debit_wallet
+            from .verticals import DRIVER
+            debit_wallet(
+                existing.driver_id, amount,
+                tx_type=WalletTransaction.Type.CASHOUT,
+                idempotency_key=f"driverpayout:{existing.id}",
+                reference=f"driverpayout:{existing.id}",
+                note="Direct driver settlement",
+                vertical=DRIVER,
+                currency=currency,
+            )
+        elif (_leg.customer_id != existing.driver_id
+                or str(_leg.type) != str(
+                    WalletTransaction.Type.CASHOUT)
+                or _money(_leg.amount) != amount
+                or str(_leg.currency or "MAD").strip().upper()
+                != currency):
+            raise WalletError(
+                "idempotency key mismatch: stored payout has "
+                "no matching wallet debit leg")
         return existing
 
     if idempotency_key:
