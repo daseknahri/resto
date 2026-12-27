@@ -3268,7 +3268,24 @@ class AdminRatingModerationView(APIView):
 
     def get(self, request, *args, **kwargs):
         from .models import RatingModerationReport
-        wanted = (request.query_params.get("status") or "pending").strip()
+        # Next94 B fresh: ?status= garbage/padded/uppercase
+        # silently filtered to an empty 200 list -- a typo
+        # read as "no cases". Exact status text only;
+        # absent/empty keeps the pending default.
+        _raw_status = request.query_params.get("status")
+        if _raw_status in (None, ""):
+            wanted = "pending"
+        elif _raw_status in ("all", "pending",
+                             "confirmed_hidden", "restored",
+                             "withdrawn"):
+            wanted = _raw_status
+        else:
+            return Response(
+                {"detail": "status must be pending, "
+                           "confirmed_hidden, restored, "
+                           "withdrawn or all.",
+                 "code": "invalid_status"},
+                status=status.HTTP_400_BAD_REQUEST)
         qs = RatingModerationReport.objects.select_related("tenant", "reported_by").order_by("-created_at")
         if wanted != "all":
             qs = qs.filter(status=wanted)
@@ -3287,7 +3304,12 @@ class AdminRatingModerationView(APIView):
         ]})
 
     def post(self, request, report_id, *args, **kwargs):
-        action = str(request.data.get("action") or "").strip()
+        # Next94 B (next93 residual): action was str()-coerced
+        # and stripped, so " restore " reviewed a case at a
+        # value never sent in exact form. Exact enum text
+        # only; non-string stays fail-closed 400.
+        _data = request.data if isinstance(request.data, dict) else {}
+        action = _data.get("action")
         if action not in ("restore", "confirm_hide"):
             return Response({"detail": "action must be restore or confirm_hide.", "code": "invalid_action"}, status=status.HTTP_400_BAD_REQUEST)
         from django.db import transaction as _tx
