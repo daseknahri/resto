@@ -879,7 +879,19 @@ class AppManifestView(APIView):
             # Pull profile fields
             profile = getattr(tenant, "profile", None)
             restaurant_name = getattr(tenant, "name", "Restaurant") or "Restaurant"
-            short_name = restaurant_name[:12]  # manifest short_name limit
+            # Next94 A (next93 residual): short_name was
+            # name[:12], a mid-word cut ("Chez Hassan " with a
+            # trailing space). Longest whole-word prefix that
+            # fits the 12-char manifest guidance wins; when no
+            # word fits, omit short_name (launchers fall back
+            # to name) rather than truncating.
+            _words = str(restaurant_name).split()
+            short_name = ""
+            for _word in _words:
+                _candidate = f"{short_name} {_word}".strip()
+                if len(_candidate) > 12:
+                    break
+                short_name = _candidate
             logo_url = (getattr(profile, "logo_url", "") or "").strip()
             primary_color = (getattr(profile, "primary_color", "") or "#0b1c1a").strip() or "#0b1c1a"
             secondary_color = (getattr(profile, "secondary_color", "") or "#F59E0B").strip() or "#F59E0B"
@@ -890,7 +902,7 @@ class AppManifestView(APIView):
 
             manifest = {
                 "name": restaurant_name,
-                "short_name": short_name,
+                **({"short_name": short_name} if short_name else {}),
                 "description": f"Order online from {restaurant_name}",
                 "start_url": "/browse",
                 "scope": "/",

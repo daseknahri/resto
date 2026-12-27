@@ -23188,6 +23188,51 @@ class OwnerIngredientDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+def _plain_quantity(value):
+    """Plain exact 3dp quantity or None (next94 A).
+
+    Decimal(str(...)) respelled text -- underscore (1_0),
+    exponent (1e1), Arabic-Indic digits -- and sub-3dp values
+    rounded silently in the numeric(...,3) columns. Plain
+    decimal text only for strings; JSON numbers unchanged;
+    exact to the column's 3dp (trailing zeros pass).
+    """
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str)):
+        return None
+    if isinstance(value, str):
+        _text = value.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return None
+    try:
+        amount = Decimal(str(value).strip())
+    except Exception:
+        return None
+    if not amount.is_finite() \
+            or abs(amount) > Decimal("999999999999"):
+        return None
+    if amount != amount.quantize(Decimal("0.001")):
+        return None
+    return amount
+
+
+def _plain_pk(value):
+    """Plain positive pk or None: int / digit text only."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 1 else None
+    if isinstance(value, str):
+        _text = value.strip()
+        if _text.isascii() and _text.isdigit() \
+                and len(_text) <= 19:
+            _pk = int(_text)
+            return _pk if _pk >= 1 else None
+    return None
+
+
 class OwnerIngredientAdjustView(APIView):
     """POST /api/owner/ingredients/<pk>/adjust/
 
@@ -23199,14 +23244,18 @@ class OwnerIngredientAdjustView(APIView):
     permission_classes = [IsTenantOwnerAccessDenied]
 
     def post(self, request, pk):
+        # Next94 A (next93 residual): delta was Decimal(str())
+        # after the lookup -- respelled text adjusted stock at
+        # a value never typed plain, sub-3dp rounded silently.
+        # Plain exact 3dp only, refused before any lookup.
+        _data = request.data if isinstance(request.data, dict) else {}
+        delta = _plain_quantity(_data.get("delta", 0))
+        if delta is None:
+            return Response({"detail": "Invalid delta value."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             ing = Ingredient.objects.get(pk=pk, is_active=True)
         except Ingredient.DoesNotExist:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        try:
-            delta = Decimal(str(request.data.get("delta", 0)))
-        except Exception:
-            return Response({"detail": "Invalid delta value."}, status=status.HTTP_400_BAD_REQUEST)
         # Gap round c: Decimal("NaN")/Infinity parse fine and != 0, then
         # exploded at the DB (500); an unbounded delta overflowed the
         # max_digits=12 field the same way. Refuse cleanly, and keep the
@@ -23251,18 +23300,26 @@ class OwnerDishRecipeView(APIView):
         return Response(RecipeLineSerializer(qs, many=True).data)
 
     def post(self, request, dish_id):
+        # Next94 A (next93 residual): quantity was
+        # Decimal(str()) -- respelled text and silent sub-3dp
+        # rounding -- and its bound (999999999.999) exceeded
+        # the field (max_digits=10, dp=3), so a huge quantity
+        # overflowed at the DB; ingredient pk was raw (True
+        # read as 1, "1_0" as 10). Plain exact quantity and
+        # plain pk only, refused before any lookup.
+        _data = request.data if isinstance(request.data, dict) else {}
+        quantity = _plain_quantity(_data.get("quantity", 0))
+        if quantity is None:
+            return Response({"detail": "Invalid quantity."}, status=status.HTTP_400_BAD_REQUEST)
+        if quantity <= Decimal("0") or quantity > Decimal("9999999.999"):
+            return Response({"detail": "Quantity must be a positive finite number."}, status=status.HTTP_400_BAD_REQUEST)
+        ingredient_id = _plain_pk(_data.get("ingredient"))
+        if ingredient_id is None:
+            return Response({"detail": "Invalid ingredient."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             dish = Dish.objects.get(pk=dish_id)
         except Dish.DoesNotExist:
             return Response({"detail": "Dish not found."}, status=status.HTTP_404_NOT_FOUND)
-        ingredient_id = request.data.get("ingredient")
-        try:
-            quantity = Decimal(str(request.data.get("quantity", 0)))
-        except Exception:
-            return Response({"detail": "Invalid quantity."}, status=status.HTTP_400_BAD_REQUEST)
-        # NaN comparison raises InvalidOperation (500); bound to the field.
-        if not quantity.is_finite() or quantity <= Decimal("0") or quantity > Decimal("999999999.999"):
-            return Response({"detail": "Quantity must be a positive finite number."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             ing = Ingredient.objects.get(pk=ingredient_id, is_active=True)
         except (Ingredient.DoesNotExist, TypeError, ValueError):
