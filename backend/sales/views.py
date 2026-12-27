@@ -1079,14 +1079,38 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
         return [IsPlatformAdmin()]
 
     def get_queryset(self):
+        # Next96 B (next95 residual): garbage ?status= was
+        # stripped/lowered and filtered silently to an empty
+        # admin list; ?source= was stripped into a match never
+        # typed exact. Exact enum status / plain bounded
+        # source text only (source is free-form stored text,
+        # no choices), refused before any query. List-action
+        # only: get_queryset is shared with create/destroy.
+        # Absent/empty keeps the unfiltered list (FE sends
+        # exact LEAD_STATUS_OPTIONS values or omits).
+        _params = self.request.query_params
+        _status = _params.get("status")
+        _source = _params.get("source")
+        if getattr(self, "action", None) == "list":
+            if _status and _status not in (
+                    "new", "contacted", "won", "lost", "no_show",
+                    "paid", "provisioning", "live"):
+                raise DRFValidationError(
+                    {"detail": "Invalid status filter."})
+            if _source and (
+                    _source != _source.strip()
+                    or len(_source) > 100
+                    or any(ord(_c) < 32 or ord(_c) == 127
+                           for _c in _source)):
+                raise DRFValidationError(
+                    {"detail": "Invalid source filter."})
         queryset = _with_reservation_reminder_metrics(
             Lead.objects.filter(archived_at__isnull=True)
             .select_related("plan", "tenant")
             .order_by("-created_at")
         )
-        source = (self.request.query_params.get("source") or "").strip()
-        if source:
-            queryset = queryset.filter(source=source)
+        if _source:
+            queryset = queryset.filter(source=_source)
         else:
             # The provisioning/operations list must show genuine sales leads only.
             # Reservation/table bookings also create Lead rows but must never appear in
@@ -1096,9 +1120,8 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
         tenant_slug = (self.request.query_params.get("tenant") or "").strip().lower()
         if tenant_slug:
             queryset = queryset.filter(tenant__slug=tenant_slug)
-        status_filter = (self.request.query_params.get("status") or "").strip().lower()
-        if status_filter:
-            queryset = queryset.filter(status=status_filter)
+        if _status:
+            queryset = queryset.filter(status=_status)
         return queryset
 
     def create(self, request, *args, **kwargs):
