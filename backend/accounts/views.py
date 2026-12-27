@@ -5012,6 +5012,28 @@ class AdminPlatformSettingsView(APIView):
         return Response(self._serialize(cfg))
 
 
+def _accounts_pagination_belt(request, *params):
+    # Next99 B (next98 residual): accounts admin paging
+    # int()-coerced respelled values and silently fell
+    # back to defaults on garbage, paging at a page never
+    # asked for. Plain integer text only (FE sends numeric
+    # paging), refused before the PII audit/query; absent/
+    # empty keeps defaults, plain out-of-range keeps the
+    # clamp. AdminRideListView's page fallback is pinned
+    # deliberate (test_bad_page_falls_back_to_page_1) and
+    # is not belted here.
+    for _param in params:
+        _raw = request.query_params.get(_param)
+        if _raw:
+            _body = _raw[1:] if _raw.startswith("-") else _raw
+            if (len(_raw) > 18 or not _raw.isascii()
+                    or not _body.isdigit()):
+                return Response(
+                    {"detail": f"Invalid {_param} filter."},
+                    status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
 class AdminCustomerListView(APIView):
     """GET /api/admin/customers/ — the platform customer directory (marketplace clients).
 
@@ -5029,22 +5051,43 @@ class AdminCustomerListView(APIView):
     def get(self, request, *args, **kwargs):
         from django.db.models import Q
 
+        _belt = _accounts_pagination_belt(
+            request, "page", "page_size")
+        if _belt is not None:
+            return _belt
+        # Next99 B fresh: search was strip-coerced and the
+        # drivers/verified flags lower-coerced, garbage flag
+        # values silently widening the PII list (FE sends
+        # trimmed search, flag=1). Exact text only.
+        search = request.query_params.get("search") or ""
+        if search and (
+                search != search.strip()
+                or len(search) > 120
+                or any(ord(_c) < 32 or ord(_c) == 127
+                       for _c in search)):
+            return Response(
+                {"detail": "Invalid search filter."},
+                status=status.HTTP_400_BAD_REQUEST)
+        for _flag in ("drivers_only", "verified_only"):
+            _flag_raw = request.query_params.get(_flag)
+            if _flag_raw and _flag_raw not in ("1", "true"):
+                return Response(
+                    {"detail": f"Invalid {_flag} filter."},
+                    status=status.HTTP_400_BAD_REQUEST)
         qs = Customer.objects.all().order_by("-created_at")
-        search = (request.query_params.get("search") or "").strip()
         if search:
             _digits = "".join(c for c in search if c.isdigit())
             _phone_q = Q(phone_digits=_digits[-9:]) if len(_digits) >= 5 else Q(phone__icontains=search)
             qs = qs.filter(Q(name__icontains=search) | Q(email__icontains=search) | _phone_q)
-        if str(request.query_params.get("drivers_only") or "").lower() in ("1", "true"):
+        if request.query_params.get("drivers_only") in ("1", "true"):
             qs = qs.filter(is_driver=True)
-        if str(request.query_params.get("verified_only") or "").lower() in ("1", "true"):
+        if request.query_params.get("verified_only") in ("1", "true"):
             qs = qs.filter(phone_verified=True)
 
-        try:
-            page = max(1, int(request.query_params.get("page") or 1))
-            page_size = min(100, max(1, int(request.query_params.get("page_size") or 25)))
-        except (ValueError, TypeError):
-            page, page_size = 1, 25
+        page = min(1000, max(
+            1, int(request.query_params.get("page") or 1)))
+        page_size = min(100, max(
+            1, int(request.query_params.get("page_size") or 25)))
 
         total = qs.count()
         start = (page - 1) * page_size
@@ -17565,6 +17608,10 @@ class AdminDeliveryJobListView(APIView):
                     and int(_tenant_filter) >= 1):
                 return Response({"detail": "Invalid tenant_id."}, status=status.HTTP_400_BAD_REQUEST)
             _tenant_id = int(_tenant_filter)
+        _belt = _accounts_pagination_belt(
+            request, "page", "page_size")
+        if _belt is not None:
+            return _belt
 
         log_admin_action(
             action=AdminAuditLog.Actions.DELIVERY_JOB_PII_VIEWED,
@@ -17588,15 +17635,10 @@ class AdminDeliveryJobListView(APIView):
         # unreachable. The response is now the envelope {results, total, page,
         # page_size}; ?page= (1-based, default 1) and ?page_size= (default 100,
         # clamped to 1..200) page through the full set.
-        try:
-            page = min(1000, max(1, int(request.query_params.get("page", 1))))
-        except (TypeError, ValueError):
-            page = 1
-        try:
-            page_size = int(request.query_params.get("page_size", 100))
-        except (TypeError, ValueError):
-            page_size = 100
-        page_size = min(200, max(1, page_size))
+        page = min(1000, max(
+            1, int(request.query_params.get("page") or 1)))
+        page_size = min(200, max(
+            1, int(request.query_params.get("page_size") or 100)))
         total = qs.count()
         jobs = list(qs[(page - 1) * page_size: page * page_size])
         # Batch-fetch business_type + merchant phone for all jobs (one query each —
