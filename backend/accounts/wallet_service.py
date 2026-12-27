@@ -1527,6 +1527,32 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
             or len(idempotency_key.strip()) > 120:
         raise WalletError("record_cash_topup requires an idempotency_key")
     idempotency_key = idempotency_key.strip()
+    # Next94 C (next93 residual): received_at was unchecked
+    # at the service -- a non-view caller's string/naive/date/
+    # None reached the DateTimeField (DB error or silent
+    # naive-as-UTC) and a future-dated receipt was accepted
+    # at both doors. Aware, non-future datetime only (5-min
+    # clock skew), refused at entry. Fresh: settle_up_to was
+    # only belted after the replay return + tenant lock, so
+    # garbage settle text on a replay was silently ignored;
+    # belt it here too. Its clamp above unsettled/wallet is
+    # documented min() design -- kept.
+    from datetime import datetime as _datetime
+    from datetime import timedelta as _timedelta
+
+    from django.utils import timezone as _tz
+
+    if not isinstance(received_at, _datetime) \
+            or _tz.is_naive(received_at) \
+            or received_at > _tz.now() + _timedelta(minutes=5):
+        raise WalletError(
+            "received_at must be an aware datetime, "
+            "not in the future")
+    settle_amount = None
+    if settle_up_to is not None:
+        settle_amount = _money(settle_up_to)
+        if settle_amount < 0:
+            raise WalletError("settle_up_to must not be negative")
     _cash_reference = f"cash:{reference}"
     if len(_cash_reference) > 100:
         import hashlib as _hashlib
@@ -1574,11 +1600,6 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
     ).exists():
         raise DuplicateReceiptReference("receipt_reference already exists for this tenant")
 
-    settle_amount = None
-    if settle_up_to is not None:
-        settle_amount = _money(settle_up_to)
-        if settle_amount < 0:
-            raise WalletError("settle_up_to must not be negative")
     # Lock order: platform row first when the combined settle runs, so the
     # combined call and the standalone settle leg lock in the same order.
     if settle_amount and settle_amount > 0:
