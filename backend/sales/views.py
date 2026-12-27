@@ -254,6 +254,41 @@ def _parse_positive_int(value: str, *, default: int, min_value: int = 1, max_val
     return parsed
 
 
+def _pagination_belt(request, *params):
+    # Next98 B (next97 residual): garbage/respelled paging
+    # ints silently fell back to defaults in
+    # _parse_positive_int, paging at a page never asked
+    # for. Plain integer text only (FE sends numeric
+    # paging), refused before any query; absent/empty
+    # keeps defaults, plain out-of-range keeps the clamp.
+    for _param in params:
+        _raw = request.query_params.get(_param)
+        if _raw and (
+                len(_raw) > 18
+                or not _raw.isascii()
+                or not re.fullmatch(r"-?\d+", _raw)):
+            return Response(
+                {"detail": f"Invalid {_param} filter."},
+                status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
+def _search_belt(request):
+    # Next98 B fresh: ?q= was strip-coerced / truncated
+    # (FE trims its search inputs). Exact plain search
+    # text only, refused before any query.
+    _raw = request.query_params.get("q") or ""
+    if _raw and (
+            _raw != _raw.strip()
+            or len(_raw) > 120
+            or any(ord(_c) < 32 or ord(_c) == 127
+                   for _c in _raw)):
+        return Response(
+            {"detail": "Invalid search filter."},
+            status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
 def _next_unique_slug(raw_value, *, fallback: str, max_length: int, used: set[str]) -> str:
     base = slugify(str(raw_value or "").strip()) or fallback
     base = base[:max_length].strip("-") or fallback
@@ -1458,6 +1493,9 @@ class ProvisioningJobViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     permission_classes = [IsPlatformAdmin]
 
     def list(self, request, *args, **kwargs):
+        _belt = _pagination_belt(request, "limit")
+        if _belt is not None:
+            return _belt
         limit = _parse_positive_int(
             request.query_params.get("limit"),
             default=100,
@@ -1503,6 +1541,9 @@ class AdminAuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
                 or any(ord(_c) < 32 or ord(_c) == 127
                        for _c in search)):
             return Response({"detail": "Invalid search filter."}, status=status.HTTP_400_BAD_REQUEST)
+        _belt = _pagination_belt(request, "page", "page_size")
+        if _belt is not None:
+            return _belt
         queryset = self.get_queryset()
         if action_filter:
             queryset = queryset.filter(action=action_filter)
@@ -1557,15 +1598,20 @@ class AdminTenantListView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     def get(self, request):
-        status_filter = (request.query_params.get("status") or "").strip().lower()
+        # Next98 B fresh: ?status= strip/lower, ?q= strip/
+        # truncate (FE sends exact values, trimmed search).
+        status_filter = request.query_params.get("status") or ""
         if status_filter and status_filter not in {
             Tenant.LifecycleStatus.ACTIVE,
             Tenant.LifecycleStatus.SUSPENDED,
             Tenant.LifecycleStatus.CANCELED,
         }:
             return Response({"detail": "Invalid status filter."}, status=status.HTTP_400_BAD_REQUEST)
-
-        search = (request.query_params.get("q") or "").strip()
+        _belt = _search_belt(request) or _pagination_belt(
+            request, "page", "page_size")
+        if _belt is not None:
+            return _belt
+        search = request.query_params.get("q") or ""
         page = _parse_positive_int(
             request.query_params.get("page"),
             default=1,
@@ -1608,7 +1654,7 @@ class AdminTenantListView(APIView):
             if status_filter:
                 queryset = queryset.filter(lifecycle_status=status_filter)
             if search:
-                term = search[:120]
+                term = search
                 queryset = queryset.filter(
                     Q(name__icontains=term)
                     | Q(slug__icontains=term)
@@ -2132,6 +2178,9 @@ class AdminTenantTimelineView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     def get(self, request, tenant_id):
+        _belt = _pagination_belt(request, "page", "page_size")
+        if _belt is not None:
+            return _belt
         page = _parse_positive_int(
             request.query_params.get("page"),
             default=1,
@@ -2550,6 +2599,9 @@ class AdminReservationAlertsView(APIView):
                 or not re.fullmatch(
                     r"[a-z0-9]+(?:-[a-z0-9]+)*", tenant_slug)):
             return Response({"detail": "Invalid tenant filter."}, status=status.HTTP_400_BAD_REQUEST)
+        _belt = _pagination_belt(request, "limit")
+        if _belt is not None:
+            return _belt
         limit = _parse_positive_int(request.query_params.get("limit"), default=30, min_value=1, max_value=200)
 
         with schema_context(get_public_schema_name()):
@@ -2625,13 +2677,18 @@ class OwnerReservationListView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        status_filter = (request.query_params.get("status") or "").strip().lower()
+        # Next98 B fresh: exact enum/search text only
+        # (FE sends exact values, trimmed search).
+        status_filter = request.query_params.get("status") or ""
         if status_filter and status_filter not in OWNER_RESERVATION_STATUSES:
             return Response({"detail": "Invalid status filter."}, status=status.HTTP_400_BAD_REQUEST)
-        reminder_filter = (request.query_params.get("reminder_status") or "").strip().lower()
+        reminder_filter = request.query_params.get("reminder_status") or ""
         if reminder_filter and reminder_filter not in OWNER_REMINDER_STATUSES:
             return Response({"detail": "Invalid reminder_status filter."}, status=status.HTTP_400_BAD_REQUEST)
-        search = (request.query_params.get("q") or "").strip()
+        _belt = _search_belt(request)
+        if _belt is not None:
+            return _belt
+        search = request.query_params.get("q") or ""
         from_date_raw = request.query_params.get("from")
         to_date_raw = request.query_params.get("to")
         booked_for_date_raw = request.query_params.get("booked_for_date")
@@ -2656,6 +2713,9 @@ class OwnerReservationListView(APIView):
             return Response({"detail": "'from' date cannot be after 'to' date."}, status=status.HTTP_400_BAD_REQUEST)
         if booked_for_from and booked_for_to and booked_for_from > booked_for_to:
             return Response({"detail": "'booked_for_from' cannot be after 'booked_for_to'."}, status=status.HTTP_400_BAD_REQUEST)
+        _belt = _pagination_belt(request, "page", "page_size")
+        if _belt is not None:
+            return _belt
         page = _parse_positive_int(
             request.query_params.get("page"),
             default=1,
@@ -3054,6 +3114,9 @@ class OwnerReservationTimelineView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant not resolved."}, status=status.HTTP_400_BAD_REQUEST)
+        _belt = _pagination_belt(request, "limit")
+        if _belt is not None:
+            return _belt
         limit = _parse_positive_int(
             request.query_params.get("limit"),
             default=50,
@@ -3334,13 +3397,18 @@ class OwnerReservationExportView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        status_filter = (request.query_params.get("status") or "").strip().lower()
+        # Next98 B fresh: exact enum/search text only
+        # (FE sends exact values, trimmed search).
+        status_filter = request.query_params.get("status") or ""
         if status_filter and status_filter not in OWNER_RESERVATION_STATUSES:
             return Response({"detail": "Invalid status filter."}, status=status.HTTP_400_BAD_REQUEST)
-        reminder_filter = (request.query_params.get("reminder_status") or "").strip().lower()
+        reminder_filter = request.query_params.get("reminder_status") or ""
         if reminder_filter and reminder_filter not in OWNER_REMINDER_STATUSES:
             return Response({"detail": "Invalid reminder_status filter."}, status=status.HTTP_400_BAD_REQUEST)
-        search = (request.query_params.get("q") or "").strip()
+        _belt = _search_belt(request)
+        if _belt is not None:
+            return _belt
+        search = request.query_params.get("q") or ""
         from_date_raw = request.query_params.get("from")
         to_date_raw = request.query_params.get("to")
         from_date = _parse_iso_date(from_date_raw or "")
