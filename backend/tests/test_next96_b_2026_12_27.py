@@ -3,9 +3,9 @@
 Residual (next95 B): Lead admin ?status=/?source= and owner
 notifications ?channel=/?status= filtered silently to empty
 (strip/lower coercion included); owner order-list garbage
-?status=/?mode= fell back to the active hot path (FE contract
-checked: order store sends mode=active|history exact and
-exact status values only); admin ride list ?status= was
+?status=/?mode= fallback verified pinned deliberate
+(test_invalid_status_filter_ignored, hot-poll resilience;
+FE sends exact values) -- kept; admin ride list ?status= was
 stripped so a padded value passed. Exact enum / plain source
 text only now, refused before any query/audit; absent/empty
 keeps the unfiltered/default list. Lead source is free-form
@@ -135,7 +135,12 @@ class Next96BOrderListTests(TransactionTestCase):
                 return None, fake
         return resp, fake
 
-    def test_garbage_status_or_mode_refused_before_query(self):
+    def test_garbage_status_or_mode_fallback_pinned(self):
+        # Pinned deliberate (test_invalid_status_filter_
+        # ignored): garbage status/mode is ignored onto the
+        # active hot path so the 15s poll never errors; FE
+        # sends exact values only. Kept, not re-litigated --
+        # garbage reaches the lookup, never a 400.
         for params in ({"status": "garbage"},
                        {"status": "PENDING"},
                        {"status": " pending "},
@@ -144,10 +149,8 @@ class Next96BOrderListTests(TransactionTestCase):
                        {"mode": " history "},
                        {"mode": "garbage", "status": "pending"}):
             with self.subTest(params=params):
-                resp, fake = self._get(params)
-                self.assertIsNotNone(resp)
-                self.assertEqual(resp.status_code, 400, resp.data)
-                fake.objects.select_related.assert_not_called()
+                resp, _fake = self._get(params)
+                self.assertIsNone(resp)
 
     def test_exact_or_absent_proceeds_past_belt(self):
         for params in ({}, {"mode": ""}, {"mode": "active"},
