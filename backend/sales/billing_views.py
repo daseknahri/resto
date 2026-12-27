@@ -374,9 +374,21 @@ class PublicSignupView(APIView):
         # the basic/restaurant defaults, respelled values
         # fall into the field errors below.
         plan_code_raw = _txt("plan_code") or "basic"
-        raw_slug = _txt("slug").strip()
+        raw_slug = _txt("slug")
         _slugified = slugify(raw_slug)
         requested_slug = _slugified[:50].strip("-")
+        if raw_slug and _slugified != raw_slug:
+            # Next101 A fresh (next100 residual): an explicit
+            # signup slug was slugify()-derived, provisioning
+            # at a different address than asked (punctuation-
+            # only fell back to the restaurant-name slug).
+            # Exact slugify output only; absent/empty derives
+            # from the restaurant name below.
+            errors.setdefault(
+                "slug",
+                "This address must use lowercase letters, "
+                "numbers or hyphens.")
+            requested_slug = ""
         if len(_slugified) > 50:
             # Next50 A carried: an explicit slug over 50 chars was
             # silently truncated (trailing hyphen stripped) and
@@ -747,7 +759,7 @@ class PublicSignupView(APIView):
                 result = provision_lead(
                     lead,
                     domain_suffix=_signup_domain_suffix(request.get_host()),
-                    requested_slug=requested_slug or slugify(restaurant_name)[:50] or None,
+                    requested_slug=requested_slug or slugify(restaurant_name)[:50].strip("-") or None,
                 )
             except ValueError as exc:
                 # Provisioning refused: release the phone claim so the
