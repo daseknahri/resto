@@ -536,6 +536,20 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
             raise WalletError(
                 "idempotency key mismatch: already used for a "
                 "different payout method or reference")
+        # Next101 C fresh: note/actor were not replay identity
+        # -- the same key re-recorded with a different note
+        # or by a different actor returned the stored payout
+        # as if that identity had landed. Supplied note/actor
+        # must match (omitted still replays, the reference
+        # shape; supplied actor vs stored absent mismatches).
+        _note = str(note or "").strip()
+        if (_note and _note != str(existing.note or "").strip()) \
+                or (actor_user_id is not None
+                    and getattr(existing, "actor_user_id", None)
+                    != actor_user_id):
+            raise WalletError(
+                "idempotency key mismatch: already used for a "
+                "different payout note or actor")
         return existing
 
     if idempotency_key:
