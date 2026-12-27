@@ -1416,7 +1416,11 @@ class CustomerServiceProfilesView(APIView):
         _raw_vertical = request.data.get("vertical")
         if _raw_vertical is not None and not isinstance(_raw_vertical, str):
             return Response({"detail": "Invalid vertical."}, status=status.HTTP_400_BAD_REQUEST)
-        vertical = (_raw_vertical or "").strip().lower()
+        # Next101 B fresh: a respelled vertical was strip/
+        # lower-coerced into mutating that profile's notify
+        # flags (a write door). Exact vertical text only;
+        # the wallet/marketplace read fallbacks stay pinned.
+        vertical = _raw_vertical or ""
         if vertical not in ALL_VERTICALS:
             return Response({"detail": "Invalid vertical."}, status=status.HTTP_400_BAD_REQUEST)
         for _key in ("notify_updates", "notify_promotions"):
@@ -2074,7 +2078,18 @@ class CustomerBusinessesView(APIView):
         if customer is None:
             return Response({"detail": "Authentication required."}, status=status.HTTP_401_UNAUTHORIZED)
 
-        vertical_q = (request.query_params.get("vertical") or "").strip()
+        # Next101 B fresh: ?vertical= here was strip-only
+        # with no validation -- "FOOD"/garbage silently read
+        # as an empty business list while padded " food "
+        # scoped. Own-data exact-or-400 (next99/100 B shape);
+        # absent/empty stays unscoped. The documented P3
+        # wallet/marketplace-orders fallback stays pinned.
+        from .verticals import ALL_VERTICALS
+        vertical_q = request.query_params.get("vertical") or ""
+        if vertical_q and vertical_q not in ALL_VERTICALS:
+            return Response(
+                {"detail": "Invalid vertical."},
+                status=status.HTTP_400_BAD_REQUEST)
 
         businesses = {}
         # Ordered-from businesses. Most-recent first so the first row seen per tenant carries
