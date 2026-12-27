@@ -689,22 +689,18 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
 
     def validate_primary_color(self, value):
         color = (value or "").strip()
-        if len(color) != 7 or not color.startswith("#"):
+        # Next95 A fresh: int(..., 16) respelled "#0F_66E" /
+        # "#+F766E" / "# F766E" into a stored colour never
+        # typed as hex. Exact #RRGGBB only.
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
             raise serializers.ValidationError("Primary color must be a hex value like #0F766E.", code="color_invalid")
-        try:
-            int(color[1:], 16)
-        except ValueError:
-            raise serializers.ValidationError("Primary color must be a valid hex value.", code="color_invalid")
         return color.upper()
 
     def validate_secondary_color(self, value):
         color = (value or "").strip()
-        if len(color) != 7 or not color.startswith("#"):
+        # Next95 A fresh: see validate_primary_color.
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
             raise serializers.ValidationError("Secondary color must be a hex value like #F59E0B.", code="color_invalid")
-        try:
-            int(color[1:], 16)
-        except ValueError:
-            raise serializers.ValidationError("Secondary color must be a valid hex value.", code="color_invalid")
         return color.upper()
 
     def validate_menu_card_layout(self, value):

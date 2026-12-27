@@ -831,6 +831,43 @@ class OwnerDeletionRequestView(APIView):
         return Response({"status": "requested", "deletion_requested_at": t.deletion_requested_at.isoformat()})
 
 
+def _manifest_colour(value, fallback):
+    """Stored colour only when exact #RRGGBB (next95 A).
+
+    Legacy/imported stored text reached the manifest unchecked
+    (and a non-string crashed .strip()). Fitting candidate or
+    the platform default, never the garbage verbatim.
+    """
+    if isinstance(value, str):
+        _text = value.strip()
+        if len(_text) == 7 and _text[0] == "#" and all(
+                _c in "0123456789abcdefABCDEF"
+                for _c in _text[1:]):
+            return _text
+    return fallback
+
+
+def _manifest_logo_url(value):
+    """Stored logo only as http(s) or root-relative URL.
+
+    A stored javascript:/data:/protocol-relative logo reached
+    the manifest icon src unchecked. Fitting candidate or ""
+    (icon omitted), never reinterpreted.
+    """
+    if not isinstance(value, str):
+        return ""
+    _text = value.strip()
+    if not _text or any(_c.isspace() or ord(_c) < 32
+                        or _c == "\\" for _c in _text):
+        return ""
+    if _text.startswith("/") and not _text.startswith("//"):
+        return _text
+    _parsed = urlparse(_text)
+    if _parsed.scheme in ("http", "https") and _parsed.netloc:
+        return _text
+    return ""
+
+
 class AppManifestView(APIView):
     """
     GET /app-manifest.json
@@ -878,7 +915,11 @@ class AppManifestView(APIView):
         else:
             # Pull profile fields
             profile = getattr(tenant, "profile", None)
-            restaurant_name = getattr(tenant, "name", "Restaurant") or "Restaurant"
+            _raw_name = getattr(tenant, "name", "Restaurant")
+            restaurant_name = (
+                _raw_name.strip()
+                if isinstance(_raw_name, str) and _raw_name.strip()
+                else "Restaurant")
             # Next94 A (next93 residual): short_name was
             # name[:12], a mid-word cut ("Chez Hassan " with a
             # trailing space). Longest whole-word prefix that
@@ -892,9 +933,14 @@ class AppManifestView(APIView):
                 if len(_candidate) > 12:
                     break
                 short_name = _candidate
-            logo_url = (getattr(profile, "logo_url", "") or "").strip()
-            primary_color = (getattr(profile, "primary_color", "") or "#0b1c1a").strip() or "#0b1c1a"
-            secondary_color = (getattr(profile, "secondary_color", "") or "#F59E0B").strip() or "#F59E0B"
+            # Next95 A (next94 residual): stored logo/colour
+            # lanes unchecked -- fitting candidates only.
+            logo_url = _manifest_logo_url(
+                getattr(profile, "logo_url", ""))
+            primary_color = _manifest_colour(
+                getattr(profile, "primary_color", ""), "#0b1c1a")
+            secondary_color = _manifest_colour(
+                getattr(profile, "secondary_color", ""), "#F59E0B")
 
             tenant_icons = list(icons)
             if logo_url:
