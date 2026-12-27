@@ -1744,6 +1744,52 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
     }
 
 
+def _settlement_wallet_reference(prefix, reference):
+    # Next100 C (next99 residual): the wallet-leg label
+    # truncated [:100] while the platform row holds [:120]
+    # and references cap at 100 chars, so distinct long
+    # references sharing a prefix collapsed into one wallet
+    # label lane. A long reference hashes to a distinct
+    # bounded label (cash-topup next93 C shape); short
+    # references keep the plain label.
+    label = f"{prefix}:{reference}"
+    if len(label) <= 100:
+        return label
+    import hashlib as _hashlib
+    digest = _hashlib.sha256(reference.encode("utf-8")).hexdigest()
+    head = f"{prefix}:sha256:"
+    return head + digest[:100 - len(head)]
+
+
+def _settlement_wallet_leg_ok(wallet_tx, prefix, reference,
+                              note, existing):
+    # Next100 C: replay identity read the platform row
+    # only. The wallet leg must carry the same reference
+    # (new hashed label, or the legacy truncated label --
+    # the platform reference already proved identity),
+    # note, amount and MAD currency; a legacy row without
+    # the stored field cannot prove a mismatch.
+    if wallet_tx is None:
+        return True
+    _ref = getattr(wallet_tx, "reference", None)
+    if _ref is not None and _ref not in (
+            _settlement_wallet_reference(prefix, reference),
+            f"{prefix}:{reference}"[:100]):
+        return False
+    _note = getattr(wallet_tx, "note", None)
+    if _note is not None and (_note or "") != note:
+        return False
+    _amt = getattr(wallet_tx, "amount", None)
+    _existing_amt = getattr(existing, "amount", None)
+    if _amt is not None and _existing_amt is not None \
+            and _money(_amt) != _money(_existing_amt):
+        return False
+    _currency = getattr(wallet_tx, "currency", None)
+    if _currency is not None and _currency != "MAD":
+        return False
+    return True
+
+
 @transaction.atomic
 def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id, amount=None,
                               idempotency_key, reference, note=""):
@@ -1828,6 +1874,12 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         if (_amt is not None and requested is not None
                 and requested < _money(_amt)):
             return False
+        # Next100 C (next99 residual): no currency input,
+        # stored MAD always -- a non-MAD stored row is not
+        # this settlement.
+        _currency = getattr(existing, "currency", None)
+        if _currency is not None and _currency != "MAD":
+            return False
         return True
 
     existing = _find_idempotent_platform(platform_key)
@@ -1839,7 +1891,10 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
                 _schema(), tenant_id, customer_id, platform_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
-        if not _settle_replay_ok(existing):
+        if not _settle_replay_ok(existing) or not \
+                _settlement_wallet_leg_ok(
+                    wallet_tx, "settlement", reference,
+                    note, existing):
             raise WalletError(
                 "idempotency key collision: settle identity "
                 "does not match the original settlement")
@@ -1851,7 +1906,10 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
         if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
             raise WalletError("idempotency key collision: belongs to another customer")
-        if not _settle_replay_ok(existing):
+        if not _settle_replay_ok(existing) or not \
+                _settlement_wallet_leg_ok(
+                    wallet_tx, "settlement", reference,
+                    note, existing):
             raise WalletError(
                 "idempotency key collision: settle identity "
                 "does not match the original settlement")
@@ -1895,7 +1953,8 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         customer_id, target,
         tx_type=WalletTransaction.Type.COMMISSION_DEBIT,
         idempotency_key=wallet_key,
-        reference=f"settlement:{reference}"[:100],
+        reference=_settlement_wallet_reference(
+            "settlement", reference),
         tenant_id=tenant_id,
         note=(note or "")[:200],
         currency="MAD",
@@ -1989,6 +2048,9 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
         _amt = getattr(existing, "amount", None)
         if _amt is not None and amount < _money(_amt):
             return False
+        _currency = getattr(existing, "currency", None)
+        if _currency is not None and _currency != "MAD":
+            return False
         return True
 
     existing = _find_idempotent_platform(rev_key)
@@ -2000,7 +2062,10 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
                 _schema(), tenant_id, customer_id, rev_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
-        if not _reverse_replay_ok(existing):
+        if not _reverse_replay_ok(existing) or not \
+                _settlement_wallet_leg_ok(
+                    wallet_tx, "settlement-rev", reference,
+                    note, existing):
             raise WalletError(
                 "idempotency key collision: reversal identity "
                 "does not match the original reversal")
@@ -2012,7 +2077,10 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
         wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
         if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
             raise WalletError("idempotency key collision: belongs to another customer")
-        if not _reverse_replay_ok(existing):
+        if not _reverse_replay_ok(existing) or not \
+                _settlement_wallet_leg_ok(
+                    wallet_tx, "settlement-rev", reference,
+                    note, existing):
             raise WalletError(
                 "idempotency key collision: reversal identity "
                 "does not match the original reversal")
@@ -2038,7 +2106,8 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
         customer_id, amount,
         tx_type=WalletTransaction.Type.COMMISSION_REVERSAL,
         idempotency_key=wallet_key,
-        reference=f"settlement-rev:{reference}"[:100],
+        reference=_settlement_wallet_reference(
+            "settlement-rev", reference),
         tenant_id=tenant_id,
         note=(note or "")[:200],
         currency="MAD",
