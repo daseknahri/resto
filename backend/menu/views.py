@@ -11811,25 +11811,15 @@ class OwnerOrderListView(APIView):
         if not _can_kitchen(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
-        # Next96 B (next95 residual): garbage ?status=/?mode=
-        # fell back to the active hot path, so a typo read as
-        # the live board. FE contract checked: the order
-        # store sends mode=active|history and exact status
-        # values only. Exact text only, refused before any
-        # query; absent/empty keeps the active default.
-        status_filter = request.query_params.get("status") or ""
-        if status_filter and status_filter not in (
-                "scheduled", "pending", "confirmed", "preparing",
-                "ready", "out_for_delivery", "completed",
-                "cancelled"):
-            return Response(
-                {"detail": "Invalid status filter."},
-                status=status.HTTP_400_BAD_REQUEST)
-        mode = request.query_params.get("mode") or "active"
-        if mode not in ("active", "history"):
-            return Response(
-                {"detail": "Invalid mode."},
-                status=status.HTTP_400_BAD_REQUEST)
+        # Next96 B (next95 residual): owner order-list garbage
+        # ?status=/?mode= fallback verified PINNED deliberate
+        # (test_invalid_status_filter_ignored: invalid status
+        # is ignored onto the active hot path so the 15s poll
+        # never paints an error banner; FE contract sends
+        # mode=active|history and exact status values only).
+        # Kept, not re-litigated.
+        status_filter = request.query_params.get("status", "").strip().lower()
+        mode = request.query_params.get("mode", "active").strip().lower()
         valid_statuses = {s.value for s in Order.Status}
 
         # ── Parse limit / offset for paginated paths ──────────────────────────
