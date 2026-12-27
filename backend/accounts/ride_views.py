@@ -2218,15 +2218,27 @@ class AdminRideListView(APIView):
         qs = RideRequest.objects.select_related("rider", "driver").order_by("-created_at")
         if status_filter:
             qs = qs.filter(status=status_filter)
-        try:
-            page = min(1000, max(1, int(request.query_params.get("page", 1))))
-        except (TypeError, ValueError):
-            page = 1
-        try:
-            page_size = int(request.query_params.get("page_size", 50))
-        except (TypeError, ValueError):
-            page_size = 50
-        page_size = min(200, max(1, page_size))
+        # Next100 B: page fallback is pinned deliberate
+        # (test_bad_page_falls_back_to_page_1) and stays --
+        # but int() respelling ("1_0" -> 10) reads as
+        # garbage/default now, never a coerced page.
+        def _plain_or_default(_raw, _default):
+            if isinstance(_raw, bool):
+                return _default
+            if isinstance(_raw, int):
+                return _raw
+            if not isinstance(_raw, str) or not _raw \
+                    or len(_raw) > 18:
+                return _default
+            _body = _raw[1:] if _raw.startswith("-") else _raw
+            if not _raw.isascii() or not _body.isdigit():
+                return _default
+            return int(_raw)
+
+        page = min(1000, max(1, _plain_or_default(
+            request.query_params.get("page"), 1)))
+        page_size = min(200, max(1, _plain_or_default(
+            request.query_params.get("page_size"), 50)))
         total = qs.count()
         rides = qs[(page - 1) * page_size: page * page_size]
 
