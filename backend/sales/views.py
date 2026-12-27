@@ -1493,9 +1493,10 @@ class ProvisioningJobViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     permission_classes = [IsPlatformAdmin]
 
     def list(self, request, *args, **kwargs):
-        _belt = _pagination_belt(request, "limit")
-        if _belt is not None:
-            return _belt
+        # Next98 B: provisioning limit fallback verified
+        # pinned deliberate (test_non_numeric_limit_uses_
+        # default) in integrate chunk4 -- kept, unlike the
+        # audit/tenant/reservation paging belts below.
         limit = _parse_positive_int(
             request.query_params.get("limit"),
             default=100,
