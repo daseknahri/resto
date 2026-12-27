@@ -2195,22 +2195,28 @@ class AdminRideListView(APIView):
         from sales.audit import log_admin_action
         from sales.models import AdminAuditLog
 
+        # Next96 B (next95 residual): ?status= was stripped,
+        # so a padded value passed, and the PII audit log was
+        # written before the garbage check. Exact enum text
+        # only, refused before audit/query; absent/empty
+        # keeps the unfiltered list.
+        status_filter = request.query_params.get("status") or ""
+        if status_filter and status_filter not in (
+                "scheduled", "searching", "accepted", "arrived",
+                "in_progress", "completed", "cancelled"):
+            return Response(
+                {"detail": "Invalid status filter."},
+                status=status.HTTP_400_BAD_REQUEST)
+
         log_admin_action(
             action=AdminAuditLog.Actions.RIDE_PII_VIEWED,
             request=request,
             target_repr="admin:ride_list",
-            metadata={"filter": request.query_params.get("status", "")},
+            metadata={"filter": status_filter},
         )
 
         qs = RideRequest.objects.select_related("rider", "driver").order_by("-created_at")
-        status_filter = request.query_params.get("status", "").strip()
         if status_filter:
-            valid_statuses = [s.value for s in RideRequest.Status]
-            if status_filter not in valid_statuses:
-                return Response(
-                    {"detail": f"Invalid status '{status_filter}'. Valid values: {valid_statuses}"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
             qs = qs.filter(status=status_filter)
         try:
             page = min(1000, max(1, int(request.query_params.get("page", 1))))

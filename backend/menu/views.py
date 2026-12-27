@@ -11664,12 +11664,27 @@ class OwnerNotificationsView(APIView):
         tenant = getattr(request, "tenant", None)
         tenant_id = tenant.id if tenant else None
 
+        # Next96 B (next95 residual): garbage ?channel=/
+        # ?status= was stripped/lowered and filtered silently
+        # to an empty audit log. Exact enum text only,
+        # refused before any query; absent/empty keeps the
+        # unfiltered log (FE select sends exact values).
+        channel = request.query_params.get("channel")
+        if channel and channel not in (
+                "push", "sms", "email", "whatsapp"):
+            return Response(
+                {"detail": "Invalid channel filter."},
+                status=status.HTTP_400_BAD_REQUEST)
+        status_f = request.query_params.get("status")
+        if status_f and status_f not in (
+                "sent", "failed", "skipped"):
+            return Response(
+                {"detail": "Invalid status filter."},
+                status=status.HTTP_400_BAD_REQUEST)
         from accounts.models import NotificationLog
         qs = NotificationLog.objects.filter(tenant_id=tenant_id)
-        channel = (request.query_params.get("channel") or "").strip().lower()
         if channel:
             qs = qs.filter(channel=channel)
-        status_f = (request.query_params.get("status") or "").strip().lower()
         if status_f:
             qs = qs.filter(status=status_f)
 
@@ -11796,8 +11811,25 @@ class OwnerOrderListView(APIView):
         if not _can_kitchen(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
-        status_filter = request.query_params.get("status", "").strip().lower()
-        mode = request.query_params.get("mode", "active").strip().lower()
+        # Next96 B (next95 residual): garbage ?status=/?mode=
+        # fell back to the active hot path, so a typo read as
+        # the live board. FE contract checked: the order
+        # store sends mode=active|history and exact status
+        # values only. Exact text only, refused before any
+        # query; absent/empty keeps the active default.
+        status_filter = request.query_params.get("status") or ""
+        if status_filter and status_filter not in (
+                "scheduled", "pending", "confirmed", "preparing",
+                "ready", "out_for_delivery", "completed",
+                "cancelled"):
+            return Response(
+                {"detail": "Invalid status filter."},
+                status=status.HTTP_400_BAD_REQUEST)
+        mode = request.query_params.get("mode") or "active"
+        if mode not in ("active", "history"):
+            return Response(
+                {"detail": "Invalid mode."},
+                status=status.HTTP_400_BAD_REQUEST)
         valid_statuses = {s.value for s in Order.Status}
 
         # ── Parse limit / offset for paginated paths ──────────────────────────
