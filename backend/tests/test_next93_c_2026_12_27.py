@@ -25,6 +25,8 @@ from unittest.mock import MagicMock, patch
 
 from django.test import TransactionTestCase, override_settings
 
+from django.utils import timezone
+
 from accounts.views import CustomerWalletTransferView
 from accounts.wallet_service import WalletError, record_cash_topup
 
@@ -90,7 +92,7 @@ class Next93CCashTopupServiceTests(TransactionTestCase):
         kwargs = dict(
             admin_user_id=1, tenant_id=2, customer_id=3,
             amount="100.00", receipt_reference="CASH-1",
-            received_at=None, note="ok",
+            received_at=timezone.now(), note="ok",
             idempotency_key="cashtopup:2:3:k1")
         kwargs.update(over)
         return record_cash_topup(**kwargs)
