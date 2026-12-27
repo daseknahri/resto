@@ -1,10 +1,13 @@
 import re
+from decimal import Decimal
 from urllib.parse import urlparse
 
 from django.core.exceptions import DisallowedHost
 from rest_framework import serializers
 from rest_framework.exceptions import ErrorDetail
 from django.utils import timezone
+
+from config.drf_fields import QuantizedMoneyField
 
 from .models import Plan, Profile, Tenant
 from .tiering import external_plan_code, plan_display_name, plan_entitlements
@@ -47,6 +50,12 @@ def _normalize_local_media_url(value: str, request) -> str:
 
 
 class PlanSerializer(serializers.ModelSerializer):
+    # Next96 A (next95 residual): price_monthly went through
+    # stock DRF DecimalField respelling (1_0, 1e1,
+    # Arabic-Indic digits stored a price never typed plain).
+    price_monthly = QuantizedMoneyField(
+        max_digits=10, decimal_places=2, required=False,
+        allow_null=True, default=None)
     tier_code = serializers.SerializerMethodField()
     tier_name = serializers.SerializerMethodField()
 
@@ -341,6 +350,29 @@ class ProfileSerializer(LocalizedProfileContentMixin, serializers.ModelSerialize
     # "grid"/"list" must reach validate_menu_card_layout for normalisation
     # instead of failing choice validation on every whole-profile save.
     menu_card_layout = serializers.CharField(required=False, allow_blank=True, max_length=10)
+    # Next96 A (next95 residual): the writable profile
+    # decimal lanes (owner settings / settings-import) went
+    # through stock DRF DecimalField respelling. Plain exact
+    # 2dp only; defaults mirror the model. Read-only pricing
+    # lanes above stay read-only.
+    delivery_fee = QuantizedMoneyField(
+        max_digits=8, decimal_places=2, required=False,
+        default=Decimal("0"))
+    delivery_minimum_order = QuantizedMoneyField(
+        max_digits=8, decimal_places=2, required=False,
+        default=Decimal("0"))
+    cod_max_total = QuantizedMoneyField(
+        max_digits=10, decimal_places=2, required=False,
+        default=Decimal("1000.00"))
+    guest_cod_max_total = QuantizedMoneyField(
+        max_digits=10, decimal_places=2, required=False,
+        default=Decimal("300.00"))
+    vat_rate = QuantizedMoneyField(
+        max_digits=5, decimal_places=2, required=False,
+        default=Decimal("0"))
+    daily_revenue_goal = QuantizedMoneyField(
+        max_digits=10, decimal_places=2, required=False,
+        allow_null=True, default=None)
 
     class Meta:
         model = Profile
