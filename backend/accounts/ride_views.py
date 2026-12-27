@@ -2227,12 +2227,14 @@ class AdminRideListView(APIView):
                 return _default
             if isinstance(_raw, int):
                 return _raw
-            if not isinstance(_raw, str) or not _raw \
-                    or len(_raw) > 18:
+            if not isinstance(_raw, str) or not _raw:
                 return _default
             _body = _raw[1:] if _raw.startswith("-") else _raw
             if not _raw.isascii() or not _body.isdigit():
                 return _default
+            if len(_body) > 18:
+                return -1000000 if _raw.startswith("-") \
+                    else 1000000
             return int(_raw)
 
         page = min(1000, max(1, _plain_or_default(
