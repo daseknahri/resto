@@ -1804,6 +1804,32 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         raise WalletError("idempotency_key is too long")
     wallet_key = f"{platform_key}:w"
 
+    # Next99 C (next98 residual): settle replay identity
+    # stopped at customer -- a same-key replay with a
+    # different reference/note/admin, or an explicit amount
+    # below what was settled (target=min(amount,...) can
+    # never exceed it), silently returned the original.
+    # Identity must match; a legacy row without the stored
+    # field cannot prove a mismatch. Amount >= settled /
+    # omitted stays duplicate (min() clamp ambiguity,
+    # pinned next96-98).
+    def _settle_replay_ok(existing):
+        _ref = getattr(existing, "reference", None)
+        if _ref is not None and _ref != f"settlement:{reference}"[:120]:
+            return False
+        _note = getattr(existing, "note", None)
+        if _note is not None and (_note or "") != note:
+            return False
+        _actor = getattr(existing, "actor_user_id", None)
+        if _actor is not None and int(_actor) != int(
+                platform_actor_user_id or 0):
+            return False
+        _amt = getattr(existing, "amount", None)
+        if (_amt is not None and requested is not None
+                and requested < _money(_amt)):
+            return False
+        return True
+
     existing = _find_idempotent_platform(platform_key)
     if existing is not None:
         wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
@@ -1813,6 +1839,10 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
                 _schema(), tenant_id, customer_id, platform_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
+        if not _settle_replay_ok(existing):
+            raise WalletError(
+                "idempotency key collision: settle identity "
+                "does not match the original settlement")
         return existing, wallet_tx, True
 
     bal = _platform_balance_locked()
@@ -1821,6 +1851,10 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
         if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
             raise WalletError("idempotency key collision: belongs to another customer")
+        if not _settle_replay_ok(existing):
+            raise WalletError(
+                "idempotency key collision: settle identity "
+                "does not match the original settlement")
         return existing, wallet_tx, True
 
     cust = Customer.objects.select_for_update().get(pk=customer_id)
@@ -1908,27 +1942,54 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("reversal amount must be positive")
-    # Next86 B fresh: see settle_partner_commission.
-    if not isinstance(idempotency_key, str) \
-            or not idempotency_key:
+    # Next86/87 B fresh: see settle_partner_commission.
+    # Next99 C (next98 residual): reverse reference was
+    # strip-collapsed and padded/control note/key accepted.
+    # Exact text only, refused at entry.
+    def _exact_text(_value):
+        return isinstance(_value, str) \
+            and _value == _value.strip() \
+            and not any(ord(_c) < 32 or ord(_c) == 127
+                        for _c in _value)
+
+    if not _exact_text(idempotency_key) or not idempotency_key:
         raise WalletError(
             "settle reversal requires an idempotency_key")
-    if not isinstance(reference, str) or not reference.strip():
+    if not _exact_text(reference) or not reference:
         raise WalletError(
             "settle reversal requires a reference")
-    reference = reference.strip()
-    # Next87 B fresh: see settle_partner_commission.
     if len(reference) > 100:
         raise WalletError("reference is too long")
     if note is None:
         note = ""
-    if not isinstance(note, str) or len(note) > 200:
+    if not _exact_text(note) or len(note) > 200:
         raise WalletError(
             "note must be text of 200 characters or fewer")
     rev_key = f"settle-rev:{tenant_id}:{idempotency_key}"
     if len(rev_key) > 118:
         raise WalletError("idempotency_key is too long")
     wallet_key = f"{rev_key}:w"
+
+    # Next99 C fresh: reverse replay identity stopped at
+    # customer, same shape as settle above. Amount above
+    # the reversible remainder clamps, so amount >=
+    # reversed stays duplicate; below cannot be the same
+    # request.
+    def _reverse_replay_ok(existing):
+        _ref = getattr(existing, "reference", None)
+        if _ref is not None and _ref != f"settlement-rev:{reference}"[:120]:
+            return False
+        _note = getattr(existing, "note", None)
+        if _note is not None and (_note or "") != note:
+            return False
+        _actor = getattr(existing, "actor_user_id", None)
+        if _actor is not None and int(_actor) != int(
+                platform_actor_user_id or 0):
+            return False
+        _amt = getattr(existing, "amount", None)
+        if _amt is not None and amount < _money(_amt):
+            return False
+        return True
 
     existing = _find_idempotent_platform(rev_key)
     if existing is not None:
@@ -1939,6 +2000,10 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
                 _schema(), tenant_id, customer_id, rev_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
+        if not _reverse_replay_ok(existing):
+            raise WalletError(
+                "idempotency key collision: reversal identity "
+                "does not match the original reversal")
         return existing, wallet_tx, True
 
     bal = _platform_balance_locked()
@@ -1947,6 +2012,10 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
         wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
         if wallet_tx is not None and wallet_tx.customer_id != int(customer_id):
             raise WalletError("idempotency key collision: belongs to another customer")
+        if not _reverse_replay_ok(existing):
+            raise WalletError(
+                "idempotency key collision: reversal identity "
+                "does not match the original reversal")
         return existing, wallet_tx, True
 
     cust = Customer.objects.select_for_update().get(pk=customer_id)
