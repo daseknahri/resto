@@ -4420,6 +4420,20 @@ class AdminCashTopupView(APIView):
                 return Response(
                     {"detail": f"{_field} must be text."},
                     status=status.HTTP_400_BAD_REQUEST)
+        # Next98 C (next97 residual): padded reference/note/
+        # key strip-collapsed into the stored receipt and
+        # the replay lane (FE trims the reference, sends a
+        # generated exact key, no note). Exact text only.
+        for _field in ("receipt_reference", "note",
+                       "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if isinstance(_raw_text, str) and (
+                    _raw_text != _raw_text.strip()
+                    or any(ord(_c) < 32 or ord(_c) == 127
+                           for _c in _raw_text)):
+                return Response(
+                    {"detail": f"{_field} must be exact text."},
+                    status=status.HTTP_400_BAD_REQUEST)
         currency = str(request.data.get("currency") or "MAD").strip().upper()
         if currency != "MAD":
             return Response({"detail": "Only MAD is supported for settlement."}, status=status.HTTP_400_BAD_REQUEST)
@@ -4600,6 +4614,17 @@ class AdminSettleCommissionView(APIView):
             if _raw_text is not None and not isinstance(_raw_text, str):
                 return Response(
                     {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        # Next98 C fresh: same strip-collapse lane as the
+        # cash-topup door above. Exact text only.
+        for _field in ("reference", "note", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if isinstance(_raw_text, str) and (
+                    _raw_text != _raw_text.strip()
+                    or any(ord(_c) < 32 or ord(_c) == 127
+                           for _c in _raw_text)):
+                return Response(
+                    {"detail": f"{_field} must be exact text."},
                     status=status.HTTP_400_BAD_REQUEST)
         reference, _ref_err = _strict_capped_text(
             request.data, "reference", 100)

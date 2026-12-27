@@ -1512,21 +1512,29 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
     # unbounded/non-string for non-view callers. Real text
     # within the column caps only, refused at entry; a
     # long reference hashes to a distinct bounded label.
-    if not isinstance(receipt_reference, str) \
-            or not receipt_reference.strip() \
-            or len(receipt_reference.strip()) > 120:
+    # Next98 C (next97 residual): padded/control reference,
+    # note or key strip-collapsed into the stored receipt
+    # and the replay lane for non-view callers too. Exact
+    # text only, refused at entry.
+    def _exact_text(_value):
+        return isinstance(_value, str) \
+            and _value == _value.strip() \
+            and not any(ord(_c) < 32 or ord(_c) == 127
+                        for _c in _value)
+
+    if not _exact_text(receipt_reference) \
+            or not receipt_reference \
+            or len(receipt_reference) > 120:
         raise WalletError("receipt_reference is required")
-    reference = receipt_reference.strip()
+    reference = receipt_reference
     if note is None:
         note = ""
-    if not isinstance(note, str) or len(note.strip()) > 200:
+    if not _exact_text(note) or len(note) > 200:
         raise WalletError("invalid note")
-    note = note.strip()
-    if not isinstance(idempotency_key, str) \
-            or not idempotency_key.strip() \
-            or len(idempotency_key.strip()) > 120:
+    if not _exact_text(idempotency_key) \
+            or not idempotency_key \
+            or len(idempotency_key) > 120:
         raise WalletError("record_cash_topup requires an idempotency_key")
-    idempotency_key = idempotency_key.strip()
     # Next94 C (next93 residual): received_at was unchecked
     # at the service -- a non-view caller's string/naive/date/
     # None reached the DateTimeField (DB error or silent
@@ -1762,12 +1770,19 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
     # pass a non-string/overlong key that the namespaced
     # [:120] truncation collapsed into another settle's replay
     # lane. Refuse at entry, before any lookup/movement.
-    if not isinstance(idempotency_key, str) \
-            or not idempotency_key:
+    # Next98 C fresh: padded/control reference, note or
+    # key strip-collapsed into the settle replay lane.
+    # Exact text only, refused at entry.
+    def _exact_text(_value):
+        return isinstance(_value, str) \
+            and _value == _value.strip() \
+            and not any(ord(_c) < 32 or ord(_c) == 127
+                        for _c in _value)
+
+    if not _exact_text(idempotency_key) or not idempotency_key:
         raise WalletError("settle requires an idempotency_key")
-    if not isinstance(reference, str) or not reference.strip():
+    if not _exact_text(reference) or not reference:
         raise WalletError("settle requires a reference")
-    reference = reference.strip()
     # Next87 B fresh: overlong reference/note truncated into
     # the stored label lanes for non-view callers (and a
     # non-string note crashed). Refuse at entry, aligned with
@@ -1776,7 +1791,7 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         raise WalletError("reference is too long")
     if note is None:
         note = ""
-    if not isinstance(note, str) or len(note) > 200:
+    if not _exact_text(note) or len(note) > 200:
         raise WalletError(
             "note must be text of 200 characters or fewer")
     requested = None
