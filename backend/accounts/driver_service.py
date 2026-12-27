@@ -454,6 +454,13 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
         if len(text) > limit:
             raise WalletError(
                 f"payout {field} must be {limit} characters or fewer")
+        # Next103 C fresh: control characters were stored
+        # verbatim -- an internal newline breaks the reference
+        # reconciliation identity and a NUL byte crashes the
+        # row create (500) at the money boundary. The
+        # customer-facing zone text got this belt in next97 A.
+        if any(ord(_c) < 32 or ord(_c) == 127 for _c in text):
+            raise WalletError(f"payout {field} must be plain text")
         return text
 
     reference = _payout_text(reference, "reference", 120)
