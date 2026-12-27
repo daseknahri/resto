@@ -11822,6 +11822,43 @@ class OwnerOrderListView(APIView):
         mode = request.query_params.get("mode", "active").strip().lower()
         valid_statuses = {s.value for s in Order.Status}
 
+        # Next97 B (next96 residual): ?branch= garbage was
+        # ignored, widening the list to every branch, and
+        # garbage/respelled ?limit=/?offset= fell back
+        # silently; garbage ?from=/?to= dates were ignored
+        # on the paginated paths. Plain integer / ISO date
+        # text only (FE sends numeric limit/offset, no
+        # branch); plain out-of-range values keep the
+        # documented clamp. Status/mode fallback above is
+        # pinned deliberate and untouched.
+        for _param in ("branch", "limit", "offset"):
+            _raw = request.query_params.get(_param)
+            if _raw and (
+                    len(_raw) > 18
+                    or not _raw.isascii()
+                    or not re.fullmatch(r"-?\d+", _raw)):
+                return Response(
+                    {"detail": f"Invalid {_param} filter."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        if (status_filter and status_filter in valid_statuses) \
+                or mode == "history":
+            from datetime import date as _belt_date
+            for _param in ("from", "to"):
+                _raw = request.query_params.get(_param)
+                if not _raw:
+                    continue
+                _ok = bool(re.fullmatch(
+                    r"\d{4}-\d{2}-\d{2}", _raw))
+                if _ok:
+                    try:
+                        _belt_date.fromisoformat(_raw)
+                    except ValueError:
+                        _ok = False
+                if not _ok:
+                    return Response(
+                        {"detail": f"Invalid {_param} filter."},
+                        status=status.HTTP_400_BAD_REQUEST)
+
         # ── Parse limit / offset for paginated paths ──────────────────────────
         try:
             _limit = int(request.query_params.get("limit") or self.DEFAULT_LIMIT)

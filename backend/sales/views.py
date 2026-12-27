@@ -1104,6 +1104,17 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
                            for _c in _source)):
                 raise DRFValidationError(
                     {"detail": "Invalid source filter."})
+            # Next97 B (next96 residual): ?tenant= was
+            # strip/lower-coerced, so a respelled slug
+            # silently matched or emptied the list (FE does
+            # not send it). Exact slug text only.
+            _tenant = _params.get("tenant")
+            if _tenant and (
+                    len(_tenant) > 50
+                    or not re.fullmatch(
+                        r"[a-z0-9]+(?:-[a-z0-9]+)*", _tenant)):
+                raise DRFValidationError(
+                    {"detail": "Invalid tenant filter."})
         queryset = _with_reservation_reminder_metrics(
             Lead.objects.filter(archived_at__isnull=True)
             .select_related("plan", "tenant")
@@ -1470,18 +1481,35 @@ class AdminAuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     permission_classes = [IsPlatformAdmin]
 
     def list(self, request, *args, **kwargs):
+        # Next97 B fresh: ?action=/?tenant= were strip/lower
+        # coerced and ?q= truncated at 120 (FE trims its
+        # inputs and sends exact values). Exact plain text
+        # only, refused before any query.
+        action_filter = request.query_params.get("action") or ""
+        if action_filter and (
+                len(action_filter) > 64
+                or not re.fullmatch(r"[a-z0-9_]+", action_filter)):
+            return Response({"detail": "Invalid action filter."}, status=status.HTTP_400_BAD_REQUEST)
+        tenant_slug = request.query_params.get("tenant") or ""
+        if tenant_slug and (
+                len(tenant_slug) > 50
+                or not re.fullmatch(
+                    r"[a-z0-9]+(?:-[a-z0-9]+)*", tenant_slug)):
+            return Response({"detail": "Invalid tenant filter."}, status=status.HTTP_400_BAD_REQUEST)
+        search = request.query_params.get("q") or ""
+        if search and (
+                search != search.strip()
+                or len(search) > 120
+                or any(ord(_c) < 32 or ord(_c) == 127
+                       for _c in search)):
+            return Response({"detail": "Invalid search filter."}, status=status.HTTP_400_BAD_REQUEST)
         queryset = self.get_queryset()
-        action_filter = (request.query_params.get("action") or "").strip().lower()
         if action_filter:
             queryset = queryset.filter(action=action_filter)
-
-        tenant_slug = (request.query_params.get("tenant") or "").strip().lower()
         if tenant_slug:
             queryset = queryset.filter(tenant__slug=tenant_slug)
-
-        search = (request.query_params.get("q") or "").strip()
         if search:
-            term = search[:120]
+            term = search
             queryset = queryset.filter(
                 Q(action__icontains=term)
                 | Q(target_repr__icontains=term)
@@ -2500,10 +2528,18 @@ class AdminReservationAlertsView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     def get(self, request):
-        state_filter = (request.query_params.get("state") or "all").strip().lower()
+        # Next97 B fresh: ?state=/?tenant= were strip/lower
+        # coerced (FE sends exact state values, no tenant).
+        # Exact enum / slug text only, before any query.
+        state_filter = request.query_params.get("state") or "all"
         if state_filter not in {"all", "overdue", "due_soon"}:
             return Response({"detail": "Invalid state filter."}, status=status.HTTP_400_BAD_REQUEST)
-        tenant_slug = (request.query_params.get("tenant") or "").strip().lower()
+        tenant_slug = request.query_params.get("tenant") or ""
+        if tenant_slug and (
+                len(tenant_slug) > 50
+                or not re.fullmatch(
+                    r"[a-z0-9]+(?:-[a-z0-9]+)*", tenant_slug)):
+            return Response({"detail": "Invalid tenant filter."}, status=status.HTTP_400_BAD_REQUEST)
         limit = _parse_positive_int(request.query_params.get("limit"), default=30, min_value=1, max_value=200)
 
         with schema_context(get_public_schema_name()):
