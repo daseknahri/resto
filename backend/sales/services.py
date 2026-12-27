@@ -1133,6 +1133,15 @@ def create_tier_upgrade_request(
 ) -> TierUpgradeRequest:
     if tenant is None:
         raise ValueError("Tenant not resolved.")
+    # Next100 A fresh: the serializer normalises the method
+    # (pinned deliberate) but the service itself accepted
+    # any method text -- "other" created a request approval
+    # then refused, " CASH " stored respelled. Exact rail
+    # text only at entry, before any lookup; absent/empty
+    # keeps cash (record_payment next99 A shape).
+    if payment_method not in (None, "", "cash", "bank_transfer"):
+        raise ValueError(
+            "payment_method must be cash or bank_transfer.")
     target_plan_code = _strict_upgrade_text(
         target_plan_code, "target_plan_code")
     payment_method = _strict_upgrade_text(
@@ -1226,10 +1235,12 @@ def decide_tier_upgrade_request(
         payment_reference, "payment_reference", max_length=120)
     invoice_currency = _strict_upgrade_text(
         invoice_currency, "invoice_currency", max_length=8)
-    normalized_decision = _strict_upgrade_text(
-        decision, "decision").lower()
-    if normalized_decision not in {"approve", "reject"}:
+    # Next100 A fresh: decision was strip/lower-coerced at
+    # the service (the serializer exact-choices it, FE sends
+    # exact text). Exact decision text only, before lookup.
+    if decision not in ("approve", "reject"):
         raise ValueError("Decision must be 'approve' or 'reject'.")
+    normalized_decision = decision
     # Next63 A: judge the money text before any lookup/mutation
     # (reject ignores the amount, as before).
     _parsed_invoice_amount = (
