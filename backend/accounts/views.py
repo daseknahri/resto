@@ -4433,8 +4433,14 @@ class AdminCashTopupView(APIView):
         received_at = _parse_dt(received_at_raw) if received_at_raw else None
         if received_at is None:
             return Response({"detail": "received_at is required (ISO datetime)."}, status=status.HTTP_400_BAD_REQUEST)
+        # Next96 C (next95 residual): a naive received_at was
+        # made aware as UTC, storing an instant the admin
+        # never typed (FE sends offset ISO via toISOString;
+        # the service already refuses naive). Refuse here too.
         if _tz.is_naive(received_at):
-            received_at = _tz.make_aware(received_at, _tz.utc)
+            return Response(
+                {"detail": "received_at must include a timezone offset."},
+                status=status.HTTP_400_BAD_REQUEST)
         note, _note_err = _strict_capped_text(
             request.data, "note", 200)
         if _note_err is not None:

@@ -1600,6 +1600,38 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
             raise WalletError(
                 "idempotency key collision: receipt_reference "
                 "does not match the original receipt")
+        # Next96 C (next95 residual): a same-key replay
+        # carrying a different received_at/note silently
+        # returned the original as duplicate (receipt
+        # identity fields, same shape as the reference belt
+        # above), and a replay asking settle_up_to when the
+        # original settled nothing -- or less than it settled
+        # (settled = min(settle_up_to, ...) can never exceed
+        # settle_up_to) -- silently dropped the settle leg.
+        # Identity must match. Amount mismatch stays the
+        # pinned warn-only design; settle_up_to >= settled
+        # stays duplicate (documented clamp / regenerated
+        # retry is ambiguous there).
+        if existing.received_at != received_at \
+                or (existing.note or "") != note:
+            payments_logger.error(
+                "cash top-up idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, idempotency_key,
+            )
+            raise WalletError(
+                "idempotency key collision: received_at/note "
+                "does not match the original receipt")
+        if settle_amount and settle_amount > 0 and (
+                _money(existing.settled_amount) == 0
+                or settle_amount
+                < _money(existing.settled_amount)):
+            payments_logger.error(
+                "cash top-up idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, idempotency_key,
+            )
+            raise WalletError(
+                "idempotency key collision: settle_up_to "
+                "does not match the original receipt")
         wallet_tx = None
         if existing.wallet_transaction_id:
             wallet_tx = WalletTransaction.objects.filter(

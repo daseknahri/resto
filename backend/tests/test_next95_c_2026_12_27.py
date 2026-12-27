@@ -25,11 +25,15 @@ from accounts.wallet_service import WalletError, record_cash_topup
 
 
 class Next95CCashTopupTests(TransactionTestCase):
+    _received = None
+
     def _call(self, **over):
+        if self._received is None:
+            type(self)._received = timezone.now()
         kwargs = dict(
             admin_user_id=1, tenant_id=2, customer_id=3,
             amount="100.00", receipt_reference="CASH-1",
-            received_at=timezone.now(), note="ok",
+            received_at=self._received, note="ok",
             idempotency_key="cashtopup:2:3:k1")
         kwargs.update(over)
         return record_cash_topup(**kwargs)
@@ -57,10 +61,13 @@ class Next95CCashTopupTests(TransactionTestCase):
                 self.assertNotIsInstance(ctx.exception, WalletError)
 
     def _replay(self, **over):
+        if self._received is None:
+            type(self)._received = timezone.now()
         existing = SimpleNamespace(
             id=9, customer_id=3, tenant_id=2,
             amount=Decimal("100.00"),
             receipt_reference="CASH-1",
+            received_at=self._received, note="ok",
             wallet_transaction_id=None,
             settled_amount=Decimal("0.00"))
         fake = MagicMock()
