@@ -418,6 +418,23 @@ class PublicSignupView(APIView):
                 "Restaurant name is too long (150 characters max).")
         if len(owner_name) > 150:
             errors["owner_name"] = "Owner name is too long."
+        # Next103 A fresh: control characters inside the signup
+        # names were stored verbatim -- an internal newline/tab
+        # lands in the customer-facing tenant name and lead
+        # notes, and a NUL byte crashes Lead creation on
+        # Postgres (500 on the public signup). The admin
+        # delivery-zone text got this belt in next97 A; the
+        # signup names missed it. Plain text only; the strip
+        # house shape above stays.
+        if any(ord(_c) < 32 or ord(_c) == 127
+               for _c in restaurant_name):
+            errors.setdefault(
+                "restaurant_name",
+                "Restaurant name must be plain text.")
+        if any(ord(_c) < 32 or ord(_c) == 127
+               for _c in owner_name):
+            errors.setdefault(
+                "owner_name", "Owner name must be plain text.")
         if len(password) > 256:
             # Bound the PBKDF2 input: an unbounded password is a cheap
             # hashing-cost amplifier on a public endpoint.
