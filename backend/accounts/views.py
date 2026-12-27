@@ -266,15 +266,21 @@ def _strict_bool_value(raw, default=False):
 
 
 def _strict_positive_id(raw):
+    # Next103 B residual: digit strings were strip/int()-
+    # canonicalised (" 7 ", "007" -> 7) at every money/identity
+    # door using this helper, while default_address_id went
+    # plain-canonical in next102 B. Plain canonical form only:
+    # a positive int in column range or its exact digit
+    # spelling (no padding, no leading zeros, bounded length).
     if isinstance(raw, bool):
         return None
     if isinstance(raw, int):
         return raw if 0 < raw <= 9223372036854775807 else None
     if isinstance(raw, str):
-        text = raw.strip()
-        if text and len(text) <= 19 and text.isascii() and text.isdigit():
-            value = int(text)
-            return value if 0 < value <= 9223372036854775807 else None
+        if (raw[:1] in "123456789" and len(raw) <= 19
+                and raw.isascii() and raw.isdigit()):
+            value = int(raw)
+            return value if value <= 9223372036854775807 else None
     return None
 
 
@@ -1448,6 +1454,22 @@ class CustomerServiceProfilesView(APIView):
             if not _addr_ok:
                 return Response({"detail": "Address not found."}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Next103 B residual: the ownership 400 landed AFTER
+        # get_or_create wrote the profile row, so a rejected
+        # PATCH still flipped the profile to customized.
+        # Judge ownership before any write; a 400 writes
+        # nothing (the shape gate above already bounded the id).
+        _owned_addr_id = None
+        if "default_address_id" in request.data:
+            _raw_addr = request.data.get("default_address_id")
+            if _raw_addr:
+                _owned_addr_id = int(_raw_addr)
+                from .models import SavedAddress
+                if not SavedAddress.objects.filter(
+                        id=_owned_addr_id,
+                        customer_id=customer_id).exists():
+                    return Response({"detail": "Address not found."}, status=status.HTTP_400_BAD_REQUEST)
+
         profile = CustomerServiceProfile.get_or_create_for(customer_id, vertical)
         fields = []
         for key in ("notify_updates", "notify_promotions"):
@@ -1457,23 +1479,11 @@ class CustomerServiceProfilesView(APIView):
         # Per-service default address — must belong to THIS customer (IDOR guard);
         # a falsy value clears it.
         if "default_address_id" in request.data:
-            addr_id = request.data.get("default_address_id")
-            if not addr_id:
+            if _owned_addr_id is None:
                 profile.default_address = None
-                fields.append("default_address")
             else:
-                # Coerce before the ORM filter — a non-numeric id would raise ValueError
-                # ("Field 'id' expected a number") on an IntegerField lookup, escaping as a 500.
-                try:
-                    addr_id = int(addr_id)
-                except (TypeError, ValueError):
-                    return Response({"detail": "Address not found."}, status=status.HTTP_400_BAD_REQUEST)
-                from .models import SavedAddress
-                if SavedAddress.objects.filter(id=addr_id, customer_id=customer_id).exists():
-                    profile.default_address_id = addr_id
-                    fields.append("default_address")
-                else:
-                    return Response({"detail": "Address not found."}, status=status.HTTP_400_BAD_REQUEST)
+                profile.default_address_id = _owned_addr_id
+            fields.append("default_address")
         if fields:
             profile.save(update_fields=fields + ["updated_at"])
         return Response({
