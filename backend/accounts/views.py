@@ -12946,8 +12946,17 @@ class AdminDriverIncidentsView(APIView):
 
         from .models import DriverIncident
 
-        qs = DriverIncident.objects.select_related("driver", "job")
+        # Next95 B (next94 residual): garbage ?status= filtered
+        # silently to an empty SOS board (a typo read as "no
+        # incidents"). Exact enum text only, refused before any
+        # query; absent/empty keeps the unfiltered board.
         status_filter = request.query_params.get("status")
+        if status_filter and status_filter not in (
+                "open", "acknowledged", "resolved"):
+            return Response(
+                {"detail": "Invalid status filter."},
+                status=status.HTTP_400_BAD_REQUEST)
+        qs = DriverIncident.objects.select_related("driver", "job")
         if status_filter:
             qs = qs.filter(status=status_filter)
         rows = list(qs[:200])
@@ -12964,12 +12973,21 @@ class AdminDriverIncidentsView(APIView):
 
         from .models import DriverIncident
 
+        # Next95 B fresh: action was str()-coerced + stripped +
+        # lowered (" Acknowledge " acknowledged an SOS at a
+        # value never sent exact). Exact enum text only,
+        # refused before any lookup.
+        _data = request.data if isinstance(request.data, dict) else {}
+        action = _data.get("action")
+        if action not in ("acknowledge", "resolve"):
+            return Response(
+                {"detail": "action must be acknowledge or resolve.",
+                 "code": "bad_action"}, status=status.HTTP_400_BAD_REQUEST)
         incident = DriverIncident.objects.select_related(
             "driver", "job").filter(pk=incident_id).first()
         if incident is None:
             return Response({"detail": "Incident not found.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
-        action = str(request.data.get("action") or "").strip().lower()
         now = _tz_inc.now()
         if action == "acknowledge":
             if incident.status == DriverIncident.Status.OPEN:
@@ -17471,6 +17489,32 @@ class AdminDeliveryJobListView(APIView):
         from sales.audit import log_admin_action
         from sales.models import AdminAuditLog
 
+        from .models import DeliveryJob
+
+        # Next95 B (next94 residual): garbage ?status= filtered
+        # silently to an empty board, and ?tenant_id= int()
+        # respelled ("1_0" -> tenant 10, Arabic-Indic digits).
+        # Exact enum / plain positive id only, refused before
+        # the PII audit log and any query; absent/empty keeps
+        # the unfiltered board.
+        _status_filter = request.query_params.get("status")
+        if _status_filter and _status_filter not in (
+                "searching", "assigned", "at_restaurant",
+                "picked_up", "arrived_at_customer", "returning",
+                "returned", "delivered", "frozen", "failed",
+                "cancelled"):
+            return Response({"detail": "Invalid status filter."}, status=status.HTTP_400_BAD_REQUEST)
+        _tenant_filter = request.query_params.get("tenant_id")
+        _tenant_id = None
+        if _tenant_filter:
+            if not (isinstance(_tenant_filter, str)
+                    and _tenant_filter.isascii()
+                    and _tenant_filter.isdigit()
+                    and len(_tenant_filter) <= 19
+                    and int(_tenant_filter) >= 1):
+                return Response({"detail": "Invalid tenant_id."}, status=status.HTTP_400_BAD_REQUEST)
+            _tenant_id = int(_tenant_filter)
+
         log_admin_action(
             action=AdminAuditLog.Actions.DELIVERY_JOB_PII_VIEWED,
             request=request,
@@ -17481,19 +17525,13 @@ class AdminDeliveryJobListView(APIView):
             },
         )
 
-        from .models import DeliveryJob
         # select_related("driver") only — the serializer never reads job.zone, so
         # joining DeliveryZone (incl. its JSONB polygon/fee_tiers) ×100 was dead weight.
         qs = DeliveryJob.objects.select_related("driver").order_by("-created_at")
-        status_filter = request.query_params.get("status")
-        tenant_filter = request.query_params.get("tenant_id")
-        if status_filter:
-            qs = qs.filter(status=status_filter)
-        if tenant_filter:
-            try:
-                qs = qs.filter(tenant_id=int(tenant_filter))
-            except (TypeError, ValueError):
-                return Response({"detail": "Invalid tenant_id."}, status=status.HTTP_400_BAD_REQUEST)
+        if _status_filter:
+            qs = qs.filter(status=_status_filter)
+        if _tenant_id is not None:
+            qs = qs.filter(tenant_id=_tenant_id)
 
         # Run 8 G3a A2-07: the bare [:100] array hid the cap and made older jobs
         # unreachable. The response is now the envelope {results, total, page,

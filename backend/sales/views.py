@@ -4504,7 +4504,14 @@ class AdminTierUpgradeRequestListView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     def get(self, request):
-        status_filter = (request.query_params.get("status") or "").strip().lower()
+        # Next95 B (next94 residual): garbage ?status= was
+        # stripped/lowered and filtered silently to an empty
+        # list. Exact enum text only, refused before any
+        # query; absent/empty keeps the unfiltered list.
+        status_filter = request.query_params.get("status")
+        if status_filter and status_filter not in (
+                "pending", "approved", "rejected", "canceled"):
+            return Response({"detail": "Invalid status filter."}, status=status.HTTP_400_BAD_REQUEST)
         with schema_context(get_public_schema_name()):
             rows = TierUpgradeRequest.objects.select_related(
                 "tenant",
