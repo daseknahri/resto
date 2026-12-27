@@ -17964,7 +17964,11 @@ class OwnerRatingModerationView(APIView):
         rating, err = self._owner_rating(request, pk)
         if err:
             return err
-        reason = str(request.data.get("reason") or "").strip()
+        # Next94 B fresh: reason was str()-coerced and
+        # stripped, so " spam " reported at a value never
+        # sent in exact form. Exact enum text only.
+        _data = request.data if isinstance(request.data, dict) else {}
+        reason = _data.get("reason")
         from accounts.models import RatingModerationReport
         if reason not in RatingModerationReport.Reason.values:
             return Response(
