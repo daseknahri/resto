@@ -4890,6 +4890,13 @@ class AdminPlatformSettingsView(APIView):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
         from .models import PlatformConfig
 
+        # Next98 A fresh: a non-object body crashed on
+        # request.data.get (500). Object body only; unknown
+        # keys inside it stay the pinned no-op.
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object."},
+                status=status.HTTP_400_BAD_REQUEST)
         cfg = PlatformConfig.get_solo()
         changed = []
 
