@@ -68,13 +68,13 @@ class Next98BPaginationTests(TransactionTestCase):
                 return None
         return resp
 
-    def test_provisioning_limit_garbage_refused(self):
+    def test_provisioning_limit_fallback_stays_pinned(self):
+        # Pinned deliberate (test_non_numeric_limit_uses_
+        # default): garbage limit keeps the default page.
         for value in GARBAGE:
             with self.subTest(value=repr(value)):
-                resp = self._viewset(
-                    ProvisioningJobViewSet, {"limit": value})
-                self.assertIsNotNone(resp)
-                self.assertEqual(resp.status_code, 400, resp.data)
+                self.assertIsNone(self._viewset(
+                    ProvisioningJobViewSet, {"limit": value}))
 
     def test_audit_page_garbage_refused(self):
         for param in ("page", "page_size"):
