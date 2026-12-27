@@ -367,7 +367,13 @@ class PublicSignupView(APIView):
         email = _txt("email").strip().lower()
         phone_raw = _txt("phone").strip()
         password = _txt("password")
-        plan_code_raw = (_txt("plan_code") or "basic").strip().lower()
+        # Next99 A (next98 residual): plan_code/business_type
+        # were strip/lower-coerced, so a respelled plan/type
+        # provisioned silently. Exact select values only
+        # (FE sends exact lowercase); absent/empty keeps
+        # the basic/restaurant defaults, respelled values
+        # fall into the field errors below.
+        plan_code_raw = _txt("plan_code") or "basic"
         raw_slug = _txt("slug").strip()
         _slugified = slugify(raw_slug)
         requested_slug = _slugified[:50].strip("-")
@@ -378,7 +384,7 @@ class PublicSignupView(APIView):
             # distinct long slugs sharing a prefix collided.
             errors.setdefault(
                 "slug", "This address is too long (50 characters max).")
-        business_type = (_txt("business_type") or "restaurant").strip().lower()
+        business_type = _txt("business_type") or "restaurant"
         if business_type not in {c for c, _ in Profile.BusinessType.choices}:
             # Next37 A fresh: an unknown type ("pharmacyy") silently
             # provisioned a restaurant capability set. A missing type
@@ -935,7 +941,19 @@ def _decode_ledger_cursor(raw):
         if (not isinstance(inv_id, int) or isinstance(inv_id, bool)
                 or not 1 <= inv_id <= 9223372036854775807):
             return None
-        return rank, date.fromisoformat(due), date.fromisoformat(period), inv_id
+        # Next99 A (next98 residual): date.fromisoformat also
+        # accepts basic/week respellings ("20261201",
+        # "2026-W49-2") of the minted YYYY-MM-DD. Exact
+        # plain date text only.
+        for _d in (due, period):
+            if not isinstance(_d, str) or not re.fullmatch(
+                    r"\d{4}-\d{2}-\d{2}", _d):
+                return None
+        _due = date.fromisoformat(due)
+        _period = date.fromisoformat(period)
+        if _due.isoformat() != due or _period.isoformat() != period:
+            return None
+        return rank, _due, _period, inv_id
     except (ValueError, TypeError, binascii.Error, UnicodeDecodeError,
             signing.BadSignature):
         return None
