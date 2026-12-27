@@ -1430,12 +1430,22 @@ class CustomerServiceProfilesView(APIView):
                     status=status.HTTP_400_BAD_REQUEST)
         if "default_address_id" in request.data:
             _addr = request.data.get("default_address_id")
-            if _addr and (isinstance(_addr, bool)
-                          or not (isinstance(_addr, int)
-                                  or (isinstance(_addr, str)
-                                      and _addr.strip().isdigit()
-                                      and _addr.strip().isascii()))
-                          or int(_addr) < 1):
+            # Next102 B residual: a digit-string id was strip/
+            # int()-canonicalised (" 7 ", "007" -> address 7)
+            # and a huge id passed into the ORM lookup. Plain
+            # canonical form only -- a positive int in column
+            # range or its exact digit spelling; clearing
+            # stays None / 0 / "" (False is garbage, next12).
+            _addr_ok = (
+                _addr is None or _addr == ""
+                or (type(_addr) is int
+                    and 0 <= _addr <= 9223372036854775807)
+                or (isinstance(_addr, str)
+                    and _addr[:1] in "123456789"
+                    and len(_addr) <= 19
+                    and _addr.isascii() and _addr.isdigit()
+                    and int(_addr) <= 9223372036854775807))
+            if not _addr_ok:
                 return Response({"detail": "Address not found."}, status=status.HTTP_400_BAD_REQUEST)
 
         profile = CustomerServiceProfile.get_or_create_for(customer_id, vertical)
