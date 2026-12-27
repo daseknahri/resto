@@ -227,6 +227,12 @@ class SuperCategorySerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, ser
 
 class DishOptionSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.ModelSerializer):
     _STRICT_BOOL_FIELDS = ("is_required",)
+    # Next96 A (next95 residual): price_delta went through
+    # stock DRF DecimalField, so respelled text (1_0, 1e1,
+    # Arabic-Indic digits) stored a delta never typed plain.
+    price_delta = QuantizedMoneyField(
+        max_digits=7, decimal_places=2, required=False,
+        default=Decimal("0"))
     dish = serializers.PrimaryKeyRelatedField(queryset=Dish.objects.all(), write_only=True)
     group = serializers.PrimaryKeyRelatedField(
         queryset=OptionGroup.objects.all(), write_only=False, allow_null=True, required=False
@@ -264,6 +270,11 @@ class DishOptionSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serial
 
 
 class OptionInGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer):
+    # Next96 A: same plain lane as DishOptionSerializer.
+    price_delta = QuantizedMoneyField(
+        max_digits=7, decimal_places=2, required=False,
+        default=Decimal("0"))
+
     class Meta:
         model = DishOption
         fields = ["id", "name", "name_i18n", "price_delta", "position"]
@@ -325,6 +336,13 @@ class DishSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.
     # and happy_hour is null — no per-dish N+1 query is ever issued.
     effective_price = serializers.SerializerMethodField()
     happy_hour = serializers.SerializerMethodField()
+    # Next96 A (next95 residual): price/cost_price went
+    # through stock DRF DecimalField respelling (see
+    # DishOptionSerializer). Plain exact 2dp only.
+    price = QuantizedMoneyField(max_digits=8, decimal_places=2)
+    cost_price = QuantizedMoneyField(
+        max_digits=8, decimal_places=2, required=False,
+        allow_null=True, default=None)
 
     class Meta:
         model = Dish

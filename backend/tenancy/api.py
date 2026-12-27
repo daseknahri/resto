@@ -916,9 +916,20 @@ class AppManifestView(APIView):
             # Pull profile fields
             profile = getattr(tenant, "profile", None)
             _raw_name = getattr(tenant, "name", "Restaurant")
-            restaurant_name = (
+            # Next96 A (next95 residual): description/start_url
+            # lanes -- start_url is a constant, but description
+            # interpolates the stored name, so a control-char
+            # or overlong (>200, beyond the column) legacy name
+            # reached name + description unchecked. Fitting
+            # candidate or the default, never verbatim.
+            _name_text = (
                 _raw_name.strip()
-                if isinstance(_raw_name, str) and _raw_name.strip()
+                if isinstance(_raw_name, str) else "")
+            restaurant_name = (
+                _name_text
+                if _name_text and len(_name_text) <= 200
+                and not any(ord(_c) < 32 or ord(_c) == 127
+                            for _c in _name_text)
                 else "Restaurant")
             # Next94 A (next93 residual): short_name was
             # name[:12], a mid-word cut ("Chez Hassan " with a
