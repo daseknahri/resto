@@ -4429,7 +4429,16 @@ class AdminCashTopupView(APIView):
             return _receipt_err
         if not receipt_reference:
             return Response({"detail": "receipt_reference is required."}, status=status.HTTP_400_BAD_REQUEST)
-        received_at_raw = str(request.data.get("received_at") or "").strip()
+        # Next97 C (next96 residual): a padded received_at
+        # text was strip()-coerced (FE sends exact ISO via
+        # toISOString). Exact text only.
+        _received_raw = request.data.get("received_at")
+        if isinstance(_received_raw, str) \
+                and _received_raw != _received_raw.strip():
+            return Response(
+                {"detail": "received_at must be exact ISO text."},
+                status=status.HTTP_400_BAD_REQUEST)
+        received_at_raw = str(_received_raw or "")
         received_at = _parse_dt(received_at_raw) if received_at_raw else None
         if received_at is None:
             return Response({"detail": "received_at is required (ISO datetime)."}, status=status.HTTP_400_BAD_REQUEST)

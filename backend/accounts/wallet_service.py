@@ -1581,6 +1581,24 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
                 _schema(), tenant_id, customer_id, idempotency_key,
             )
             raise WalletError("idempotency key collision: belongs to another tenant/customer")
+        # Next97 C (next96 residual): a same-key replay under
+        # a different admin silently returned the original
+        # as duplicate -- received_by is receipt identity
+        # (the no-key server fingerprint already includes
+        # the admin id; the FE keeps its explicit key only
+        # within one admin's submit). A legacy receipt with
+        # no recorded receiver cannot prove a mismatch.
+        _received_by = getattr(
+            existing, "received_by_user_id", None)
+        if _received_by is not None \
+                and int(_received_by) != int(admin_user_id):
+            payments_logger.error(
+                "cash top-up idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, idempotency_key,
+            )
+            raise WalletError(
+                "idempotency key collision: received_by "
+                "does not match the original receipt")
         if _money(existing.amount) != amount:
             payments_logger.warning(
                 "cash top-up replay with a different amount schema=%s tenant_id=%s receipt_id=%s",
@@ -1621,10 +1639,17 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
             raise WalletError(
                 "idempotency key collision: received_at/note "
                 "does not match the original receipt")
-        if settle_amount and settle_amount > 0 and (
-                _money(existing.settled_amount) == 0
-                or settle_amount
-                < _money(existing.settled_amount)):
+        # Next97 C fresh: settle_up_to omitted/0 on a replay
+        # whose original settled > 0 also cannot be the same
+        # request (settled <= settle_up_to), yet returned
+        # duplicate. settle_up_to >= settled stays duplicate
+        # (documented clamp ambiguity).
+        if (_money(existing.settled_amount) > 0
+                and (not settle_amount
+                     or settle_amount
+                     < _money(existing.settled_amount))) \
+                or (settle_amount and settle_amount > 0
+                    and _money(existing.settled_amount) == 0):
             payments_logger.error(
                 "cash top-up idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
                 _schema(), tenant_id, customer_id, idempotency_key,
