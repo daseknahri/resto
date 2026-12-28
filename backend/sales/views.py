@@ -519,10 +519,37 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         if len(url) > 2000 or any(
                 ch.isspace() or ord(ch) < 32 for ch in url):
             raise ValueError(f"{where}.image_url must be a valid URL.")
+        # Next114 A fresh: the image_url authority was never
+        # judged -- a userinfo URL (example.com@evil.com
+        # renders the evil host), a garbage/out-of-range
+        # port, a backslash authority, a fragment, or a
+        # garbage host (underscore / hyphen-edged / empty
+        # label) stored verbatim pre-wipe. Exact authority
+        # shape: http(s) on a plain dotted host or localhost,
+        # optional valid port, no userinfo/backslash/
+        # fragment; /media/ and blank lanes stay pinned.
+        if "\\" in url or "#" in url:
+            raise ValueError(f"{where}.image_url must be a valid URL.")
         if url.startswith("/media/") and ".." not in url.split("/"):
             return
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"{where}.image_url must be a valid URL.")
+        try:
+            _port = parsed.port
+        except ValueError:
+            _port = -1
+        _host = parsed.hostname or ""
+        if parsed.username or parsed.password or "@" in parsed.netloc \
+                or _port is not None and not 1 <= _port <= 65535 \
+                or ":" in parsed.netloc and _port is None \
+                or not re.fullmatch(
+                    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                    r"(?:\.[A-Za-z0-9]"
+                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*",
+                    _host) \
+                or ("." not in _host
+                    and _host.casefold() != "localhost"):
             raise ValueError(f"{where}.image_url must be a valid URL.")
 
     def _bool(row, field, where):
