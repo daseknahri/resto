@@ -408,8 +408,9 @@ class PublicSignupView(APIView):
         # A shop must never start life as a restaurant because its
         # type was silently coerced: missing/blank keeps the
         # restaurant default, unknown non-blank is a field error.
-        _raw_business_type = _txt("business_type").strip().lower()
-        business_type = _raw_business_type or "restaurant"
+        # Next99 A: respelled business_type (padded/case) is a
+        # field error below, never strip/lower-canonicalised.
+        business_type = _txt("business_type") or "restaurant"
         if business_type not in {c for c, _ in Profile.BusinessType.choices}:
             # Unknown type must never silently provision a restaurant
             # capability set (heavy29-C / next37-A union): missing/blank

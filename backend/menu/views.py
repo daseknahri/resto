@@ -11609,7 +11609,7 @@ class StaffOrderPaymentView(APIView):
         # only (cancel refunds, handed-back markers, void/comp wallet
         # refunds). A client key carrying one pre-plants a row the
         # money reads treat as a server record -- refuse at write.
-        if _raw_idem_key and _raw_idem_key.strip().lower().startswith((
+        if _raw_idem83 and _raw_idem83.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
                 "refundhandedback:", "voiditem:", "compitem:", "sesspay:", "markpaid:", "staffpay:")):
             return Response(
@@ -25883,10 +25883,9 @@ def _plain_quantity(value):
             value, (int, float, str)):
         return None
     if isinstance(value, str):
-        _text = value.strip()
-        _body = _text[1:] if _text[:1] in "+-" else _text
-        if not _text.isascii() or _body.count(".") > 1 \
-                or not _body.replace(".", "", 1).isdigit():
+        # Heavy49 B union: ".5"/"10." shorthand refused too.
+        if not re.fullmatch(
+                r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
             return None
     try:
         amount = Decimal(str(value).strip())

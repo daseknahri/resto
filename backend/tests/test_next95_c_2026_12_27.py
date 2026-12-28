@@ -88,9 +88,10 @@ class Next95CCashTopupTests(TransactionTestCase):
         self.assertTrue(result["duplicate"])
         self.assertEqual(result["receipt"].id, 9)
 
-    def test_replay_different_amount_still_duplicate_pinned(self):
-        # R13-G4 warn-never-block design, pinned by settlement
-        # tests -- amount mismatch warns, returns the original.
-        with self.assertLogs("payments", level="WARNING"):
-            result = self._replay(amount="150.00")
-        self.assertTrue(result["duplicate"])
+    def test_replay_different_amount_refused_union(self):
+        # Union 28 Dec: heavy24 replay-payload identity supersedes
+        # the R13-G4 warn-never-block pin -- a same-key replay with
+        # a different amount refuses like reference identity does,
+        # instead of telling the admin a second receipt recorded.
+        with self.assertRaises(WalletError):
+            self._replay(amount="150.00")

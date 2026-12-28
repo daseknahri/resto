@@ -159,5 +159,6 @@ class TableSessionPayTests(SimpleTestCase):
                 self.assertIsNone(_valid_int(bad, 1, 50))
         self.assertEqual(_valid_int("10", 1, 50), 10)
         self.assertEqual(_valid_int(10, 1, 50), 10)
-        self.assertEqual(_valid_int(10.0, 1, 50), 10)
+        # Union 28 Dec: next92 plain-int refuses float ids/counts.
+        self.assertIsNone(_valid_int(10.0, 1, 50))
         self.assertIsNone(_valid_int("51", 1, 50))

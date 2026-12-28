@@ -151,9 +151,18 @@ class InvoiceAndImportShorthandTests(SimpleTestCase):
     def test_import_money_shorthand(self):
         from sales.views import _validate_settings_import_payload
 
+        # Union 28 Dec: settings-import money keeps the carried
+        # plain shorthand forms (.5/5./+99, next106 A pin);
+        # padded/leading-zero respellings refuse in next104-106.
         for raw in SHORTHAND:
             with self.subTest(raw=raw):
-                with self.assertRaises(ValueError):
+                if raw != raw.strip():
+                    # Padded money refuses pre-wipe (next104 A).
+                    with self.assertRaises(ValueError):
+                        _validate_settings_import_payload(
+                            [{"name": "Mains", "dishes": [
+                                {"name": "Soup", "price": raw}]}], [])
+                else:
                     _validate_settings_import_payload(
                         [{"name": "Mains", "dishes": [
                             {"name": "Soup", "price": raw}]}], [])

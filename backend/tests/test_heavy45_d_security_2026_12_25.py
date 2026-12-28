@@ -345,13 +345,17 @@ class WaitlistStrictDoorTests(SimpleTestCase):
                 resp, entry = self._post(self._valid(party_size=size))
                 self.assertEqual(resp.status_code, 400, resp.data)
                 entry.objects.create.assert_not_called()
-        for size, expected in (("\u0662", 1), ("2_0", 1), (0, 1),
-                               (101, 100), ("3", 3)):
+        # Union 28 Dec: next91 plain party_size refuses respelled/
+        # out-of-range instead of heavy45 default-1/clamp.
+        for size in ("\u0662", "2_0", 0, 101):
             with self.subTest(size=size):
                 resp, entry = self._post(self._valid(party_size=size))
-                self.assertEqual(resp.status_code, 201, resp.data)
-                kwargs = entry.objects.create.call_args.kwargs
-                self.assertEqual(kwargs.get("party_size"), expected)
+                self.assertEqual(resp.status_code, 400, resp.data)
+                entry.objects.create.assert_not_called()
+        resp, entry = self._post(self._valid(party_size="3"))
+        self.assertEqual(resp.status_code, 201, resp.data)
+        kwargs = entry.objects.create.call_args.kwargs
+        self.assertEqual(kwargs.get("party_size"), 3)
 
     def test_valid_still_joins(self):
         resp, entry = self._post(self._valid())

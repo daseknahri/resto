@@ -216,9 +216,10 @@ class SectionPositionStrictTests(SimpleTestCase):
                 ts.objects.count.return_value = 7
                 resp = view.post(_req({"name": "Terrace",
                                        "position": raw}))
-                self.assertEqual(resp.status_code, 201)
-                _, kwargs = ts.objects.create.call_args
-                self.assertEqual(kwargs["position"], 7)
+                # Union 28 Dec: next87 strict position refuses
+                # garbage instead of the heavy38 fallback-to-count.
+                self.assertEqual(resp.status_code, 400)
+                ts.objects.create.assert_not_called()
 
     def test_create_clean_position_and_non_text_name(self):
         from menu import views as menu_views
@@ -256,7 +257,8 @@ class SectionPositionStrictTests(SimpleTestCase):
             for raw in (math.inf, True, 1.9, AR_2, HUGE):
                 with self.subTest(raw=str(raw)[:20]):
                     resp = view.patch(_req({"position": raw}), 5)
-                    self.assertEqual(resp.status_code, 200)
+                    # Union 28 Dec: next87 strict position refuse.
+                    self.assertEqual(resp.status_code, 400)
                     self.assertEqual(section.position, 4)
             resp = view.patch(_req(["position"]), 5)
             self.assertEqual(resp.status_code, 400)

@@ -67,7 +67,8 @@ def _strict_idempotency_key(request):
     (checkout/staff/owner doors already refuse overlong/non-string
     hard). Refuse non-string/overlong hard, before pay_session.
     Returns (key, error_response)."""
-    raw = request.data.get("idempotency_key")
+    _data = request.data if isinstance(request.data, dict) else {}
+    raw = _data.get("idempotency_key")
     if raw is not None and (not isinstance(raw, str)
                             or len(raw) > 96):
         return None, Response(
@@ -85,6 +86,11 @@ def _bad_text(request, field, cap=None):
     "['x']") and overlong note/split_key truncated in the
     service or overflowed the column. Real text within cap
     only; returns the 400 Response or None."""
+    if not isinstance(getattr(request, "data", None), dict):
+        return Response(
+            {"detail": "Request body must be a JSON object.",
+             "code": "invalid_body"},
+            status=status.HTTP_400_BAD_REQUEST)
     raw = request.data.get(field)
     if raw is not None and (not isinstance(raw, str)
                             or (cap is not None and len(raw) > cap)):
@@ -785,6 +791,11 @@ class GuestTableSessionActionView(APIView):
             # list split_key/idempotency_key were str()-coerced and
             # stored as "['x']". After participant + signed-customer
             # proof, before any lookup/mutation in pay_session.
+            if not isinstance(getattr(request, "data", None), dict):
+                return Response(
+                    {"detail": "Request body must be a JSON object.",
+                     "code": "invalid_body"},
+                    status=status.HTTP_400_BAD_REQUEST)
             _bad = _bad_text_field(
                 request, "split_mode", "split_key", "idempotency_key")
             if _bad is not None:

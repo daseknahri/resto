@@ -111,15 +111,18 @@ class BonusCreditVoucherTests(Heavy27BBase):
         self.assertEqual(resp.status_code, 400, resp.data)
         cust.refresh_from_db()
         self.assertEqual(cust.wallet_balance, Decimal("0.00"))
+        # Union 28 Dec: next85 hard-refuse supersedes heavy27
+        # bounded-hash (voucher shape below).
         for amount, tail in (("10.00", "a"), ("11.00", "b")):
             resp = self._post(admin, "/api/admin/wallet/bonus/", {
                 "amount": amount, "customer_ids": [cust.id],
                 "idempotency_key": "b" * 140 + "-" + tail},
                 AdminWalletBonusView)
-            self.assertEqual(resp.status_code, 200, resp.data)
-            self.assertFalse(resp.data.get("duplicate"), resp.data)
+            self.assertEqual(resp.status_code, 400, resp.data)
+            self.assertEqual(resp.data.get("code"),
+                             "bad_idempotency_key", resp.data)
         cust.refresh_from_db()
-        self.assertEqual(cust.wallet_balance, Decimal("21.00"))
+        self.assertEqual(cust.wallet_balance, Decimal("0.00"))
 
     def test_admin_credit_subcent_refused_and_long_key_tail_distinct(self):
         from accounts.views import AdminCustomerCreditView
@@ -131,15 +134,17 @@ class BonusCreditVoucherTests(Heavy27BBase):
             "amount": "5.005", "idempotency_key": "h27b-credit-sub"},
             AdminCustomerCreditView, customer_id=cust.id)
         self.assertEqual(resp.status_code, 400, resp.data)
+        # Union 28 Dec: next85 hard-refuse supersedes heavy27 hash.
         for amount, tail in (("5.00", "a"), ("6.00", "b")):
             resp = self._post(admin, path, {
                 "amount": amount,
                 "idempotency_key": "c" * 140 + "-" + tail},
                 AdminCustomerCreditView, customer_id=cust.id)
-            self.assertEqual(resp.status_code, 200, resp.data)
-            self.assertFalse(resp.data.get("duplicate"), resp.data)
+            self.assertEqual(resp.status_code, 400, resp.data)
+            self.assertEqual(resp.data.get("code"),
+                             "bad_idempotency_key", resp.data)
         cust.refresh_from_db()
-        self.assertEqual(cust.wallet_balance, Decimal("11.00"))
+        self.assertEqual(cust.wallet_balance, Decimal("0.00"))
 
     def test_voucher_subcent_refused_and_long_key_tail_distinct(self):
         from accounts.models import VoucherBatch, WalletVoucher

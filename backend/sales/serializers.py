@@ -376,7 +376,7 @@ class OwnerReservationBulkUpdateSerializer(serializers.Serializer):
 
 class OwnerReservationBulkReminderSerializer(serializers.Serializer):
     ids = serializers.ListField(child=_StrictIdField(), allow_empty=False, max_length=200)
-    require_failed_last_reminder = StrictBooleanField(required=False, default=False)
+    require_failed_last_reminder = _StrictBoolField(required=False, default=False)
 
     def validate_ids(self, value):
         deduped = []
@@ -567,7 +567,7 @@ class TenantLifecycleUpdateSerializer(serializers.Serializer):
 
 class AdminPlanFeatureFlagItemSerializer(serializers.Serializer):
     key = StrictCharField(max_length=100)
-    enabled = StrictBooleanField()
+    enabled = _StrictBoolField()
     config = serializers.JSONField(required=False, allow_null=True)
 
     def validate_key(self, value):

@@ -90,10 +90,15 @@ class Next86BDrawerTests(_BeltCase):
                 "reason": "float", "idempotency_key": key}
         req = SimpleNamespace(data=data,
                               user=SimpleNamespace(id=5))
-        with patch("menu.views.DrawerSession") as mock_ds:
+        with patch("menu.views.DrawerSession") as mock_ds, \
+                patch("menu.views.DrawerTransaction") as mock_dt:
             mock_ds.objects.filter.return_value \
                 .order_by.return_value.first.return_value = None
             mock_ds.Status.OPEN = "open"
+            # Union 28 Dec: heavy durable drawer replay lookup runs
+            # before the open-session check.
+            mock_dt.objects.filter.return_value \
+                .first.return_value = None
             return DrawerTransactionView().post(req)
 
     def test_overlong_refused(self):

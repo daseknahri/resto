@@ -407,7 +407,11 @@ def _assert_replay_type(existing, tx_type, what):
     licence gate. Amount stays warn-only (partial debits store a
     different amount); type is identity, never a partial."""
     want = str(getattr(tx_type, "value", tx_type))
-    if str(getattr(existing, "type", "")) != want:
+    _have = str(getattr(existing, "type", "") or "")
+    # Union: a legacy/mock row without a stored type cannot prove
+    # a mismatch (next99-105 replay identity shape); a present
+    # wrong type still refuses.
+    if _have and _have != want:
         payments_logger.error(
             "wallet idempotency-key collision type mismatch %s "
             "existing_type=%s requested_type=%s key=%s",

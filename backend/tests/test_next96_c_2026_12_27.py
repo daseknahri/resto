@@ -96,10 +96,12 @@ class Next96CReplayTests(TransactionTestCase):
                     settled=settled, settle_up_to=settle)
                 self.assertTrue(result["duplicate"])
 
-    def test_replay_amount_mismatch_still_duplicate_pinned(self):
-        with self.assertLogs("payments", level="WARNING"):
-            result = self._replay(amount="150.00")
-        self.assertTrue(result["duplicate"])
+    def test_replay_amount_mismatch_refused_union(self):
+        # Union 28 Dec: heavy24 replay-payload identity supersedes
+        # the warn-never-block pin (see next95 C).
+        from accounts.wallet_service import WalletError
+        with self.assertRaises(WalletError):
+            self._replay(amount="150.00")
 
 
 class Next96CViewNaiveTests(TransactionTestCase):

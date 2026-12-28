@@ -275,7 +275,14 @@ class ChargeChainTests(Heavy26BBase):
 
         owner = self._owner()
         cust = _customer("500.00")
-        long_key = "c" * 120
+        # Union 28 Dec: next86/88 hard-refuse supersedes the
+        # heavy26 hash-long-key lane on the charge door -- a raw
+        # key whose namespaced form exceeds the column refuses.
+        resp = self._post_charge(owner, cust, "100.00", "c" * 120)
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data.get("code"),
+                         "bad_idempotency_key", resp.data)
+        long_key = "c" * 60
         resp = self._post_charge(owner, cust, "100.00", long_key)
         self.assertEqual(resp.status_code, 202, resp.data)
         WalletChargeRequest.objects.filter(
@@ -286,10 +293,10 @@ class ChargeChainTests(Heavy26BBase):
         self.assertEqual(reissue.status_code, 202, reissue.data)
         self.assertNotEqual(
             reissue.data["request_id"], resp.data["request_id"])
-        # Instant lane with a long key: charges once, replay replays.
+        # Instant lane with a fitting key: charges once, replay replays.
         for _attempt in range(2):
             inst = self._post_charge(
-                owner, cust, "10.00", "i" * 120)
+                owner, cust, "10.00", "i" * 60)
             self.assertEqual(inst.status_code, 200, inst.data)
             self.assertEqual(inst.data["status"], "charged")
         cust.refresh_from_db()
@@ -330,18 +337,27 @@ class DrawerFreshTests(Heavy26BBase):
         owner = self._owner()
         self._open_drawer(owner)
         base = {"kind": "pay_out", "reason": "Milk"}
+        # Union 28 Dec: next86 hard-refuse (>128) supersedes the
+        # heavy26 hash-long-key lane on the drawer door.
         resp = self._post(
             owner, "/api/owner/drawer/transaction/",
             {**base, "amount": "25.00",
              "idempotency_key": "d" * 140 + "-a"},
             DrawerTransactionView)
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertEqual(resp.data.get("code"),
+                         "bad_idempotency_key", resp.data)
+        # Fitting keys with distinct tails stay distinct movements.
+        resp = self._post(
+            owner, "/api/owner/drawer/transaction/",
+            {**base, "amount": "25.00",
+             "idempotency_key": "d" * 100 + "-a"},
+            DrawerTransactionView)
         self.assertEqual(resp.status_code, 201, resp.data)
-        # Same 128-char prefix, different tail + amount: a distinct
-        # movement, not a mismatch against the truncated alias.
         resp2 = self._post(
             owner, "/api/owner/drawer/transaction/",
             {**base, "amount": "26.00",
-             "idempotency_key": "d" * 140 + "-b"},
+             "idempotency_key": "d" * 100 + "-b"},
             DrawerTransactionView)
         self.assertEqual(resp2.status_code, 201, resp2.data)
         with schema_context(SCHEMA):

@@ -186,16 +186,24 @@ class SettleLongReferenceTests(TransactionTestCase):
                 idempotency_key="h30b-settle-1",
                 reference=long_ref + "y")
 
+        # Union 28 Dec: next99 exact-reference cap (100) supersedes
+        # the heavy30 long-reference reverse lane; settle long
+        # reference replay above stays.
         long_rev = "REV-" + "z" * 130
+        with self.assertRaises(WalletError):
+            reverse_partner_settlement(
+                1, tenant.id, customer_id=cust.id,
+                amount=Decimal("10.00"), idempotency_key="h30b-rev-1",
+                reference=long_rev)
         _tx, _w, dup = reverse_partner_settlement(
             1, tenant.id, customer_id=cust.id,
             amount=Decimal("10.00"), idempotency_key="h30b-rev-1",
-            reference=long_rev)
+            reference="REV-1")
         self.assertFalse(dup)
         _tx, _w, dup = reverse_partner_settlement(
             1, tenant.id, customer_id=cust.id,
             amount=Decimal("10.00"), idempotency_key="h30b-rev-1",
-            reference=long_rev)
+            reference="REV-1")
         self.assertTrue(dup)
         cust.refresh_from_db()
         self.assertEqual(cust.wallet_balance, Decimal("60.00"))

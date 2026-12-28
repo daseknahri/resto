@@ -151,7 +151,13 @@ class StaffTableSessionDirectCallTests(TransactionTestCase):
                         resp = StaffTableSessionActionView().post(
                             req({field: garbage}),
                             session_id=1, action=action)
-                    self.assertBad(resp, "not_found", 404)
+                    # Union 28 Dec: next92 plain-pk hard 400
+                    # supersedes the heavy32 404 shape.
+                    self.assertBad(
+                        resp,
+                        "bad_target_session_id"
+                        if action == "merge" else "bad_table_id",
+                        400)
                     # Garbage id refused before any target lookup.
                     self.assertEqual(get_session.call_count, 1)
 
