@@ -871,7 +871,10 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
         if cust is None:
             raise CashoutError("driver not found", code="not_found")
         # Only approved drivers may extract cash (defense-in-depth; earning already requires approval).
-        if not getattr(cust, "driver_approved", False):
+        # Next110 C fresh: is_driver was never judged here (fresh
+        # admin payout refuses a non-driver, next108) -- an
+        # approved-flagged non-driver row minted a live code.
+        if getattr(cust, "is_driver", True) is False or not getattr(cust, "driver_approved", False):
             raise CashoutError("Your driver account isn't approved yet", code="not_approved")
         # Next107 C residual: a suspended driver (H-6 guards
         # wallet entry points) could still mint a cash-out
@@ -1095,7 +1098,10 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
                 _CustFlags.objects.select_for_update()
                 .filter(pk=req.driver_id).first())
             if _driver is not None and (
-                    not getattr(_driver, "driver_approved", False)
+                    # Next110 C fresh: demoted (is_driver False)
+                    # inside the code TTL still confirmed.
+                    getattr(_driver, "is_driver", True) is False
+                    or not getattr(_driver, "driver_approved", False)
                     or getattr(_driver, "is_suspended", False)
                     is True
                     # Next108 C residual: verification-status
