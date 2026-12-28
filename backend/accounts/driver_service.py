@@ -570,6 +570,28 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
         _leg = WalletTransaction.objects.filter(
             idempotency_key=f"driverpayout:{existing.id}").first()
         if _leg is None:
+            # Next109 C residual: completion MOVES money (the
+            # debit below), but the next108 fresh-settlement
+            # belt sits after the replay return -- a suspended
+            # (flag or status), non-driver, or garbage-status
+            # driver's deleted-leg completion still debited.
+            # Judge the fresh belt here; pending/rejected
+            # completion keeps the money-owed shape.
+            if not getattr(_locked, "is_driver", False):
+                raise WalletError("driver not found")
+            if getattr(_locked, "is_suspended", False) is True or \
+                    getattr(
+                        _locked, "driver_verification_status", "") \
+                    == "suspended":
+                raise WalletError("driver account suspended")
+            _vstatus = getattr(
+                _locked, "driver_verification_status", "")
+            if isinstance(_vstatus, str) and _vstatus \
+                    and _vstatus not in (
+                        "none", "pending", "approved",
+                        "rejected", "suspended"):
+                raise WalletError(
+                    "driver verification status invalid")
             from .wallet_service import debit_wallet
             from .verticals import DRIVER
             debit_wallet(
@@ -650,6 +672,15 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
             getattr(_locked, "driver_verification_status", "") \
             == "suspended":
         raise WalletError("driver account suspended")
+    # Next109 C fresh: a garbage verification status (no such
+    # state in the choices) settled fresh money. Pending/
+    # rejected keep the money-owed shape (admin offboarding,
+    # pinned); empty is the legacy absent shape.
+    _vstatus = getattr(_locked, "driver_verification_status", "")
+    if isinstance(_vstatus, str) and _vstatus and _vstatus not in (
+            "none", "pending", "approved", "rejected",
+            "suspended"):
+        raise WalletError("driver verification status invalid")
 
     owed = _owed(driver_id)
     if amount > owed:
