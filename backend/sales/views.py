@@ -530,6 +530,27 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         # fragment; /media/ and blank lanes stay pinned.
         if "\\" in url or "#" in url:
             raise ValueError(f"{where}.image_url must be a valid URL.")
+        # Next115 A fresh: the authority judged above, but the
+        # path/query percent shape was never judged -- a
+        # garbage escape ("%zz"), an encoded traversal
+        # ("/media/%2e%2e/secret") or an encoded control
+        # character ("%0a") stored verbatim pre-wipe. Every
+        # "%" is a hex escape, no decoded control character,
+        # no decoded "." / ".." path segment; sound escapes
+        # and query strings keep their pinned shapes.
+        if "%" in url:
+            from urllib.parse import unquote as _unquote
+
+            if re.search(r"%(?![0-9A-Fa-f]{2})", url):
+                raise ValueError(
+                    f"{where}.image_url must be a valid URL.")
+            _decoded = _unquote(url)
+            if any(ord(_c) < 32 or ord(_c) == 127
+                   for _c in _decoded) or any(
+                    _seg in (".", "..") for _seg in
+                    _decoded.split("?", 1)[0].split("/")):
+                raise ValueError(
+                    f"{where}.image_url must be a valid URL.")
         if url.startswith("/media/") and ".." not in url.split("/"):
             return
         parsed = urlparse(url)
