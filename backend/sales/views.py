@@ -839,6 +839,12 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                     _exported_at.replace("Z", "+00:00"))
             except ValueError:
                 _parsed_exported_at = None
+        if _parsed_exported_at is not None:
+            from datetime import timedelta as _timedelta
+
+            if _parsed_exported_at > timezone.now() + _timedelta(
+                    days=1):
+                _parsed_exported_at = None
         if _parsed_exported_at is None:
             raise ValueError(
                 "Import payload 'exported_at' must be an ISO datetime.")
@@ -920,6 +926,8 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
         # empty or hyphen-edged labels, case-duplicate hosts).
         if "name" in _tenant_block and (
                 not _tenant_block["name"].strip()
+                or _tenant_block["name"]
+                != _tenant_block["name"].strip()
                 or len(_tenant_block["name"]) > 200):
             raise ValueError(
                 "Import payload 'tenant.name' must be plain text.")
@@ -939,8 +947,10 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                          _tenant_block["plan_code"])):
             raise ValueError(
                 "Import payload 'tenant.plan_code' must be plain text.")
-        if "plan_name" in _tenant_block and \
-                len(_tenant_block["plan_name"]) > 100:
+        if "plan_name" in _tenant_block and (
+                len(_tenant_block["plan_name"]) > 100
+                or _tenant_block["plan_name"]
+                != _tenant_block["plan_name"].strip()):
             raise ValueError(
                 "Import payload 'tenant.plan_name' must be plain text.")
         if "domains" in _tenant_block and (
@@ -948,6 +958,7 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
                     r"(?:\.[A-Za-z0-9]"
                     r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*", domain)
+                    or domain.rsplit(".", 1)[-1].isdigit()
                     for domain in _tenant_block["domains"])
                 or len({domain.casefold()
                         for domain in _tenant_block["domains"]})
