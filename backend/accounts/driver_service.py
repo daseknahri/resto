@@ -566,6 +566,7 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
         # (next28/29), so complete the exact leg once here
         # (insufficient balance refuses); a present but
         # mismatched leg is tamper and refuses.
+        from .verticals import DRIVER as _DRIVER_VERTICAL
         _leg = WalletTransaction.objects.filter(
             idempotency_key=f"driverpayout:{existing.id}").first()
         if _leg is None:
@@ -585,7 +586,17 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
                     WalletTransaction.Type.CASHOUT)
                 or _money(_leg.amount) != amount
                 or str(_leg.currency or "MAD").strip().upper()
-                != currency):
+                != currency
+                # Next104 C residual: leg identity did not check
+                # reference/note/vertical -- a relabelled leg
+                # still replayed as the exact single-ledger
+                # debit. The leg is created exact (below), so
+                # replay requires that exact identity.
+                or str(_leg.reference or "")
+                != f"driverpayout:{existing.id}"
+                or str(_leg.note or "")
+                != "Direct driver settlement"
+                or str(_leg.vertical or "") != _DRIVER_VERTICAL):
             raise WalletError(
                 "idempotency key mismatch: stored payout has "
                 "no matching wallet debit leg")
