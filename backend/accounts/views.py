@@ -827,6 +827,10 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             data = json.loads(resp.read().decode())
     except (urllib.error.URLError, json.JSONDecodeError, Exception):
         return None
+    # Next108 B residual: a non-dict JSON body crashed data.get()
+    # below instead of reading as an invalid credential.
+    if not isinstance(data, dict):
+        return None
     # Validate audience when client_id is configured
     if client_id and data.get("aud") != client_id:
         return None
@@ -838,7 +842,48 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # would return a real bool), so we must accept both forms. Without this an
     # unverified-email Google account could be linked to an existing customer by
     # email and take it over.
-    if str(data.get("email_verified")).lower() != "true":
+    # Next108 B residual: respelled email_verified ("True"/1/
+    # padded) verified via str().lower(); tokeninfo writes the
+    # string "true", the library path a real bool -- exact only.
+    _email_verified = data.get("email_verified")
+    if _email_verified is not True and _email_verified != "true":
+        return None
+    # Next108 B residual: present iss/exp/iat/azp claims were
+    # never judged -- an expired/garbage/far-future exp, a
+    # future iat, a non-Google iss or a mismatched azp all
+    # verified. Present claims judge exact shape (tokeninfo
+    # sends digit strings; plain canonical digits or int only,
+    # never float/bool/respelled); absent iss/exp/iat keep the
+    # pinned minimal-payload lane.
+    import time as _time
+
+    _now = int(_time.time())
+    _ts = {}
+    for _k in ("exp", "iat"):
+        if _k in data:
+            _v = data[_k]
+            if isinstance(_v, bool) or not (
+                    isinstance(_v, int)
+                    or (isinstance(_v, str) and _v.isascii()
+                        and _v.isdigit()
+                        and str(int(_v)) == _v)):
+                return None
+            _ts[_k] = int(_v)
+            if _ts[_k] < 0:
+                return None
+    if "exp" in _ts and not _now < _ts["exp"] <= _now + 86400:
+        return None
+    if "iat" in _ts and (_ts["iat"] > _now + 300
+                         or ("exp" in _ts
+                             and _ts["iat"] > _ts["exp"])):
+        return None
+    if "iss" in data and data["iss"] not in (
+            "accounts.google.com",
+            "https://accounts.google.com"):
+        return None
+    if "azp" in data and (not isinstance(data["azp"], str)
+                          or (client_id
+                              and data["azp"] != client_id)):
         return None
     return data
 
