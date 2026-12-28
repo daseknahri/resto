@@ -83,11 +83,19 @@
                 to="/owner/reservations"
                 class="owner-main-nav-item"
                 :data-active="$route.path.startsWith('/owner/reservations')"
+                :data-urgent="newReservationsCount > 0"
                 :aria-current="$route.path.startsWith('/owner/reservations') ? 'page' : undefined"
                 active-class=""
                 exact-active-class=""
               >
-                <AppIcon name="calendar" class="owner-nav-icon" />
+                <span class="relative inline-flex items-center gap-1">
+                  <AppIcon name="calendar" class="owner-nav-icon" />
+                  <span
+                    v-if="newReservationsCount > 0"
+                    class="owner-orders-badge"
+                    aria-hidden="true"
+                  >{{ newReservationsCount }}</span>
+                </span>
                 <span>{{ t("ownerLayout.reservations") }}</span>
               </RouterLink>
               <!-- Menu-only: renewal-proof analytics + help basics -->
@@ -332,6 +340,7 @@
 
     <!-- Visually-hidden live region: announces pending-order count changes to screen readers -->
     <span class="sr-only" aria-live="polite" aria-atomic="true">{{ pendingOrdersCount > 0 ? t('ownerLayout.ordersBadgeLabel', { count: pendingOrdersCount }) : '' }}</span>
+    <span class="sr-only" aria-live="polite" aria-atomic="true">{{ newReservationsCount > 0 ? t('ownerLayout.reservationsBadgeLabel', { count: newReservationsCount }) : '' }}</span>
 
     <main id="main-content" tabindex="-1" class="mx-auto w-full max-w-7xl px-3 py-3 pb-24 sm:px-4 md:py-5 md:pb-10">
       <RouterView v-slot="{ Component }">
@@ -438,11 +447,15 @@
           to="/owner/reservations"
           class="ui-pill-nav owner-dock-link justify-center px-2 py-1 text-center text-[10px] leading-tight"
           :data-active="$route.path.startsWith('/owner/reservations')"
+          :data-urgent="newReservationsCount > 0"
           :aria-current="$route.path.startsWith('/owner/reservations') ? 'page' : undefined"
           active-class=""
           exact-active-class=""
         >
-          <AppIcon name="calendar" class="owner-dock-icon" />
+          <span class="relative inline-flex">
+            <AppIcon name="calendar" class="owner-dock-icon" />
+            <span v-if="newReservationsCount > 0" class="owner-orders-badge-dock" aria-hidden="true">{{ newReservationsCount }}</span>
+          </span>
           <span>{{ t("ownerLayout.reservations") }}</span>
         </RouterLink>
       </div>
@@ -518,6 +531,27 @@ const showReservations = computed(() => !isMenuOnly.value && tenant.capabilities
 const showWaiter = computed(() => !isMenuOnly.value && tenant.capabilities.waiter !== false && !tenant.isOnlineOrdering);
 const showKitchen = computed(() => !isMenuOnly.value && tenant.capabilities.kitchen !== false && !tenant.isOnlineOrdering);
 const pendingOrdersCount = computed(() => order.orders.filter((o) => o.status === "pending").length);
+// New-reservation badge (auto-surface): counts.new lifted from OwnerHome's
+// tile fetch into the layout so a fresh reservation is visible from every
+// owner page, not only the dashboard. Reservations already sit in the top
+// nav + dock, so the badge lives there (no settings-menu dot needed).
+const newReservationsCount = ref(0);
+const fetchNewReservations = async () => {
+  // Never un-hide a tier/capability-blocked module: same gate as the nav
+  // link itself (showReservations already implies !menuOnly; stated again
+  // so the fetch can never outlive a gate change). Staff see no owner nav.
+  if (!showReservations.value || isMenuOnly.value || session.isTenantStaff) return;
+  try {
+    const { data } = await api.get("/owner/reservations/", {
+      params: { page_size: 1 },
+      timeout: 5000,
+    });
+    const next = Number(data?.counts?.new);
+    if (Number.isFinite(next) && next >= 0) newReservationsCount.value = next;
+  } catch {
+    // Silent fail: keep the last known count, never flash a false zero.
+  }
+};
 const activeWorkspaceLabel = computed(() => {
   const path = router.currentRoute.value.path || "";
   if (path.startsWith("/owner/menu-builder")) return t("ownerLayout.menuBuilder", { catalog: vocabCatalog.value });
@@ -662,6 +696,7 @@ const layoutRequestNotifPermission = () => {
 let orderPollTimer = null;
 
 const layoutDoSilentPoll = async () => {
+  fetchNewReservations();
   const fresh = await order.fetchOrders("", { silent: true });
   layoutCheckNewOrders(Array.isArray(fresh) ? fresh : order.orders);
 };
@@ -813,6 +848,7 @@ onMounted(async () => {
   });
   // Background order poll — keeps the nav badge live on every page.
   // Always silent so we never trigger the loading spinner shown in OwnerOrders.
+  fetchNewReservations();
   const initial = await order.fetchOrders("", { silent: true });
   layoutCheckNewOrders(Array.isArray(initial) ? initial : order.orders);
   orderPollTimer = setInterval(() => {

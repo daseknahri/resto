@@ -195,6 +195,7 @@ vi.mock("../../composables/usePushNotifications", async () => {
 import OwnerLayout from "../OwnerLayout.vue";
 import { useSessionStore } from "../../stores/session";
 import { useTenantStore } from "../../stores/tenant";
+import api from "../../lib/api";
 
 // <RouterView> / <RouterLink> are GLOBAL (un-imported) components normally registered by
 // the router plugin; the plugin-less test app resolves them via these stubs. RouterView's
@@ -321,5 +322,43 @@ describe("OwnerLayout — mount smoke (owner chrome crash guard)", () => {
     expect(text).toContain("ownerLayout.gracePeriodWarning");
     // One pending order → pendingOrdersCount > 0 → the sr-only orders live region renders.
     expect(text).toContain("ownerLayout.ordersBadgeLabel");
+  });
+
+  // ── (3) reservations badge: counts.new auto-surfaces in nav + dock ──────
+  it("shows the new-reservations badge from counts.new", async () => {
+    useTenantStore().$patch({ meta: { name: "Chez Testville", profile: {} } });
+    _routes = {
+      "/owner/reservations/": { data: { counts: { new: 3 }, results: [] } },
+      "/owner/orders/": { data: { results: [] } },
+    };
+
+    wrapper = mountLayout();
+    await flushPromises();
+    await flushPromises();
+
+    // sr-only live region announces it; desktop + dock badges render the count.
+    expect(wrapper.text()).toContain('ownerLayout.reservationsBadgeLabel({"count":3})');
+    const badges = wrapper.findAll(".owner-orders-badge, .owner-orders-badge-dock");
+    expect(badges.map((b) => b.text())).toEqual(["3", "3"]);
+  });
+
+  // ── (4) menu-only: reservations module stays hidden, never fetched ──────
+  it("menu-only tenant: no reservations fetch, no badge", async () => {
+    useTenantStore().$patch({
+      meta: { name: "Menu Only", profile: { menu_only_mode: true } },
+    });
+    _routes = {
+      "/owner/reservations/": { data: { counts: { new: 5 }, results: [] } },
+    };
+
+    wrapper = mountLayout();
+    await flushPromises();
+    await flushPromises();
+
+    const reservationCalls = api.get.mock.calls.filter(([url]) =>
+      String(url).includes("/owner/reservations/")
+    );
+    expect(reservationCalls).toHaveLength(0);
+    expect(wrapper.text()).not.toContain("ownerLayout.reservationsBadgeLabel");
   });
 });

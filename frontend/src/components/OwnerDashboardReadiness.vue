@@ -6,8 +6,8 @@
       <div class="h-3.5 w-10 rounded bg-slate-700/60" />
     </div>
     <div class="h-2 rounded-full bg-slate-800" />
-    <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-      <div v-for="i in 5" :key="i" class="ui-readiness-item flex items-center justify-between gap-3">
+    <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <div v-for="i in 6" :key="i" class="ui-readiness-item flex items-center justify-between gap-3">
         <div class="h-3 flex-1 rounded bg-slate-700/50" />
         <div class="h-5 w-14 shrink-0 rounded-full bg-slate-700/40" />
       </div>
@@ -31,10 +31,12 @@
     </button>
   </div>
 
-  <!-- Setup progress: hidden once complete (100%) so an established restaurant gets a
-       cleaner dashboard. The component stays mounted to keep feeding dish data upward. -->
+  <!-- Setup progress (amin 6-step): hidden once complete OR once the core
+       (published + product + WhatsApp + first order) is done, so an
+       established tenant is not nagged forever for polish steps. The
+       component stays mounted to keep feeding dish data upward. -->
   <article
-    v-else-if="readinessScore < 100"
+    v-else-if="!setupSettled"
     class="ui-section-band ui-reveal space-y-3 p-3 sm:space-y-4 sm:p-4"
     aria-labelledby="readiness-heading"
     aria-live="polite"
@@ -44,11 +46,16 @@
         <p class="ui-kicker">{{ t("ownerHome.launchChecklist") }}</p>
         <h2 id="readiness-heading" class="mt-0.5 text-base font-semibold text-white">{{ t("ownerHome.launchProgress") }}</h2>
       </div>
-      <span
-        class="tabular-nums text-sm font-semibold text-[var(--color-secondary)]"
-        aria-hidden="true"
-      >
-        {{ readinessScore }}%
+      <span class="shrink-0 text-end">
+        <span
+          class="tabular-nums text-sm font-semibold text-[var(--color-secondary)]"
+          aria-hidden="true"
+        >
+          {{ readinessScore }}%
+        </span>
+        <span class="block text-[11px] text-slate-400">
+          {{ t(stepsLeft === 1 ? "ownerHome.setupStepsLeft_one" : "ownerHome.setupStepsLeft_other", { count: stepsLeft }) }}
+        </span>
       </span>
     </div>
 
@@ -66,10 +73,10 @@
       />
     </div>
 
-    <ul role="list" class="grid list-none gap-2 p-0 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+    <ul role="list" class="grid list-none gap-2 p-0 sm:grid-cols-2 lg:grid-cols-3">
       <li
         v-for="(item, index) in readinessItems"
-        :key="item.label"
+        :key="item.key"
         class="ui-readiness-item ui-reveal flex items-start justify-between gap-3"
         :data-complete="item.ready"
         :data-warning="!item.ready"
@@ -105,12 +112,15 @@ import { computed, onMounted, ref } from "vue";
 import { RouterLink } from "vue-router";
 import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
+import { deriveMenuAnalytics } from "../lib/menuAnalytics";
 import { countCustomerVisible } from "../lib/menuVisibility";
-import { toWaPhone } from "../lib/phone";
+import { buildSetupChecklist, isSetupSettled } from "../lib/setupChecklist";
+import { useOrderStore } from "../stores/order";
 import { useTenantStore } from "../stores/tenant";
 
 const { t } = useI18n();
 const tenant = useTenantStore();
+const order = useOrderStore();
 
 // ── Own loading state — independent of the parent page ───────────────────────
 const loading = ref(true);
@@ -124,96 +134,95 @@ const dishesCount = ref(0);
 // Null until loaded / when the sections fetch fails: fall back to published.
 const visibleCategoriesCount = ref(null);
 const visibleDishesCount = ref(null);
+// Published, non-demo dishes — the checklist fallback when the sections
+// fetch fails. Demo rows are seeded sample content, never the owner's
+// first product, so they must not tick the product step.
+const publishedOwnDishesCount = ref(0);
+// First-order signals, both fail-soft (a failed probe leaves the step
+// unticked, never errors the card): P1 WhatsApp orders started (30d) from
+// the analytics summary; P2/P3 any in-system order (history probe below,
+// plus the layout-polled order store read reactively in hasOrder).
+const ordersStarted30d = ref(0);
+const historyHasOrder = ref(false);
 
 // Expose counts so the parent can pass them to the dish availability panel
 // without that panel having to fetch again.
 const emit = defineEmits(["loaded", "error"]);
 
-// ── Readiness derived from local data + tenant profile ────────────────────────
+// ── Amin 6-step checklist derived from local data + tenant profile ───────────
 const profile = computed(() => tenant.meta?.profile || {});
-const published = computed(() => profile.value?.is_menu_published === true);
-
-// Same definitions as StepPublish readiness (A3-46/A3-09): brand needs a
-// tagline AND a contact that resolves (menu-only: a wa.me number), theme
-// needs a real logo/hero — default colours made it always-ready here.
-const hasContact = computed(() => {
-  const p = profile.value || {};
-  const contact = tenant.isMenuOnlyMode
-    ? Boolean(toWaPhone(p.whatsapp || "") || toWaPhone(p.phone || ""))
-    : Boolean((p.phone || "").trim() || (p.whatsapp || "").trim());
-  return Boolean((p.tagline || "").trim() && contact);
-});
-const hasTheme = computed(() =>
-  Boolean(
-    (profile.value?.logo_url || "").trim() ||
-    (profile.value?.hero_url || "").trim()
-  )
-);
 const checklistCategories = computed(() => visibleCategoriesCount.value ?? categoriesCount.value);
-const checklistDishes = computed(() => visibleDishesCount.value ?? dishesCount.value);
+const checklistDishes = computed(() => visibleDishesCount.value ?? publishedOwnDishesCount.value);
+const hasOrder = computed(
+  () => historyHasOrder.value || order.orders.length > 0 || order.historyOrders.length > 0
+);
 
-// Free-delivery trap: delivery on with no fee set quotes/charges 0
-// (backend delivery_pricing_configured: flat, base, or per-km > 0).
-const deliveryOk = computed(() => {
-  const p = profile.value || {};
-  return (
-    p.delivery_enabled === false ||
-    Number(p.delivery_fee) > 0 ||
-    Number(p.delivery_base_fee) > 0 ||
-    Number(p.delivery_per_km) > 0
-  );
-});
+const checklist = computed(() =>
+  buildSetupChecklist({
+    profile: profile.value,
+    visibleDishes: checklistDishes.value,
+    visibleCategories: checklistCategories.value,
+    isMenuOnly: tenant.isMenuOnlyMode,
+    ordersStarted30d: ordersStarted30d.value,
+    hasOrder: hasOrder.value,
+  })
+);
+const readinessScore = computed(() => checklist.value.score);
+const stepsLeft = computed(() => checklist.value.stepsLeft);
+const setupSettled = computed(() => isSetupSettled(checklist.value));
 
-const readinessScore = computed(() => {
-  const checks = [
-    hasContact.value,
-    hasTheme.value,
-    checklistCategories.value > 0,
-    checklistDishes.value > 0,
-    deliveryOk.value,
-    published.value,
-  ];
-  return Math.round((checks.filter(Boolean).length / checks.length) * 100);
-});
+// Literal t() calls per step (i18n usage verifier reads literals); the lib
+// owns ready/to, this map owns wording. firstOrder wording differs by
+// product: P1 shares the menu to start a WhatsApp order, P2/P3 view orders.
+const stepCopy = computed(() => ({
+  product: { label: t("ownerHome.setupStepProduct"), actionLabel: t("ownerHome.setupActionProduct") },
+  logo: { label: t("ownerHome.setupStepLogo"), actionLabel: t("ownerHome.setupActionLogo") },
+  design: { label: t("ownerHome.setupStepDesign"), actionLabel: t("ownerHome.setupActionDesign") },
+  about: { label: t("ownerHome.setupStepAbout"), actionLabel: t("ownerHome.setupActionAbout") },
+  whatsapp: { label: t("ownerHome.setupStepWhatsapp"), actionLabel: t("ownerHome.setupActionWhatsapp") },
+  firstOrder: {
+    label: t("ownerHome.setupStepFirstOrder"),
+    actionLabel: tenant.isMenuOnlyMode
+      ? t("ownerHome.setupActionFirstOrderShare")
+      : t("ownerHome.setupActionFirstOrderOrders"),
+  },
+}));
 
-const readinessItems = computed(() => [
-  {
-    label: t("ownerHome.brandContactPresent"),
-    ready: hasContact.value,
-    to: hasContact.value ? "" : "/owner/profile",
-    actionLabel: t("ownerHome.readinessActionContact"),
-  },
-  {
-    label: t("ownerHome.themeConfigured"),
-    ready: hasTheme.value,
-    to: hasTheme.value ? "" : "/owner/profile?tab=theme",
-    actionLabel: t("ownerHome.readinessActionTheme"),
-  },
-  {
-    label: t("ownerHome.categoriesAdded"),
-    ready: checklistCategories.value > 0,
-    to: checklistCategories.value > 0 ? "" : "/owner/menu-builder?tab=categories",
-    actionLabel: t("ownerHome.readinessActionCategories"),
-  },
-  {
-    label: t("ownerHome.dishesAdded"),
-    ready: checklistDishes.value > 0,
-    to: checklistDishes.value > 0 ? "" : "/owner/menu-builder?tab=dishes",
-    actionLabel: t("ownerHome.readinessActionDishes"),
-  },
-  {
-    label: t("ownerHome.deliveryConfigured"),
-    ready: deliveryOk.value,
-    to: deliveryOk.value ? "" : "/owner/profile?tab=publish",
-    actionLabel: t("ownerHome.readinessActionDelivery"),
-  },
-  {
-    label: t("ownerHome.menuPublished"),
-    ready: published.value,
-    to: published.value ? "/browse" : "/owner/profile?tab=publish",
-    actionLabel: published.value ? t("ownerLayout.publicPreview") : t("ownerHome.readinessActionPublish"),
-  },
-]);
+const readinessItems = computed(() =>
+  checklist.value.steps.map((step) => ({
+    key: step.key,
+    label: stepCopy.value[step.key].label,
+    ready: step.ready,
+    // Deep-link every step (done steps too — the owner may still want to
+    // revisit the exact place, e.g. swap the logo).
+    to: step.to,
+    actionLabel: stepCopy.value[step.key].actionLabel,
+  }))
+);
+
+// ── First-order probe (fail-soft, never blocks the checklist) ────────────────
+const probeFirstOrder = async () => {
+  try {
+    if (tenant.isMenuOnlyMode) {
+      const { data } = await api.get("/analytics/summary/", {
+        params: { days: 30 },
+        timeout: 5000,
+      });
+      ordersStarted30d.value = deriveMenuAnalytics(data).ordersStarted;
+    } else if (!hasOrder.value) {
+      // Store first (layout poll / orders page may already hold orders);
+      // only probe history when the store is empty. limit=1: existence only.
+      const { data } = await api.get("/owner/orders/", {
+        params: { mode: "history", limit: 1, offset: 0 },
+        timeout: 5000,
+      });
+      const results = Array.isArray(data?.results) ? data.results : [];
+      historyHasOrder.value = results.length > 0 || Number(data?.total) > 0;
+    }
+  } catch {
+    // Silent: the step simply stays unticked until a later load succeeds.
+  }
+};
 
 // ── Fetch categories + dishes counts independently ────────────────────────────
 const load = async () => {
@@ -228,6 +237,7 @@ const load = async () => {
       // Sections only refine the checklist counts; their failure must not
       // fail the whole readiness load (fall back to published counts).
       api.get("/super-categories/", { timeout: 5000 }).catch(() => null),
+      probeFirstOrder(),
     ]);
     const catList = Array.isArray(cats.data) ? cats.data : [];
     const dishList = Array.isArray(dishes.data) ? dishes.data : [];
@@ -235,11 +245,16 @@ const load = async () => {
     // yet, so a menu of drafts must not score as ready.
     categoriesCount.value = catList.filter((c) => c.is_published).length;
     dishesCount.value = dishList.filter((d) => d.is_published).length;
+    publishedOwnDishesCount.value = dishList.filter(
+      (d) => d.is_published && d.is_demo !== true
+    ).length;
     if (sections && Array.isArray(sections.data)) {
       const visible = countCustomerVisible({
         superCategories: sections.data,
         categories: catList,
-        dishes: dishList,
+        // Demo dishes are customer-visible sample rows; exclude them from
+        // the checklist count only — the emitted counts below stay as-is.
+        dishes: dishList.filter((d) => d.is_demo !== true),
       });
       visibleCategoriesCount.value = visible.categories;
       visibleDishesCount.value = visible.dishes;

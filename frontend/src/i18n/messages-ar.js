@@ -634,7 +634,8 @@ const arabicMessages = {
     "billing": "الفوترة",
     "navDesktop": "تنقل المالك",
     "navMobile": "تنقل المالك",
-    "ordersBadgeLabel": "الطلبات: {count} في الانتظار"
+    "ordersBadgeLabel": "الطلبات: {count} في الانتظار",
+    "reservationsBadgeLabel": "الحجوزات: {count} جديدة"
   },
   "ownerProfile": {
     "sectionsNav": "أقسام الملف الشخصي"
@@ -912,6 +913,21 @@ const arabicMessages = {
     "readinessActionDishes": "إضافة عناصر",
     "readinessActionPublish": "نشر الآن",
     "readinessActionDelivery": "تحديد رسوم التوصيل",
+    "setupStepProduct": "أضف أول منتج",
+    "setupStepLogo": "أضف شعارك",
+    "setupStepDesign": "أضف صورة غلاف",
+    "setupStepAbout": "اكتب نص التعريف بنشاطك",
+    "setupStepWhatsapp": "اربط واتساب",
+    "setupStepFirstOrder": "احصل على أول طلب",
+    "setupActionProduct": "إضافة منتجات",
+    "setupActionLogo": "إضافة الشعار",
+    "setupActionDesign": "إضافة الغلاف",
+    "setupActionAbout": "كتابة التعريف",
+    "setupActionWhatsapp": "تعيين رقم واتساب",
+    "setupActionFirstOrderShare": "شارك قائمتك",
+    "setupActionFirstOrderOrders": "عرض الطلبات",
+    "setupStepsLeft_one": "{count} خطوة متبقية",
+    "setupStepsLeft_other": "{count} خطوات متبقية",
     "exportCsv": "تصدير CSV",
     "exportingCsv": "جارٍ تصدير CSV...",
     "exportFailed": "فشل تصدير التحليلات. يرجى المحاولة مجدداً.",

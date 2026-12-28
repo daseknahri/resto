@@ -270,4 +270,20 @@ describe("OwnerMenuBuilder - menu-only hides inventory tab (16 Dec)", () => {
     expect(w.text()).not.toContain("inventory.tab");
     w.unmount();
   });
+
+  // Amin fitting: the 6-step setup checklist mounts on the P1 landing
+  // (menu builder) for menu-only tenants only — P2/P3 keep it on OwnerHome
+  // and must not double-fetch from the builder.
+  it("mounts the setup checklist for menu-only, not for full product", async () => {
+    const { useTenantStore } = await import("../../stores/tenant");
+    let w = mountBuilder();
+    await flushPromises();
+    expect(w.findComponent({ name: "OwnerDashboardReadiness" }).exists()).toBe(false);
+    w.unmount();
+    useTenantStore().$patch({ meta: { profile: { menu_only_mode: true } } });
+    w = mountBuilder();
+    await flushPromises();
+    expect(w.findComponent({ name: "OwnerDashboardReadiness" }).exists()).toBe(true);
+    w.unmount();
+  });
 });

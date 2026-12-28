@@ -586,6 +586,7 @@ ownerLayout: {
   navDesktop: "تنقل مول المحل",
   navMobile: "تنقل مول المحل",
   ordersBadgeLabel: "الكوموندات: {count} كيتسناو",
+  reservationsBadgeLabel: "الريزيرفاسيونات: {count} جداد",
 },
 ownerSections: {
   kicker: "تنظيم الصالة",

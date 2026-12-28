@@ -59,6 +59,12 @@
       </nav>
     </div>
 
+    <!-- Amin 6-step setup checklist on the P1 landing surface (menu-only
+         owners never reach OwnerHome, where this card also lives for
+         P2/P3). Gated menu-only so P2/P3 builders do not double-fetch
+         beside the dashboard card. -->
+    <OwnerDashboardReadiness v-if="tenant.isMenuOnlyMode" />
+
     <!-- Public menu QR + link: what a menu-only client prints (door,
          counter, tables) and pastes into Google/Instagram/WhatsApp. -->
     <MenuQrCard />
@@ -253,6 +259,7 @@ import AppIcon from "../components/AppIcon.vue";
 import TemplatePickerModal from "../components/TemplatePickerModal.vue";
 import MenuPhotoImportDialog from "../components/MenuPhotoImportDialog.vue";
 import MenuQrCard from "../components/MenuQrCard.vue";
+import OwnerDashboardReadiness from "../components/OwnerDashboardReadiness.vue";
 import MenuOnlyRenewalCard from "../components/MenuOnlyRenewalCard.vue";
 import ProductUpgradeCard from "../components/ProductUpgradeCard.vue";
 import { useI18n } from "../composables/useI18n";

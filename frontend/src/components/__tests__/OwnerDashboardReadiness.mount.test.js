@@ -40,6 +40,7 @@ vi.mock("../../lib/api", () => ({
 
 import api from "../../lib/api";
 import OwnerDashboardReadiness from "../OwnerDashboardReadiness.vue";
+import { useTenantStore } from "../../stores/tenant";
 
 const mountReadiness = () =>
   mount(OwnerDashboardReadiness, {
@@ -70,8 +71,8 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
 
   // B-38 (published counts): 1 published + 1 draft category, 2 published +
   // 1 draft dish → the emitted counts are 1 / 2, not 2 / 3. With the empty
-  // tenant profile, contact/theme/delivery/published are false, so the
-  // score is 2 of 6 = 33% (delivery check added 15 Dec: fee unset).
+  // tenant profile only the amin product step ticks, so the score is
+  // 1 of 6 = 17% with 5 steps left.
   it("counts published items only — drafts do not score as added", async () => {
     api.get.mockImplementation((url) =>
       url.includes("/super-categories/")
@@ -100,7 +101,9 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
     expect(loaded[0][0].categoriesCount).toBe(1);
     expect(loaded[0][0].dishesCount).toBe(2);
     expect(wrapper.emitted("error")).toBeFalsy();
-    expect(wrapper.text()).toContain("33%");
+    expect(wrapper.text()).toContain("17%");
+    expect(wrapper.text()).toContain('ownerHome.setupStepsLeft_other({"count":5})');
+    expect(wrapper.text()).toContain("ownerHome.setupStepProduct");
   });
 
   // B-38 (error state): fetch failure → NO "loaded" with zeros, an "error"
@@ -136,7 +139,7 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
     expect(wrapper.emitted("loaded")).toBeTruthy();
     expect(wrapper.emitted("loaded")[0][0].categoriesCount).toBe(1);
     expect(wrapper.text()).not.toContain("ownerHome.readinessLoadError");
-    expect(wrapper.text()).toContain("33%");
+    expect(wrapper.text()).toContain("17%");
   });
 
   // Draft-only menu → counts are 0 / 0 and the score is genuinely 0% (this is
@@ -162,5 +165,115 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
     expect(wrapper.emitted("error")).toBeFalsy();
     expect(wrapper.text()).toContain("0%");
     expect(wrapper.text()).not.toContain("ownerHome.readinessLoadError");
+  });
+});
+
+describe("OwnerDashboardReadiness — amin 6-step fitting", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    api.get.mockImplementation(() => Promise.resolve({ data: [] }));
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+  });
+
+  const menuRoutes = (extra = {}) => (url) =>
+    url.includes("/super-categories/")
+      ? Promise.resolve({ data: [{ id: 1, is_published: true }] })
+      : url.includes("/categories/")
+        ? Promise.resolve({ data: [{ id: 1, super_category: 1, slug: "starters", name: "Starters", is_published: true }] })
+        : url.includes("/dishes/")
+          ? Promise.resolve({ data: [{ category: 1, slug: "soup", name: "Soup", is_published: true, is_available: true }] })
+          : extra[Object.keys(extra).find((frag) => url.includes(frag))] ||
+            Promise.resolve({ data: [] });
+
+  // Demo rows are seeded sample content: a demo-only menu must not tick
+  // the product step, while the emitted counts stay untouched.
+  it("demo-only dishes do not tick the product step (emit unchanged)", async () => {
+    api.get.mockImplementation((url) =>
+      url.includes("/super-categories/")
+        ? Promise.resolve({ data: [{ id: 1, is_published: true }] })
+        : url.includes("/categories/")
+          ? Promise.resolve({ data: [{ id: 1, super_category: 1, slug: "starters", name: "Starters", is_published: true }] })
+          : url.includes("/dishes/")
+            ? Promise.resolve({ data: [{ category: 1, slug: "demo", name: "Demo", is_published: true, is_available: true, is_demo: true }] })
+            : Promise.resolve({ data: [] }),
+    );
+
+    wrapper = mountReadiness();
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.emitted("loaded")[0][0].dishesCount).toBe(1);
+    expect(wrapper.text()).toContain("0%");
+    expect(wrapper.text()).toContain('ownerHome.setupStepsLeft_other({"count":6})');
+  });
+
+  // Core complete (published + product + WhatsApp + first order) hides the
+  // card even with polish steps missing — established tenants not nagged.
+  // P1 first order comes from the analytics summary (orders started 30d).
+  it("menu-only core-complete hides the card; first order from analytics", async () => {
+    useTenantStore().$patch({
+      meta: {
+        profile: {
+          menu_only_mode: true,
+          is_menu_published: true,
+          whatsapp: "0612345678",
+        },
+      },
+    });
+    api.get.mockImplementation(
+      menuRoutes({
+        "/analytics/summary/": Promise.resolve({
+          data: { days: 30, counts: { order_handoff_click: 3 } },
+        }),
+      })
+    );
+
+    wrapper = mountReadiness();
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.emitted("loaded")).toBeTruthy();
+    expect(wrapper.text()).not.toContain("ownerHome.setupStepProduct");
+    expect(wrapper.text()).not.toContain("ownerHome.launchChecklist");
+    const analyticsCalls = api.get.mock.calls.filter(([url]) =>
+      String(url).includes("/analytics/summary/")
+    );
+    expect(analyticsCalls).toHaveLength(1);
+  });
+
+  // P1 with no orders started yet: card shows, first-order step unticked.
+  it("menu-only without orders started keeps the card visible", async () => {
+    useTenantStore().$patch({
+      meta: {
+        profile: {
+          menu_only_mode: true,
+          is_menu_published: true,
+          whatsapp: "0612345678",
+        },
+      },
+    });
+    api.get.mockImplementation(
+      menuRoutes({
+        "/analytics/summary/": Promise.resolve({
+          data: { days: 30, counts: { order_handoff_click: 0 } },
+        }),
+      })
+    );
+
+    wrapper = mountReadiness();
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("ownerHome.setupStepFirstOrder");
+    // product + whatsapp done = 2 of 6.
+    expect(wrapper.text()).toContain("33%");
   });
 });
