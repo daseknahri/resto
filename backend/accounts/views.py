@@ -2489,9 +2489,21 @@ class CustomerProfileUpdateView(APIView):
                          "code": "invalid_email"},
                         status=status.HTTP_400_BAD_REQUEST)
 
+        # Next104 B residual: an overlong profile name was
+        # silently truncated strip()[:80] to a name never typed
+        # (the profile email lane refuses overlong, next78 B).
+        # Refuse overlong rather than truncate, before any
+        # field mutation; exact 80 passes, blank stays ignored.
+        _posted_name = (request.data.get("name") or "").strip()
+        if len(_posted_name) > 80:
+            return Response(
+                {"detail": "Name must be 80 characters or fewer.",
+                 "code": "invalid_name"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         update_fields = ["updated_at"]
 
-        name = (request.data.get("name") or "").strip()[:80]
+        name = _posted_name
         if name:
             customer.name = name
             update_fields.append("name")
