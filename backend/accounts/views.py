@@ -1721,7 +1721,30 @@ class CustomerGoogleAuthView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        google_sub = payload["sub"]
+        # Next107 B residual: provider identity shape beyond
+        # case -- a garbage/control/overlong/non-string email
+        # stored verbatim (or crashed .strip()) and minted an
+        # identity no sibling door recognises (_email_shape_ok,
+        # next79 B), and a padded/control/overlong/non-string
+        # sub stored a distinct identity. Identity fields
+        # refuse as an invalid credential before any lookup or
+        # create; the name lane below still reads absent.
+        google_sub = payload.get("sub")
+        _raw_email = payload.get("email", "")
+        email = (_raw_email.strip().lower()
+                 if isinstance(_raw_email, str) else "")
+        if not isinstance(google_sub, str) \
+                or not google_sub or google_sub != google_sub.strip() \
+                or len(google_sub) > 200 \
+                or any(ord(_c) < 32 or ord(_c) == 127
+                       for _c in google_sub) \
+                or not _email_shape_ok(email) \
+                or any(ord(_c) < 32 or ord(_c) == 127
+                       for _c in email):
+            return Response(
+                {"detail": "Invalid or expired Google credential. Please try again.", "code": "invalid_credential"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         # Next106 B residual: the provider email was strip()-
         # only, so a mixed-case email stored verbatim and broke
         # the stored-emails-are-lowercase invariant every
@@ -1730,15 +1753,16 @@ class CustomerGoogleAuthView(APIView):
         # and could mint a duplicate identity. Lowercase like
         # the siblings; the iexact link lane below stays for
         # legacy mixed-case rows.
-        email = payload.get("email", "").strip().lower()
         # Next105 B residual: the provider name was silently
         # truncated strip()[:80] to a name never typed (the
         # profile name lane refuses overlong, next104 B).
         # Refusing sign-in would lock the customer out over a
         # provider field they do not control, so an overlong
         # or control-character provider name is treated as
-        # absent -- never truncated, never stored.
-        name = payload.get("name", "").strip()
+        # absent -- never truncated, never stored. A
+        # non-string provider name reads absent too (next107).
+        _raw_name = payload.get("name", "")
+        name = _raw_name.strip() if isinstance(_raw_name, str) else ""
         if len(name) > 80 or any(
                 ord(_c) < 32 or ord(_c) == 127 for _c in name):
             name = ""
