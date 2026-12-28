@@ -1156,6 +1156,15 @@ def admin_cash_board(*, now=None, limit=200) -> dict:
     hand-in), aged, plus pending hand-ins awaiting confirmation."""
     from .models import Customer, DeliveryJob, DriverCashHandIn
 
+    # Next115 C fresh: the cash read doors got strict bounded
+    # ids (next113/114), but this board sliced limit raw -- a
+    # negative / float / text limit crashed it, True
+    # truncated it to one row, a huge limit overflowed the
+    # SQL LIMIT. Plain bounded int only, refused before any
+    # query; default / zero / bounded limits read as before.
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or not 0 <= limit <= 10000:
+        raise ValueError("admin cash board limit is invalid")
     now = now or timezone.now()
     driver_ids = set(
         DeliveryJob.objects.filter(
