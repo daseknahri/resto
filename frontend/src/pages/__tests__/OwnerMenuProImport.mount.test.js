@@ -1,6 +1,7 @@
 /**
  * Mount test for OwnerMenuProImport.vue (Menu Pro S2 doors + review).
- * Pins: three doors render, review groups/counts come from fetched
+ * Pins: four doors render (photo door reuses the builder dialog),
+ * review groups/counts come from fetched
  * catalogue, manual rapide creates an unpublished draft and stays on
  * screen (add-and-continue), CSV import sends draft=1.
  */
@@ -59,6 +60,10 @@ const mount = async () => {
       stubs: {
         RouterLink: { props: ["to"], template: '<a :href="to"><slot /></a>' },
         TemplateGallery: { template: '<div data-testid="gallery-stub" />' },
+        MenuPhotoImportDialog: {
+          props: ["open"],
+          template: '<div data-testid="photo-dialog-stub" :data-open="String(open)" />',
+        },
       },
     },
   });
@@ -67,7 +72,7 @@ const mount = async () => {
 };
 
 describe("OwnerMenuProImport", () => {
-  it("renders three doors and a truthful review counter", async () => {
+  it("renders four doors and a truthful review counter", async () => {
     await mount();
     // One door at a time (gallery must not bury the other doors).
     expect(wrapper.find('[data-testid="menu-pro-door-template"]').exists()).toBe(true);
@@ -76,6 +81,12 @@ describe("OwnerMenuProImport", () => {
     expect(wrapper.find('[data-testid="menu-pro-door-csv"]').exists()).toBe(true);
     await wrapper.find('[data-testid="menu-pro-door-tab-manual"]').trigger("click");
     expect(wrapper.find('[data-testid="menu-pro-door-manual"]').exists()).toBe(true);
+    // Photo door: same dialog as the builder toolbar, closed until opened.
+    await wrapper.find('[data-testid="menu-pro-door-tab-photo"]').trigger("click");
+    expect(wrapper.find('[data-testid="menu-pro-door-photo"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="photo-dialog-stub"]').attributes("data-open")).toBe("false");
+    await wrapper.find('[data-testid="menu-pro-door-photo-open"]').trigger("click");
+    expect(wrapper.find('[data-testid="photo-dialog-stub"]').attributes("data-open")).toBe("true");
     expect(wrapper.find('[data-testid="menu-pro-review-counts"]').text()).toContain('"ready":1');
     expect(wrapper.find('[data-testid="menu-pro-review-counts"]').text()).toContain('"total":2');
     expect(wrapper.find('[data-testid="menu-pro-review-row-2"]').exists()).toBe(true);

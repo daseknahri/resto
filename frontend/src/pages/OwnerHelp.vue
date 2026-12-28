@@ -77,8 +77,10 @@ const supportWhatsappUrl = computed(
 const topics = computed(() => [
   { key: "editDish", icon: "menu", to: { name: "owner-menu-builder", query: { tab: "dishes" } } },
   { key: "availability", icon: "check", to: { name: "owner-menu-builder", query: { tab: "dishes" } } },
-  { key: "publish", icon: "eye", to: { name: "owner-menu-builder" } },
-  { key: "qrPrint", icon: "qr", to: { name: "owner-menu-builder" } },
+  // Publish/QR land on the exact surface that does the job (publish tab /
+  // Menu Pro hub QR card), not the generic builder the owner must re-scan.
+  { key: "publish", icon: "eye", to: { name: "owner-profile", query: { tab: "publish" } } },
+  { key: "qrPrint", icon: "qr", to: { name: "owner-menu-pro" } },
   { key: "whatsapp", icon: "phone", to: { name: "owner-profile" } },
   {
     key: "analytics",

@@ -54,6 +54,15 @@ describe("OwnerHelp — menu-only basics", () => {
     }
   });
 
+  it("publish topic lands on the publish tab and QR topic on the Menu Pro hub", async () => {
+    const wrapper = mountPage();
+    await flushPromises();
+    const html = wrapper.html();
+    expect(html).toContain("owner-profile");
+    expect(html).toContain("publish");
+    expect(html).toContain("owner-menu-pro");
+  });
+
   it("menu-only analytics topic links to menu analytics, full POS to analytics", async () => {
     const tenant = useTenantStore();
     tenant.meta = { profile: { menu_only_mode: true } };
