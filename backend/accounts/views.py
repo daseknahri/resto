@@ -965,6 +965,37 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                             and (_c.isalnum() or _c in "-_"))
                        for _c in _c_hash):
             return None
+    # Next112 B residual: present nonce/sid/acr/amr auth
+    # claims were never judged -- a garbage nonce or sid
+    # (padded, slash/plus/equals, overlong, non-text), a
+    # respelled acr, or a garbage amr (non-list, empty,
+    # non-text entries) verified. Present claims judge
+    # exact shape: nonce/sid are plain token ids (the kid
+    # shape, nonce <=255), acr is a plain token <=32, amr
+    # is a list of 1-8 plain tokens <=32. Absent claims
+    # keep the pinned minimal-payload lane.
+    for _k, _limit in (("nonce", 255), ("sid", 128),
+                       ("acr", 32)):
+        if _k in data:
+            _v = data[_k]
+            if not isinstance(_v, str) \
+                    or not 1 <= len(_v) <= _limit \
+                    or any(not (_c.isascii()
+                                and (_c.isalnum() or _c in "-_"))
+                           for _c in _v):
+                return None
+    if "amr" in data:
+        _amr = data["amr"]
+        if not isinstance(_amr, list) \
+                or not 1 <= len(_amr) <= 8 \
+                or any(not isinstance(_m, str)
+                       or not 1 <= len(_m) <= 32
+                       or any(not (_c.isascii()
+                                   and (_c.isalnum()
+                                        or _c in "-_"))
+                              for _c in _m)
+                       for _m in _amr):
+            return None
     return data
 
 
