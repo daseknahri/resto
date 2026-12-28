@@ -300,6 +300,29 @@ def _oldest_outstanding(driver_id, confirmed_by_tenant, now=None):
     return None
 
 
+def _clean_cash_driver_id(value):
+    # Next113 C fresh: the cash READ doors filtered driver_id
+    # raw (see driver_cash_summary below).
+    from .delivery_service import _strict_entry_id
+
+    return _strict_entry_id(value)
+
+
+def _clean_cash_driver_ids(values):
+    if values is None or isinstance(values, (str, bytes)):
+        return []
+    try:
+        items = list(values)
+    except TypeError:
+        return []
+    out = []
+    for value in items:
+        clean = _clean_cash_driver_id(value)
+        if clean is not None and clean not in out:
+            out.append(clean)
+    return out
+
+
 def driver_cash_summary(driver_id, *, now=None) -> dict:
     """Cash-held picture for one driver (driver payload + cap checks).
 
@@ -309,6 +332,27 @@ def driver_cash_summary(driver_id, *, now=None) -> dict:
     """
     from .models import DriverCashHandIn
 
+    # Next113 C fresh: initiate/confirm/resolve hand-in got
+    # strict bounded ids, but this read filtered driver_id
+    # raw -- a float truncated onto another driver's held
+    # cash / COD block, a garbage/huge id crashed instead
+    # of reading empty. Garbage reads the empty summary
+    # before any lookup; clean ids read as before.
+    driver_id = _clean_cash_driver_id(driver_id)
+    if driver_id is None:
+        return {
+            "cash_held": _ZERO,
+            "cash_cap": driver_cash_cap(),
+            "at_cap": False,
+            "cod_blocked": False,
+            "cod_block_reason": "",
+            "pending_handin_total": _ZERO,
+            "by_tenant": [],
+            "oldest_outstanding_at": None,
+            "oldest_age_hours": None,
+            "overdue": False,
+            "deadline": "end_of_day",
+        }
     now = now or timezone.now()
     collected = _collected_by_tenant(driver_id)
     confirmed = _handed_in_by_tenant(driver_id, DriverCashHandIn.Status.CONFIRMED)
@@ -393,7 +437,9 @@ def cod_blocked_map(driver_ids, *, now=None):
 
     from .models import DeliveryJob
 
-    ids = list(driver_ids or [])
+    # Next113 C fresh: garbage ids read empty (see
+    # driver_cash_summary); clean ids canonicalise.
+    ids = _clean_cash_driver_ids(driver_ids)
     if not ids:
         return {}
     now = now or timezone.now()
@@ -435,7 +481,9 @@ def cash_held_map(driver_ids):
     for the dispatch ranking hot path."""
     from .models import DeliveryJob, DriverCashHandIn
 
-    ids = list(driver_ids or [])
+    # Next113 C fresh: garbage ids read empty (see
+    # driver_cash_summary); clean ids canonicalise.
+    ids = _clean_cash_driver_ids(driver_ids)
     if not ids:
         return {}
     # Per-(driver, tenant) floor BEFORE summing (daily-readiness P2-10):
