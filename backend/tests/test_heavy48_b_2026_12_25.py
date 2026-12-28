@@ -156,7 +156,7 @@ class InvoiceAndImportShorthandTests(SimpleTestCase):
         # padded/leading-zero respellings refuse in next104-106.
         for raw in SHORTHAND:
             with self.subTest(raw=raw):
-                if raw != raw.strip():
+                if raw != raw.strip() or raw.startswith("-"):
                     # Padded money refuses pre-wipe (next104 A).
                     with self.assertRaises(ValueError):
                         _validate_settings_import_payload(

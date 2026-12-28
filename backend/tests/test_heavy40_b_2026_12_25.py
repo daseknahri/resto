@@ -42,7 +42,7 @@ class BooleanCoerceTests(SimpleTestCase):
                 self.assertFalse(ok, (cls.__name__, field, bad))
             # Union 28 Dec: next85 strict-bool lanes refuse
             # respelled string booleans on dish/profile toggles.
-            goods = ((False, False), ("false", False)) if \
+            goods = ((False, False),) if \
                 field == "delivery_enabled" else \
                 ((True, True), (False, False))
             for good, expect in goods:
@@ -151,11 +151,15 @@ class DateTimeCoerceTests(SimpleTestCase):
             OwnerReservationRescheduleSerializer,
         )
 
+        from datetime import timedelta
+
+        from django.utils import timezone
+        _future = timezone.now() + timedelta(days=30)
         ser = OwnerReservationRescheduleSerializer(
-            data={"booked_for": "2099-12-26"})
+            data={"booked_for": _future.date().isoformat()})
         self.assertFalse(ser.is_valid())
         ser = OwnerReservationRescheduleSerializer(
-            data={"booked_for": "2099-12-26T19:00:00+00:00"})
+            data={"booked_for": _future.isoformat()})
         self.assertTrue(ser.is_valid(), ser.errors)
 
     def test_model_time_lane_refuses_tz_offset(self):

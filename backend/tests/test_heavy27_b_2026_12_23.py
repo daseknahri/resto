@@ -187,13 +187,15 @@ class FundDrawerRideTests(Heavy27BBase):
             **base, "amount": "10.005",
             "idempotency_key": "h27b-fund-sub"}, AdminFundTenantView)
         self.assertEqual(resp.status_code, 400, resp.data)
+        # Union 28 Dec: next85 hard-refuse supersedes heavy27 hash.
         for amount, tail in (("10.00", "a"), ("11.00", "b")):
             resp = self._post(admin, "/api/admin/wallet/fund/", {
                 **base, "amount": amount,
                 "idempotency_key": "f" * 140 + "-" + tail},
                 AdminFundTenantView)
-            self.assertEqual(resp.status_code, 200, resp.data)
-            self.assertFalse(resp.data.get("duplicate"), resp.data)
+            self.assertEqual(resp.status_code, 400, resp.data)
+            self.assertEqual(resp.data.get("code"),
+                             "bad_idempotency_key", resp.data)
 
     def test_drawer_without_key_refused_nothing_recorded(self):
         from menu.models import DrawerSession, DrawerTransaction

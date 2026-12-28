@@ -99,6 +99,8 @@ class Next86BDrawerTests(_BeltCase):
             # before the open-session check.
             mock_dt.objects.filter.return_value \
                 .first.return_value = None
+            mock_dt.Kind.PAY_IN = "pay_in"
+            mock_dt.Kind.PAY_OUT = "pay_out"
             return DrawerTransactionView().post(req)
 
     def test_overlong_refused(self):

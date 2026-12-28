@@ -357,7 +357,7 @@ def _assert_replay_payload(existing, fingerprint, what, *, amount=None,
         # Fingerprint binds the requested payload; the stored amount
         # may legitimately be clamped below it (partial/clamp).
         return
-    if amount is not None:
+    if amount is not None and getattr(existing, "amount", None) is not None:
         existing_amount = _money(existing.amount)
         requested = _money(amount)
         if existing_amount != requested:

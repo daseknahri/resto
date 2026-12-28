@@ -168,23 +168,31 @@ class SettleLongReferenceTests(TransactionTestCase):
             settle_partner_commission)
 
         tenant, cust = self._setup()
+        # Union 28 Dec: next99 exact-reference cap supersedes the
+        # heavy30 long-reference settle lane too.
         long_ref = "STL-" + "x" * 130
+        with self.assertRaises(WalletError):
+            settle_partner_commission(
+                1, tenant.id, customer_id=cust.id,
+                amount=Decimal("30.00"),
+                idempotency_key="h30b-settle-1",
+                reference=long_ref)
         _tx, _w, dup = settle_partner_commission(
             1, tenant.id, customer_id=cust.id,
             amount=Decimal("30.00"), idempotency_key="h30b-settle-1",
-            reference=long_ref)
+            reference="STL-1")
         self.assertFalse(dup)
         _tx, _w, dup = settle_partner_commission(
             1, tenant.id, customer_id=cust.id,
             amount=Decimal("30.00"), idempotency_key="h30b-settle-1",
-            reference=long_ref)
+            reference="STL-1")
         self.assertTrue(dup)
         with self.assertRaises(WalletError):
             settle_partner_commission(
                 1, tenant.id, customer_id=cust.id,
                 amount=Decimal("30.00"),
                 idempotency_key="h30b-settle-1",
-                reference=long_ref + "y")
+                reference="STL-2")
 
         # Union 28 Dec: next99 exact-reference cap (100) supersedes
         # the heavy30 long-reference reverse lane; settle long
