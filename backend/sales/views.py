@@ -927,14 +927,15 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
             if _field in _tenant_block and (
                     len(_tenant_block[_field]) > _limit
                     or not re.fullmatch(
-                        r"[a-z0-9_-]+", _tenant_block[_field])):
+                        r"[a-z0-9][a-z0-9_-]*",
+                        _tenant_block[_field])):
                 raise ValueError(
                     f"Import payload 'tenant.{_field}' "
                     "must be plain text.")
         if "plan_code" in _tenant_block and _tenant_block["plan_code"] \
                 and (len(_tenant_block["plan_code"]) > 50
                      or not re.fullmatch(
-                         r"[a-z0-9_-]+",
+                         r"[a-z0-9][a-z0-9_-]*",
                          _tenant_block["plan_code"])):
             raise ValueError(
                 "Import payload 'tenant.plan_code' must be plain text.")
@@ -951,6 +952,31 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 or len({domain.casefold()
                         for domain in _tenant_block["domains"]})
                 != len(_tenant_block["domains"])):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
+        # Next109 A residual: slug/schema start-char judged
+        # above; a reserved slug/schema (provisioning's
+        # RESERVED_SLUGS + the pg_ system namespace -- never a
+        # real tenant, public/admin/menu would shadow platform
+        # hosts/schemas) and an unbounded domains list
+        # (provisioning creates exactly one primary domain)
+        # still imported pre-wipe. Refuse both; near-reserved
+        # names and 20 domains pass.
+        _reserved_tenant_names = {
+            "public", "www", "admin", "api", "app", "menu",
+            "static", "media", "mail", "information_schema",
+            "pg_catalog", "pg_toast",
+        }
+        for _field in ("slug", "schema_name"):
+            if _field in _tenant_block and (
+                    _tenant_block[_field]
+                    in _reserved_tenant_names
+                    or _tenant_block[_field].startswith("pg_")):
+                raise ValueError(
+                    f"Import payload 'tenant.{_field}' "
+                    "must be plain text.")
+        if "domains" in _tenant_block and \
+                len(_tenant_block["domains"]) > 20:
             raise ValueError(
                 "Import payload 'tenant.domains' must be a list of text.")
 
