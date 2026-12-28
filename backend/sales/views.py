@@ -982,6 +982,23 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 for domain in _tenant_block["domains"]):
             raise ValueError(
                 "Import payload 'tenant.domains' must be a list of text.")
+        # Next112 A residual: punycode TLD judged above
+        # (next111), but a garbage xn-- label anywhere else
+        # (xn--.example.com, xn--a-.example.com) and a
+        # hyphen-edged punycode TLD (example.xn--a-) still
+        # imported pre-wipe; no export writes an xn-- label
+        # that is not real punycode (xn-- plus alnum groups
+        # joined by single hyphens). Refuse both; sound
+        # punycode labels and the localhost pin stay.
+        if "domains" in _tenant_block and any(
+                label.casefold().startswith("xn--")
+                and not re.fullmatch(
+                    r"xn--[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*",
+                    label, re.IGNORECASE)
+                for domain in _tenant_block["domains"]
+                for label in domain.split(".")):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
         # Next109 A residual: slug/schema start-char judged
         # above; a reserved slug/schema (provisioning's
         # RESERVED_SLUGS + the pg_ system namespace -- never a
