@@ -1703,7 +1703,17 @@ class CustomerGoogleAuthView(APIView):
 
         google_sub = payload["sub"]
         email = payload.get("email", "").strip()
-        name = payload.get("name", "").strip()[:80]
+        # Next105 B residual: the provider name was silently
+        # truncated strip()[:80] to a name never typed (the
+        # profile name lane refuses overlong, next104 B).
+        # Refusing sign-in would lock the customer out over a
+        # provider field they do not control, so an overlong
+        # or control-character provider name is treated as
+        # absent -- never truncated, never stored.
+        name = payload.get("name", "").strip()
+        if len(name) > 80 or any(
+                ord(_c) < 32 or ord(_c) == 127 for _c in name):
+            name = ""
 
         # 1. Find by google_sub (returning user)
         customer = Customer.objects.filter(google_sub=google_sub).first()
@@ -2501,6 +2511,65 @@ class CustomerProfileUpdateView(APIView):
                  "code": "invalid_name"},
                 status=status.HTTP_400_BAD_REQUEST)
 
+        # Next105 B residual: a non-blank invalid locale /
+        # driver_locale was silently ignored with a 200 (the
+        # strip()[:10] truncation could never land in the
+        # enum), and an invalid/respelled birthday was
+        # silently ignored the same way (int() respelling:
+        # "1990-1-1", "+1990-01-01", non-ASCII digits), so
+        # the client believed the change had landed. Hard
+        # 400 before any field mutation; exact values, padded
+        # exact (strip house shape), blank/absent (birthday
+        # blank clears) keep today's shape.
+        _posted_locale = (request.data.get("locale") or "").strip()
+        if _posted_locale and _posted_locale not in ("en", "fr", "ar"):
+            return Response(
+                {"detail": "Locale must be en, fr, or ar.",
+                 "code": "invalid_locale"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _posted_driver_locale = None
+        if "driver_locale" in request.data:
+            _posted_driver_locale = (
+                request.data.get("driver_locale") or "").strip()
+            if _posted_driver_locale and _posted_driver_locale \
+                    not in ("fr", "ary", "ar", "en"):
+                return Response(
+                    {"detail": "Driver locale must be fr, ary, "
+                               "ar, or en.",
+                     "code": "invalid_driver_locale"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        _posted_birthday = None
+        _clear_birthday = False
+        if "birthday" in request.data:
+            _raw_bday = (request.data.get("birthday") or "").strip()
+            if _raw_bday == "":
+                _clear_birthday = True
+            else:
+                from datetime import date as _date
+
+                _parsed_bday = None
+                if len(_raw_bday) == 10 and _raw_bday[4] == "-" \
+                        and _raw_bday[7] == "-" and all(
+                            _ch.isascii() and _ch.isdigit()
+                            for _i, _ch in enumerate(_raw_bday)
+                            if _i not in (4, 7)):
+                    try:
+                        _parsed_bday = _date(
+                            int(_raw_bday[0:4]),
+                            int(_raw_bday[5:7]),
+                            int(_raw_bday[8:10]))
+                    except ValueError:
+                        _parsed_bday = None
+                if _parsed_bday is None or not (
+                        1900 <= _parsed_bday.year
+                        <= _date.today().year):
+                    return Response(
+                        {"detail": "Birthday must be a valid "
+                                   "date (YYYY-MM-DD).",
+                         "code": "invalid_birthday"},
+                        status=status.HTTP_400_BAD_REQUEST)
+                _posted_birthday = _parsed_bday
+
         update_fields = ["updated_at"]
 
         name = _posted_name
@@ -2508,17 +2577,14 @@ class CustomerProfileUpdateView(APIView):
             customer.name = name
             update_fields.append("name")
 
-        locale = (request.data.get("locale") or "").strip()[:10]
-        if locale in ("en", "fr", "ar"):
-            customer.locale = locale
+        if _posted_locale:
+            customer.locale = _posted_locale
             update_fields.append("locale")
 
         # Driver language C: the ask-once choice syncs to the account.
-        if "driver_locale" in request.data:
-            driver_locale = (request.data.get("driver_locale") or "").strip()[:10]
-            if driver_locale in ("fr", "ary", "ar", "en"):
-                customer.driver_locale = driver_locale
-                update_fields.append("driver_locale")
+        if _posted_driver_locale:
+            customer.driver_locale = _posted_driver_locale
+            update_fields.append("driver_locale")
 
         # Notification preferences (customer opt-outs).
         for _pref in ("notify_order_updates", "notify_review_prompts", "notify_promotions"):
@@ -2542,25 +2608,13 @@ class CustomerProfileUpdateView(APIView):
                 customer.email_verified = False
                 update_fields.extend(["email", "email_verified"])
 
-        # C3: birthday field
-        if "birthday" in request.data:
-            raw_bday = (request.data.get("birthday") or "").strip()
-            if raw_bday == "":
-                customer.birthday = None
-                update_fields.append("birthday")
-            else:
-                from datetime import date as _date
-                try:
-                    parts = raw_bday.split("-")
-                    if len(parts) == 3:
-                        y, m, d = int(parts[0]), int(parts[1]), int(parts[2])
-                        parsed = _date(y, m, d)
-                        # Sanity: birth year must be plausible (1900-today)
-                        if 1900 <= parsed.year <= _date.today().year:
-                            customer.birthday = parsed
-                            update_fields.append("birthday")
-                except (ValueError, OverflowError):
-                    pass
+        # C3: birthday field (validated above, next105 B).
+        if _clear_birthday:
+            customer.birthday = None
+            update_fields.append("birthday")
+        elif _posted_birthday is not None:
+            customer.birthday = _posted_birthday
+            update_fields.append("birthday")
 
         if len(update_fields) > 1:
             customer.save(update_fields=update_fields)

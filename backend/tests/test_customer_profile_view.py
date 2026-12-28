@@ -128,12 +128,17 @@ class CustomerProfileUpdateViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(customer.locale, "fr")
 
-    def test_invalid_locale_is_ignored(self):
+    def test_invalid_locale_is_refused(self):
+        # Next105 B: a non-blank invalid locale was silently
+        # ignored with a 200, so the client believed the
+        # language had changed. Hard 400, nothing mutated
+        # (pin overturned under the strictness default).
         customer = _real_customer(locale="en")
         resp = self._patch({"locale": "zh"}, customer=customer)
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        # locale unchanged, save not called (only updated_at in update_fields == len 1)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "invalid_locale")
         self.assertEqual(customer.locale, "en")
+        customer.save.assert_not_called()
 
     def test_email_taken_returns_400(self):
         customer = _real_customer(email="alice@example.com")
