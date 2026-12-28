@@ -173,6 +173,23 @@ def _strict_text_value(data, key, limit):
     return text, None
 
 
+def _name_control_error(name):
+    # Next106 B residual: customer-typed names stored internal
+    # control characters verbatim on the phone/email verify
+    # doors and the profile door (_strict_text_value strips and
+    # caps, but a newline/NUL name landed on the customer row;
+    # NUL crashes create on Postgres). The lead name refuses
+    # control (next104 A); the Google provider name reads
+    # absent instead (next105 B, sign-in never refused over a
+    # provider field). A name the customer typed hard-400s.
+    if any(ord(_c) < 32 or ord(_c) == 127 for _c in name):
+        return Response(
+            {"detail": "Name must be plain text.",
+             "code": "invalid_name"},
+            status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
 def _strict_capped_text(data, key, limit, default=""):
     """Next87 B fresh (next86 residual): money-door note/
     reference text was truncated to the column cap -- distinct
@@ -1886,6 +1903,9 @@ class CustomerPhoneVerifyView(APIView):
         name, _err = _strict_text_value(request.data, "name", 80)
         if _err is not None:
             return _err
+        _name_err = _name_control_error(name)
+        if _name_err is not None:
+            return _name_err
 
         if not phone or not code:
             return Response(
@@ -2013,7 +2033,15 @@ class CustomerGoogleAuthView(APIView):
             )
 
         google_sub = payload["sub"]
-        email = payload.get("email", "").strip().lower()  # Heavy45-D identity
+        # Next106 B residual: the provider email was strip()-
+        # only, so a mixed-case email stored verbatim and broke
+        # the stored-emails-are-lowercase invariant every
+        # sibling door keeps (email OTP/profile lower()) -- the
+        # email-verify exact lookup then missed the Google row
+        # and could mint a duplicate identity. Lowercase like
+        # the siblings; the iexact link lane below stays for
+        # legacy mixed-case rows.
+        email = payload.get("email", "").strip().lower()
         # Next105 B residual: the provider name was silently
         # truncated strip()[:80] to a name never typed (the
         # profile name lane refuses overlong, next104 B).
@@ -2743,6 +2771,9 @@ class CustomerEmailVerifyView(APIView):
         name, _err = _strict_text_value(request.data, "name", 80)
         if _err is not None:
             return _err
+        _name_err = _name_control_error(name)
+        if _name_err is not None:
+            return _name_err
 
         if not email or not code:
             return Response({"detail": "Email and code are required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -2906,6 +2937,9 @@ class CustomerProfileUpdateView(APIView):
                 {"detail": "Name must be 80 characters or fewer.",
                  "code": "invalid_name"},
                 status=status.HTTP_400_BAD_REQUEST)
+        _name_err = _name_control_error(_posted_name)
+        if _name_err is not None:
+            return _name_err
 
         # Next105 B residual: a non-blank invalid locale /
         # driver_locale was silently ignored with a 200 (the

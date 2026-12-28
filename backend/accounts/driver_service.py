@@ -1060,6 +1060,21 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
             ).update(status=DriverCashoutRequest.Status.EXPIRED, resolved_at=now)
             expired = True
         else:
+            # Next106 C fresh: confirm never re-checked the
+            # stored request identity create enforces (amount
+            # >= CASHOUT_MIN, MAD currency) -- a tampered or
+            # legacy pending row below the minimum or labelled
+            # EUR still debited the MAD wallet and credited the
+            # restaurant float. Refuse before any debit; a
+            # well-formed code with a bad stored identity is
+            # not a wrong-code guess, so no lockout count.
+            # (Blank/respelled currency reads MAD, the stored-
+            # currency normalisation pinned on payout replay.)
+            if str(req.currency or "MAD").strip().upper() != "MAD" \
+                    or _money(req.amount) < CASHOUT_MIN:
+                raise CashoutError(
+                    "That cash-out request is invalid",
+                    code="invalid_request")
             # Re-check net-of-COD-held at confirm: held may have grown
             # since the request was created. Raising rolls back cleanly
             # (nothing written yet) and the request stays pending.
