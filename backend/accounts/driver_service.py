@@ -828,6 +828,11 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
         # Only approved drivers may extract cash (defense-in-depth; earning already requires approval).
         if not getattr(cust, "driver_approved", False):
             raise CashoutError("Your driver account isn't approved yet", code="not_approved")
+        # Next107 C residual: a suspended driver (H-6 guards
+        # wallet entry points) could still mint a cash-out
+        # code; confirm re-checks both flags below.
+        if getattr(cust, "is_suspended", False) is True:
+            raise CashoutError("Account suspended.", code="account_suspended")
         balance = _money(cust.wallet_balance)
         if balance < CASHOUT_MIN:
             raise CashoutError(f"You need at least {CASHOUT_MIN} to cash out", code="below_min")
@@ -1011,6 +1016,27 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
             # currency normalisation pinned on payout replay.)
             if str(req.currency or "MAD").strip().upper() != "MAD" \
                     or _money(req.amount) < CASHOUT_MIN:
+                raise CashoutError(
+                    "That cash-out request is invalid",
+                    code="invalid_request")
+            # Next107 C residual: confirm never re-checked
+            # driver approval/suspension -- a driver approved
+            # at create but unapproved/suspended inside the
+            # code TTL still extracted cash at a restaurant.
+            # Refuse before any debit; the request stays
+            # pending and a well-formed code is not a
+            # wrong-code guess, so no lockout count. (Stored
+            # amount above balance is already judged by the
+            # net-of-COD re-check below: net <= balance.)
+            from .models import Customer as _CustFlags
+
+            _driver = (
+                _CustFlags.objects.select_for_update()
+                .filter(pk=req.driver_id).first())
+            if _driver is not None and (
+                    not getattr(_driver, "driver_approved", False)
+                    or getattr(_driver, "is_suspended", False)
+                    is True):
                 raise CashoutError(
                     "That cash-out request is invalid",
                     code="invalid_request")
