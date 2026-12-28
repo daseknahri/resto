@@ -596,17 +596,28 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
                 != f"driverpayout:{existing.id}"
                 or str(_leg.note or "")
                 != "Direct driver settlement"
-                or str(_leg.vertical or "") != _DRIVER_VERTICAL):
+                or str(_leg.vertical or "") != _DRIVER_VERTICAL
+                # Next105 C residual: leg identity did not check
+                # tenant_id/balance_after -- a leg relabelled to
+                # a restaurant tenant, or with its balance
+                # snapshot nulled/negated, still replayed as the
+                # exact single-ledger debit. The leg is created
+                # exact (tenant_id None, balance_after the
+                # post-debit balance, never null/negative).
+                or _leg.tenant_id is not None
+                or _leg.balance_after is None
+                or _money(_leg.balance_after) < 0):
             raise WalletError(
                 "idempotency key mismatch: stored payout has "
                 "no matching wallet debit leg")
         return existing
 
-    if idempotency_key:
-        existing = DriverPayout.objects.filter(idempotency_key=idempotency_key).first()
-        if existing is not None:
-            return _replay_or_reject(existing)
-
+    # Next105 C residual: replay (incl. deleted-leg
+    # completion, which moves money) ran before the
+    # driver-row lock below. It now runs under the same lock
+    # as a fresh settlement (the under-lock idempotency
+    # re-check), so completion can never race a concurrent
+    # settlement's owed computation.
     # MONEY-2: serialize concurrent settlements for THIS driver. `owed` = earned − sum(
     # payouts); without a lock two payouts can both read the same owed and both write,
     # paying out MORE than is owed (double-pay). Lock the driver row so a racer must commit
