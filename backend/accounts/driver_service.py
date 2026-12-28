@@ -196,7 +196,30 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
     service_day_window's now_local); defaults to timezone.now().
     """
     from django.utils import timezone as _tz
+    from .delivery_service import _strict_entry_id
     from .models import Customer, DeliveryJob, DriverPayout, RideRequest, WalletTransaction
+
+    # Next114 C fresh: the cash READ doors got strict bounded
+    # ids (next113 C), but this summary filtered driver_id raw
+    # -- a float truncated onto another driver's earned/owed/
+    # wallet balance, a garbage/huge id crashed instead of
+    # reading empty. Garbage reads the zero summary before
+    # any lookup; clean ids read as before.
+    driver_id = _strict_entry_id(driver_id)
+    if driver_id is None:
+        _zero = _summary_money(Decimal("0"))
+        return {
+            "earned": _zero, "paid": _zero, "owed": _zero,
+            "wallet_balance": _zero, "ledger_owed": _zero,
+            "held_earnings": _zero, "cashout_total": _zero,
+            "ride_earned": _zero, "rides_completed": 0,
+            "earned_today": _zero, "deliveries_today": 0,
+            "delivered_earned": _zero,
+            "return_no_show_earned": _zero,
+            "tips_earned": _zero,
+            "return_no_show_today": _zero,
+            "tips_today": _zero,
+        }
 
     delivered_earned = (
         DeliveryJob.objects
@@ -817,7 +840,16 @@ def cashout_net_available(driver_id, balance=None):
     1,000 MAD of restaurant cash cannot also extract earnings and walk
     with both; hand in first). Returns (net, held) Decimals."""
     from .cash_service import driver_cash_summary
+    from .delivery_service import _strict_entry_id
     from .models import Customer
+
+    # Next114 C fresh: pk=driver_id filtered raw -- a float
+    # truncated onto another driver's wallet balance, a
+    # garbage/huge id crashed. Garbage reads zero net/held
+    # before any lookup; clean ids read as before.
+    driver_id = _strict_entry_id(driver_id)
+    if driver_id is None:
+        return _money(Decimal("0")), _money(Decimal("0"))
 
     if balance is None:
         balance = (
