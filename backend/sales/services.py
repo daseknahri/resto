@@ -369,14 +369,23 @@ def _strict_requested_slug(requested_slug) -> None:
         # for. Derived slugs (lead identity) still truncate.
         raise ValueError(
             f"requested_slug is too long ({SLUG_MAX_LENGTH} characters max).")
+    if requested_slug and slugify(requested_slug) != requested_slug:
+        # Next101 A fresh (next100 residual): an explicit slug
+        # was slugify()-derived -- "My Shop!" / accented /
+        # punctuation-only slugs provisioned at a different
+        # address than asked (or fell back to the lead slug),
+        # and distinct explicit slugs collapsed onto one
+        # address. Exact slugify output only; absent/empty
+        # keeps the derived slug.
+        raise ValueError(
+            "requested_slug must be a valid slug "
+            "(lowercase letters, numbers, hyphens, underscores).")
 
 
 def preview_lead_provision(lead: Lead, domain_suffix: str = "localhost", requested_slug: str | None = None) -> dict:
     _strict_requested_slug(requested_slug)
     normalized_suffix = normalize_domain_suffix(domain_suffix)
-    base_slug = slugify(requested_slug or "")[:SLUG_MAX_LENGTH] if requested_slug else _base_slug_for_lead(lead)
-    if not base_slug:
-        base_slug = _base_slug_for_lead(lead)
+    base_slug = requested_slug if requested_slug else _base_slug_for_lead(lead)
 
     # Shared models are stored in public schema.
     with schema_context(get_public_schema_name()):
@@ -521,7 +530,7 @@ def provision_lead(lead: Lead, domain_suffix: str = "localhost", requested_slug:
         "lead_provision_start",
         lead_id=lead.id,
         lead_status=getattr(lead, "status", None),
-        requested_slug=(requested_slug or "").strip().lower() or None,
+        requested_slug=requested_slug or None,
         domain_suffix=normalize_domain_suffix(domain_suffix),
     )
 
@@ -1102,6 +1111,15 @@ def create_tier_upgrade_request(
 ) -> TierUpgradeRequest:
     if tenant is None:
         raise ValueError("Tenant not resolved.")
+    # Next100 A fresh: the serializer normalises the method
+    # (pinned deliberate) but the service itself accepted
+    # any method text -- "other" created a request approval
+    # then refused, " CASH " stored respelled. Exact rail
+    # text only at entry, before any lookup; absent/empty
+    # keeps cash (record_payment next99 A shape).
+    if payment_method not in (None, "", "cash", "bank_transfer"):
+        raise ValueError(
+            "payment_method must be cash or bank_transfer.")
     target_plan_code = _strict_upgrade_text(
         target_plan_code, "target_plan_code")
     payment_method = _strict_upgrade_text(
@@ -1195,10 +1213,12 @@ def decide_tier_upgrade_request(
         payment_reference, "payment_reference", max_length=120)
     invoice_currency = _strict_upgrade_text(
         invoice_currency, "invoice_currency", max_length=8)
-    normalized_decision = _strict_upgrade_text(
-        decision, "decision").lower()
-    if normalized_decision not in {"approve", "reject"}:
+    # Next100 A fresh: decision was strip/lower-coerced at
+    # the service (the serializer exact-choices it, FE sends
+    # exact text). Exact decision text only, before lookup.
+    if decision not in ("approve", "reject"):
         raise ValueError("Decision must be 'approve' or 'reject'.")
+    normalized_decision = decision
     # Next63 A: judge the money text before any lookup/mutation
     # (reject ignores the amount, as before).
     _parsed_invoice_amount = (
@@ -1272,10 +1292,15 @@ def decide_tier_upgrade_request(
             # used to record it as cash. Refuse instead -- the request
             # stays pending and the owner can cancel/re-request with
             # cash or bank transfer, the only collection rails.
-            _method_raw = upgrade_request.payment_method
-            if isinstance(_method_raw, str) and _method_raw.strip() and (
-                _method_raw.strip().lower() not in ("cash", "bank_transfer")
-            ):
+            # Next102 A residual: a respelled stored method
+            # (" CASH ", "Bank_Transfer", blank) was strip/
+            # lower-healed into settling under that rail. The
+            # create door is exact (next100) and the serializer
+            # normalises, so a respelled stored row is drift:
+            # exact rail text only, the "other" refusal shape.
+            if isinstance(upgrade_request.payment_method, str) \
+                    and upgrade_request.payment_method not in (
+                        "cash", "bank_transfer"):
                 raise ValueError(
                     "Upgrade payment method must be cash or bank_transfer; "
                     "ask the owner to cancel and re-request with a "
@@ -1406,11 +1431,10 @@ def decide_tier_upgrade_request(
             _base_ids = quote.get("base_invoice_ids") or []
             if _base_ids:
                 _method = (
-                    upgrade_request.payment_method.strip().lower()
-                    if isinstance(upgrade_request.payment_method, str)
-                    and upgrade_request.payment_method.strip()
-                    else "cash"
-                )
+                    upgrade_request.payment_method
+                    if isinstance(
+                        upgrade_request.payment_method, str)
+                    else "cash")
                 _now = timezone.now()
                 for _inv in _locked_base:
                     _inv.status = SubscriptionInvoice.Status.PAID
@@ -1448,11 +1472,10 @@ def decide_tier_upgrade_request(
                 # today: record it as a paid invoice so the ledger, not
                 # just the subscription end date, proves the period.
                 _method = (
-                    upgrade_request.payment_method.strip().lower()
-                    if isinstance(upgrade_request.payment_method, str)
-                    and upgrade_request.payment_method.strip()
-                    else "cash"
-                )
+                    upgrade_request.payment_method
+                    if isinstance(
+                        upgrade_request.payment_method, str)
+                    else "cash")
                 _renewal, _created = SubscriptionInvoice.objects.get_or_create(
                     tenant_id=tenant_obj.id,
                     period_start=quote["period_start"],

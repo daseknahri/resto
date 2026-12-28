@@ -469,6 +469,13 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
         if len(text) > limit:
             raise WalletError(
                 f"payout {field} must be {limit} characters or fewer")
+        # Next103 C fresh: control characters were stored
+        # verbatim -- an internal newline breaks the reference
+        # reconciliation identity and a NUL byte crashes the
+        # row create (500) at the money boundary. The
+        # customer-facing zone text got this belt in next97 A.
+        if any(ord(_c) < 32 or ord(_c) == 127 for _c in text):
+            raise WalletError(f"payout {field} must be plain text")
         return text
 
     reference = _payout_text(reference, "reference", 120)
@@ -551,13 +558,81 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
             raise WalletError(
                 "idempotency key mismatch: already used for a "
                 "different payout method or reference")
+        # Next101 C fresh: note/actor were not replay identity
+        # -- the same key re-recorded with a different note
+        # or by a different actor returned the stored payout
+        # as if that identity had landed. Supplied note/actor
+        # must match (omitted still replays, the reference
+        # shape; supplied actor vs stored absent mismatches).
+        _note = str(note or "").strip()
+        if (_note and _note != str(existing.note or "").strip()) \
+                or (actor_user_id is not None
+                    and getattr(existing, "actor_user_id", None)
+                    != actor_user_id):
+            raise WalletError(
+                "idempotency key mismatch: already used for a "
+                "different payout note or actor")
+        # Next102 C residual: replay never verified the
+        # wallet-debit leg exists -- a payout row whose
+        # single-ledger debit is missing (legacy pre-guard
+        # row) replayed as settled while the balance was
+        # never extinguished and the same earnings could
+        # still leave by cash-out. Legacy replay is pinned
+        # (next28/29), so complete the exact leg once here
+        # (insufficient balance refuses); a present but
+        # mismatched leg is tamper and refuses.
+        from .verticals import DRIVER as _DRIVER_VERTICAL
+        _leg = WalletTransaction.objects.filter(
+            idempotency_key=f"driverpayout:{existing.id}").first()
+        if _leg is None:
+            from .wallet_service import debit_wallet
+            from .verticals import DRIVER
+            debit_wallet(
+                existing.driver_id, amount,
+                tx_type=WalletTransaction.Type.CASHOUT,
+                idempotency_key=f"driverpayout:{existing.id}",
+                reference=f"driverpayout:{existing.id}",
+                note="Direct driver settlement",
+                vertical=DRIVER,
+                currency=currency,
+            )
+        elif (_leg.customer_id != existing.driver_id
+                or str(_leg.type) != str(
+                    WalletTransaction.Type.CASHOUT)
+                or _money(_leg.amount) != amount
+                or str(_leg.currency or "MAD").strip().upper()
+                != currency
+                # Next104 C residual: leg identity did not check
+                # reference/note/vertical -- a relabelled leg
+                # still replayed as the exact single-ledger
+                # debit. The leg is created exact (below), so
+                # replay requires that exact identity.
+                or str(_leg.reference or "")
+                != f"driverpayout:{existing.id}"
+                or str(_leg.note or "")
+                != "Direct driver settlement"
+                or str(_leg.vertical or "") != _DRIVER_VERTICAL
+                # Next105 C residual: leg identity did not check
+                # tenant_id/balance_after -- a leg relabelled to
+                # a restaurant tenant, or with its balance
+                # snapshot nulled/negated, still replayed as the
+                # exact single-ledger debit. The leg is created
+                # exact (tenant_id None, balance_after the
+                # post-debit balance, never null/negative).
+                or _leg.tenant_id is not None
+                or _leg.balance_after is None
+                or _money(_leg.balance_after) < 0):
+            raise WalletError(
+                "idempotency key mismatch: stored payout has "
+                "no matching wallet debit leg")
         return existing
 
-    if idempotency_key:
-        existing = DriverPayout.objects.filter(idempotency_key=idempotency_key).first()
-        if existing is not None:
-            return _replay_or_reject(existing)
-
+    # Next105 C residual: replay (incl. deleted-leg
+    # completion, which moves money) ran before the
+    # driver-row lock below. It now runs under the same lock
+    # as a fresh settlement (the under-lock idempotency
+    # re-check), so completion can never race a concurrent
+    # settlement's owed computation.
     # MONEY-2: serialize concurrent settlements for THIS driver. `owed` = earned − sum(
     # payouts); without a lock two payouts can both read the same owed and both write,
     # paying out MORE than is owed (double-pay). Lock the driver row so a racer must commit

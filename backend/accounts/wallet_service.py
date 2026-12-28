@@ -1793,12 +1793,76 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
     if amount > MAX_SINGLE_MONEY_CREDIT:
         raise WalletError("top-up amount exceeds the maximum allowed per top-up (100000)")
     currency = _currency(currency)
-    reference = (receipt_reference or "").strip()
-    if not reference:
+    # Next93 C fresh (next92 residual): receipt_reference
+    # non-string crashed .strip(), note truncated [:200],
+    # the cash:<reference> ledger label truncated [:100]
+    # (distinct long references sharing a prefix collapsed
+    # into one label lane) and idempotency_key was
+    # unbounded/non-string for non-view callers. Real text
+    # within the column caps only, refused at entry; a
+    # long reference hashes to a distinct bounded label.
+    # Next98 C (next97 residual): padded/control reference,
+    # note or key strip-collapsed into the stored receipt
+    # and the replay lane for non-view callers too. Exact
+    # text only, refused at entry.
+    def _exact_text(_value):
+        return isinstance(_value, str) \
+            and _value == _value.strip() \
+            and not any(ord(_c) < 32 or ord(_c) == 127
+                        for _c in _value)
+
+    if not _exact_text(receipt_reference) \
+            or not receipt_reference \
+            or len(receipt_reference) > 120:
         raise WalletError("receipt_reference is required")
-    if not idempotency_key:
+    reference = receipt_reference
+    if note is None:
+        note = ""
+    if not _exact_text(note) or len(note) > 200:
+        raise WalletError("invalid note")
+    if not _exact_text(idempotency_key) \
+            or not idempotency_key \
+            or len(idempotency_key) > 120:
         raise WalletError("record_cash_topup requires an idempotency_key")
-    idempotency_key = bounded_idempotency_key(idempotency_key)
+    # Next94 C (next93 residual): received_at was unchecked
+    # at the service -- a non-view caller's string/naive/date/
+    # None reached the DateTimeField (DB error or silent
+    # naive-as-UTC) and a future-dated receipt was accepted
+    # at both doors. Aware, non-future datetime only (5-min
+    # clock skew), refused at entry. Fresh: settle_up_to was
+    # only belted after the replay return + tenant lock, so
+    # garbage settle text on a replay was silently ignored;
+    # belt it here too. Its clamp above unsettled/wallet is
+    # documented min() design -- kept.
+    from datetime import datetime as _datetime
+    from datetime import timedelta as _timedelta
+
+    from django.utils import timezone as _tz
+
+    # Next95 C (next94 residual): absurd-past received_at was
+    # unbounded at both doors -- cash "received" years ago
+    # recorded today backdated the receipt ledger. Aware,
+    # within the last 366 days (annual reconciliation window),
+    # non-future only. Replay amount mismatch stays the pinned
+    # R13-G4 warn-never-block design -- kept.
+    _now = _tz.now()
+    if not isinstance(received_at, _datetime) \
+            or _tz.is_naive(received_at) \
+            or received_at > _now + _timedelta(minutes=5) \
+            or received_at < _now - _timedelta(days=366):
+        raise WalletError(
+            "received_at must be an aware datetime within "
+            "the last 366 days, not in the future")
+    settle_amount = None
+    if settle_up_to is not None:
+        settle_amount = _money(settle_up_to)
+        if settle_amount < 0:
+            raise WalletError("settle_up_to must not be negative")
+    _cash_reference = f"cash:{reference}"
+    if len(_cash_reference) > 100:
+        import hashlib as _hashlib
+        _cash_reference = "cash:sha256:" + _hashlib.sha256(
+            reference.encode("utf-8")).hexdigest()[:88]
     if amount > SETTLEMENT_SECOND_APPROVAL_THRESHOLD:
         payments_logger.warning(
             "cash top-up above second-approval threshold schema=%s tenant_id=%s customer_id=%s",
@@ -1829,6 +1893,82 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
             existing, _fp, "cash top-up", amount=amount, currency="MAD")
         if str(existing.receipt_reference or "").strip() != reference:
             raise _idempotency_mismatch("cash top-up")
+        # Next97 C (next96 residual): a same-key replay under
+        # a different admin silently returned the original
+        # as duplicate -- received_by is receipt identity
+        # (the no-key server fingerprint already includes
+        # the admin id; the FE keeps its explicit key only
+        # within one admin's submit). A legacy receipt with
+        # no recorded receiver cannot prove a mismatch.
+        _received_by = getattr(
+            existing, "received_by_user_id", None)
+        if _received_by is not None \
+                and int(_received_by) != int(admin_user_id):
+            payments_logger.error(
+                "cash top-up idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, idempotency_key,
+            )
+            raise WalletError(
+                "idempotency key collision: received_by "
+                "does not match the original receipt")
+        if _money(existing.amount) != amount:
+            payments_logger.warning(
+                "cash top-up replay with a different amount schema=%s tenant_id=%s receipt_id=%s",
+                _schema(), tenant_id, existing.id,
+            )
+        # Next95 C fresh: a same-key replay carrying a
+        # different receipt_reference silently returned the
+        # original as duplicate -- the admin was told a second
+        # receipt was recorded when it was not (reference
+        # identity is 409-guarded on the fresh path; amount
+        # mismatch above stays warn-only by pinned design).
+        if existing.receipt_reference != reference:
+            payments_logger.error(
+                "cash top-up idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, idempotency_key,
+            )
+            raise WalletError(
+                "idempotency key collision: receipt_reference "
+                "does not match the original receipt")
+        # Next96 C (next95 residual): a same-key replay
+        # carrying a different received_at/note silently
+        # returned the original as duplicate (receipt
+        # identity fields, same shape as the reference belt
+        # above), and a replay asking settle_up_to when the
+        # original settled nothing -- or less than it settled
+        # (settled = min(settle_up_to, ...) can never exceed
+        # settle_up_to) -- silently dropped the settle leg.
+        # Identity must match. Amount mismatch stays the
+        # pinned warn-only design; settle_up_to >= settled
+        # stays duplicate (documented clamp / regenerated
+        # retry is ambiguous there).
+        if existing.received_at != received_at \
+                or (existing.note or "") != note:
+            payments_logger.error(
+                "cash top-up idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, idempotency_key,
+            )
+            raise WalletError(
+                "idempotency key collision: received_at/note "
+                "does not match the original receipt")
+        # Next97 C fresh: settle_up_to omitted/0 on a replay
+        # whose original settled > 0 also cannot be the same
+        # request (settled <= settle_up_to), yet returned
+        # duplicate. settle_up_to >= settled stays duplicate
+        # (documented clamp ambiguity).
+        if (_money(existing.settled_amount) > 0
+                and (not settle_amount
+                     or settle_amount
+                     < _money(existing.settled_amount))) \
+                or (settle_amount and settle_amount > 0
+                    and _money(existing.settled_amount) == 0):
+            payments_logger.error(
+                "cash top-up idempotency-key collision schema=%s tenant_id=%s customer_id=%s key=%s",
+                _schema(), tenant_id, customer_id, idempotency_key,
+            )
+            raise WalletError(
+                "idempotency key collision: settle_up_to "
+                "does not match the original receipt")
         wallet_tx = None
         if existing.wallet_transaction_id:
             wallet_tx = WalletTransaction.objects.filter(
@@ -1863,11 +2003,6 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
     ).exists():
         raise DuplicateReceiptReference("receipt_reference already exists for this tenant")
 
-    settle_amount = None
-    if settle_up_to is not None:
-        settle_amount = _money(settle_up_to)
-        if settle_amount < 0:
-            raise WalletError("settle_up_to must not be negative")
     # Lock order: platform row first when the combined settle runs, so the
     # combined call and the standalone settle leg lock in the same order.
     if settle_amount and settle_amount > 0:
@@ -1885,15 +2020,15 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
         wallet_transaction_id=None,
         idempotency_key=idempotency_key,
         idempotency_fingerprint=_fp,
-        note=(note or "")[:200],
+        note=note,
     )
     wallet_tx = credit_wallet(
         customer_id, amount,
         tx_type=WalletTransaction.Type.TOPUP,
         idempotency_key=idempotency_key,
-        reference=f"cash:{reference}"[:100],
+        reference=_cash_reference,
         tenant_id=tenant_id,
-        note=(note or "")[:200],
+        note=note,
         currency="MAD",
     )
     receipt.wallet_transaction_id = wallet_tx.id
@@ -1905,7 +2040,7 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
             amount=settle_amount,
             idempotency_key=f"{idempotency_key}:settle",
             reference=reference,
-            note=(note or "")[:200],
+            note=note,
         )
         if _platform_tx is not None:
             settled = _money(_platform_tx.amount)
@@ -1924,6 +2059,52 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
         "remaining_receivable": unsettled_commission(tenant_id),
         "duplicate": False,
     }
+
+
+def _settlement_wallet_reference(prefix, reference):
+    # Next100 C (next99 residual): the wallet-leg label
+    # truncated [:100] while the platform row holds [:120]
+    # and references cap at 100 chars, so distinct long
+    # references sharing a prefix collapsed into one wallet
+    # label lane. A long reference hashes to a distinct
+    # bounded label (cash-topup next93 C shape); short
+    # references keep the plain label.
+    label = f"{prefix}:{reference}"
+    if len(label) <= 100:
+        return label
+    import hashlib as _hashlib
+    digest = _hashlib.sha256(reference.encode("utf-8")).hexdigest()
+    head = f"{prefix}:sha256:"
+    return head + digest[:100 - len(head)]
+
+
+def _settlement_wallet_leg_ok(wallet_tx, prefix, reference,
+                              note, existing):
+    # Next100 C: replay identity read the platform row
+    # only. The wallet leg must carry the same reference
+    # (new hashed label, or the legacy truncated label --
+    # the platform reference already proved identity),
+    # note, amount and MAD currency; a legacy row without
+    # the stored field cannot prove a mismatch.
+    if wallet_tx is None:
+        return True
+    _ref = getattr(wallet_tx, "reference", None)
+    if _ref is not None and _ref not in (
+            _settlement_wallet_reference(prefix, reference),
+            f"{prefix}:{reference}"[:100]):
+        return False
+    _note = getattr(wallet_tx, "note", None)
+    if _note is not None and (_note or "") != note:
+        return False
+    _amt = getattr(wallet_tx, "amount", None)
+    _existing_amt = getattr(existing, "amount", None)
+    if _amt is not None and _existing_amt is not None \
+            and _money(_amt) != _money(_existing_amt):
+        return False
+    _currency = getattr(wallet_tx, "currency", None)
+    if _currency is not None and _currency != "MAD":
+        return False
+    return True
 
 
 @transaction.atomic
@@ -1950,11 +2131,34 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         platform_actor_user_id, "actor", _INT_ID_MAX, optional=True)
     tenant_id = _coerce_id(tenant_id, "tenant", _INT_ID_MAX)
     customer_id = _coerce_id(customer_id, "customer")
-    if not idempotency_key:
+    # Next86 B fresh (next85 residual): non-view callers could
+    # pass a non-string/overlong key that the namespaced
+    # [:120] truncation collapsed into another settle's replay
+    # lane. Refuse at entry, before any lookup/movement.
+    # Next98 C fresh: padded/control reference, note or
+    # key strip-collapsed into the settle replay lane.
+    # Exact text only, refused at entry.
+    def _exact_text(_value):
+        return isinstance(_value, str) \
+            and _value == _value.strip() \
+            and not any(ord(_c) < 32 or ord(_c) == 127
+                        for _c in _value)
+
+    if not _exact_text(idempotency_key) or not idempotency_key:
         raise WalletError("settle requires an idempotency_key")
-    reference = (reference or "").strip()
-    if not reference:
+    if not _exact_text(reference) or not reference:
         raise WalletError("settle requires a reference")
+    # Next87 B fresh: overlong reference/note truncated into
+    # the stored label lanes for non-view callers (and a
+    # non-string note crashed). Refuse at entry, aligned with
+    # the admin settle door caps.
+    if len(reference) > 100:
+        raise WalletError("reference is too long")
+    if note is None:
+        note = ""
+    if not _exact_text(note) or len(note) > 200:
+        raise WalletError(
+            "note must be text of 200 characters or fewer")
     requested = None
     if amount is not None:
         requested = _money(amount)
@@ -1969,6 +2173,42 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
     _fp = payload_fingerprint(
         "settle", tenant_id, customer_id,
         str(requested) if requested is not None else "all", reference)
+    platform_key = f"settle:{tenant_id}:{idempotency_key}"
+    if len(platform_key) > 118:
+        raise WalletError("idempotency_key is too long")
+    wallet_key = f"{platform_key}:w"
+
+    # Next99 C (next98 residual): settle replay identity
+    # stopped at customer -- a same-key replay with a
+    # different reference/note/admin, or an explicit amount
+    # below what was settled (target=min(amount,...) can
+    # never exceed it), silently returned the original.
+    # Identity must match; a legacy row without the stored
+    # field cannot prove a mismatch. Amount >= settled /
+    # omitted stays duplicate (min() clamp ambiguity,
+    # pinned next96-98).
+    def _settle_replay_ok(existing):
+        _ref = getattr(existing, "reference", None)
+        if _ref is not None and _ref != f"settlement:{reference}"[:120]:
+            return False
+        _note = getattr(existing, "note", None)
+        if _note is not None and (_note or "") != note:
+            return False
+        _actor = getattr(existing, "actor_user_id", None)
+        if _actor is not None and int(_actor) != int(
+                platform_actor_user_id or 0):
+            return False
+        _amt = getattr(existing, "amount", None)
+        if (_amt is not None and requested is not None
+                and requested < _money(_amt)):
+            return False
+        # Next100 C (next99 residual): no currency input,
+        # stored MAD always -- a non-MAD stored row is not
+        # this settlement.
+        _currency = getattr(existing, "currency", None)
+        if _currency is not None and _currency != "MAD":
+            return False
+        return True
 
     def _settle_replay(existing):
         _assert_replay_type(existing, _PBT.Type.SETTLEMENT, "commission settle")
@@ -1988,6 +2228,13 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
                 _schema(), tenant_id, customer_id, platform_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
+        if not _settle_replay_ok(existing) or not \
+                _settlement_wallet_leg_ok(
+                    wallet_tx, "settlement", reference,
+                    note, existing):
+            raise WalletError(
+                "idempotency key collision: settle identity "
+                "does not match the original settlement")
         return existing, wallet_tx, True
 
     existing = _find_idempotent_platform(platform_key)
@@ -2037,7 +2284,8 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         customer_id, target,
         tx_type=WalletTransaction.Type.COMMISSION_DEBIT,
         idempotency_key=wallet_key,
-        reference=f"settlement:{reference}"[:100],
+        reference=_settlement_wallet_reference(
+            "settlement", reference),
         tenant_id=tenant_id,
         note=(note or "")[:200],
         currency="MAD",
@@ -2087,16 +2335,59 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
     amount = _money(amount)
     if amount <= 0:
         raise WalletError("reversal amount must be positive")
-    if not idempotency_key:
-        raise WalletError("settle reversal requires an idempotency_key")
-    reference = (reference or "").strip()
-    if not reference:
-        raise WalletError("settle reversal requires a reference")
-    rev_key = bounded_idempotency_key(
-        f"settle-rev:{tenant_id}:{idempotency_key}", 118)
+    # Next86/87 B fresh: see settle_partner_commission.
+    # Next99 C (next98 residual): reverse reference was
+    # strip-collapsed and padded/control note/key accepted.
+    # Exact text only, refused at entry.
+    def _exact_text(_value):
+        return isinstance(_value, str) \
+            and _value == _value.strip() \
+            and not any(ord(_c) < 32 or ord(_c) == 127
+                        for _c in _value)
+
+    if not _exact_text(idempotency_key) or not idempotency_key:
+        raise WalletError(
+            "settle reversal requires an idempotency_key")
+    if not _exact_text(reference) or not reference:
+        raise WalletError(
+            "settle reversal requires a reference")
+    if len(reference) > 100:
+        raise WalletError("reference is too long")
+    if note is None:
+        note = ""
+    if not _exact_text(note) or len(note) > 200:
+        raise WalletError(
+            "note must be text of 200 characters or fewer")
+    rev_key = f"settle-rev:{tenant_id}:{idempotency_key}"
+    if len(rev_key) > 118:
+        raise WalletError("idempotency_key is too long")
     wallet_key = f"{rev_key}:w"
     _fp = payload_fingerprint(
         "settle_rev", tenant_id, customer_id, amount, reference)
+
+    # Next99 C fresh: reverse replay identity stopped at
+    # customer, same shape as settle above. Amount above
+    # the reversible remainder clamps, so amount >=
+    # reversed stays duplicate; below cannot be the same
+    # request.
+    def _reverse_replay_ok(existing):
+        _ref = getattr(existing, "reference", None)
+        if _ref is not None and _ref != f"settlement-rev:{reference}"[:120]:
+            return False
+        _note = getattr(existing, "note", None)
+        if _note is not None and (_note or "") != note:
+            return False
+        _actor = getattr(existing, "actor_user_id", None)
+        if _actor is not None and int(_actor) != int(
+                platform_actor_user_id or 0):
+            return False
+        _amt = getattr(existing, "amount", None)
+        if _amt is not None and amount < _money(_amt):
+            return False
+        _currency = getattr(existing, "currency", None)
+        if _currency is not None and _currency != "MAD":
+            return False
+        return True
 
     def _reverse_replay(existing):
         _assert_replay_type(
@@ -2114,6 +2405,13 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
                 _schema(), tenant_id, customer_id, rev_key,
             )
             raise WalletError("idempotency key collision: belongs to another customer")
+        if not _reverse_replay_ok(existing) or not \
+                _settlement_wallet_leg_ok(
+                    wallet_tx, "settlement-rev", reference,
+                    note, existing):
+            raise WalletError(
+                "idempotency key collision: reversal identity "
+                "does not match the original reversal")
         return existing, wallet_tx, True
 
     existing = _find_idempotent_platform(rev_key)
@@ -2145,7 +2443,8 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
         customer_id, amount,
         tx_type=WalletTransaction.Type.COMMISSION_REVERSAL,
         idempotency_key=wallet_key,
-        reference=f"settlement-rev:{reference}"[:100],
+        reference=_settlement_wallet_reference(
+            "settlement-rev", reference),
         tenant_id=tenant_id,
         note=(note or "")[:200],
         currency="MAD",

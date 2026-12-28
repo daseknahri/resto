@@ -8212,6 +8212,16 @@ class StaffOrderItemReadyView(APIView):
                  "code": "not_clocked_in"},
                 status=status.HTTP_409_CONFLICT,
             )
+        # Next87 A fresh (next86 residual): ready str-in/bool()
+        # coerced -- garbage/1 flipped kitchen readiness, "false"
+        # only worked by spelling. Real boolean only (absent
+        # keeps the True default); FE sends a real boolean.
+        if "ready" in request.data and not isinstance(
+                request.data.get("ready"), bool):
+            return Response(
+                {"detail": "ready must be a boolean.",
+                 "code": "bad_ready"},
+                status=status.HTTP_400_BAD_REQUEST)
         # Kitchen item-readiness is a restaurant-only capability (shops have no
         # kitchen). Defaults to allowed for restaurants (non-breaking).
         from tenancy.capabilities import tenant_capability_enabled
@@ -8257,8 +8267,7 @@ class StaffOrderItemReadyView(APIView):
                 return Response({"detail": "Voided items cannot be marked ready.", "code": "item_voided"},
                                 status=status.HTTP_409_CONFLICT)
 
-            _raw = request.data.get("ready", True)
-            ready = _raw.strip().lower() in ("1", "true", "yes") if isinstance(_raw, str) else bool(_raw)
+            ready = request.data.get("ready", True)
             item.is_ready = ready
             item.ready_at = timezone.now() if ready else None
             item.save(update_fields=["is_ready", "ready_at"])
@@ -8772,6 +8781,15 @@ class StaffAppendOrderItemsView(APIView):
         _bad = _bad_text_field(request, "idempotency_key")
         if _bad is not None:
             return _bad
+        # Next87 A fresh (next86 residual): send_now bool()-
+        # coerced -- "false" fired the held course. Real boolean
+        # only (absent keeps False); FE sends a real boolean.
+        if "send_now" in request.data and not isinstance(
+                request.data.get("send_now"), bool):
+            return Response(
+                {"detail": "send_now must be a boolean.",
+                 "code": "bad_send_now"},
+                status=status.HTTP_400_BAD_REQUEST)
 
         order = Order.objects.prefetch_related("items").filter(pk=order_id).first()
         if order is None:
@@ -8812,8 +8830,22 @@ class StaffAppendOrderItemsView(APIView):
         # same-key submit refuse as in-progress instead of double-appending
         # (within one cache backend; a dedup-row migration remains the
         # cross-process backstop if that's ever needed).
-        from accounts.wallet_service import bounded_idempotency_key as _bik
-        idempotency_key = _bik(str(request.data.get("idempotency_key") or "").strip(), 128) or None
+        # Next83 B fresh (next82 residual): the key was str()-coerced
+        # and truncated to 128 before lookup/store, so distinct keys
+        # sharing a 128-char prefix collapsed into one replay lane
+        # (checkout doors already refuse overlong/non-string hard).
+        # Refuse before any replay lookup/create.
+        _raw_idem83 = request.data.get("idempotency_key")
+        if _raw_idem83 is not None and (
+                not isinstance(_raw_idem83, str)
+                or len(_raw_idem83) > 128):
+            return Response(
+                {"detail": "idempotency_key must be text of 128 "
+                           "characters or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        idempotency_key = _raw_idem83 or None
         # Next29 B carried: reserved ledger prefixes are
         # server-minted only -- the remaining cache-only lanes
         # (append/mark-paid/drawer) refuse them at write too.
@@ -8841,7 +8873,14 @@ class StaffAppendOrderItemsView(APIView):
             if not isinstance(entry, dict):
                 return Response({"detail": f"items[{idx}] must be an object.", "code": "invalid_items"},
                                 status=status.HTTP_400_BAD_REQUEST)
-            slug = str(entry.get("dish_slug") or "").strip()
+            # Next88 A fresh (next87 residual lane): dish_slug
+            # str()-coerced -- 123/True/list looked up as text.
+            _raw_slug = entry.get("dish_slug")
+            if _raw_slug is not None and not isinstance(
+                    _raw_slug, str):
+                return Response({"detail": f"items[{idx}].dish_slug must be text.", "code": "invalid_items"},
+                                status=status.HTTP_400_BAD_REQUEST)
+            slug = (_raw_slug or "").strip()
             if not slug:
                 return Response({"detail": f"items[{idx}].dish_slug is required.", "code": "invalid_items"},
                                 status=status.HTTP_400_BAD_REQUEST)
@@ -8853,16 +8892,49 @@ class StaffAppendOrderItemsView(APIView):
                 _raw_qty = entry.get("qty") or 1
                 # Next8 B: float qty truncated silently (1.9 -> 1
                 # dish fired); counts are strict integers.
-                # Heavy38-D: Arabic-Indic/underscore qty spellings
-                # parsed onto a real qty too (placement lane was
-                # swept, append was not).
-                qty = _strict_small_int(_raw_qty, 1, 99)
-                if qty is None:
+                # Next88 A fresh: int() also respelled text --
+                # "1_0" fired 10 dishes, "+2"/non-ASCII digits
+                # parsed. Plain int / ASCII digit text only.
+                if isinstance(_raw_qty, bool) or isinstance(_raw_qty, float):
+                    raise ValueError
+                if isinstance(_raw_qty, str):
+                    _qty_text = _raw_qty.strip()
+                    if not _qty_text.isascii() \
+                            or not _qty_text.isdigit():
+                        raise ValueError
+                    qty = int(_qty_text)
+                elif isinstance(_raw_qty, int):
+                    qty = _raw_qty
+                else:
+                    raise ValueError
+                if qty < 1 or qty > 99:
                     raise ValueError
             except (TypeError, ValueError):
                 return Response({"detail": f"items[{idx}].qty must be a positive integer.", "code": "invalid_items"},
                                 status=status.HTTP_400_BAD_REQUEST)
-            note = str(entry.get("note") or "")[:120]
+            # Next88 A fresh (next87 residual): per-line note
+            # str()-coerced and truncated [:120] -- a cut kitchen
+            # note / repr stored as typed. Real text within the
+            # column cap only; absent/null keeps "".
+            _raw_note = entry.get("note")
+            if _raw_note is not None and (
+                    not isinstance(_raw_note, str)
+                    or len(_raw_note) > 120):
+                return Response({"detail": f"items[{idx}].note must be text of 120 characters or fewer.", "code": "invalid_items"},
+                                status=status.HTTP_400_BAD_REQUEST)
+            note = _raw_note or ""
+            # Next89 A fresh (next88 residual): garbage option
+            # ids were silently dropped, int() respelled text
+            # ("1_0" = option 10), a "12" container read as
+            # options 1+2 and a non-list container crashed.
+            # Plain positive ids in a real list only; absent /
+            # null keeps [].
+            _raw_option_ids = entry.get("option_ids")
+            if _raw_option_ids is None:
+                _raw_option_ids = []
+            if not isinstance(_raw_option_ids, (list, tuple)):
+                return Response({"detail": f"items[{idx}].option_ids must be integers.", "code": "invalid_items"},
+                                status=status.HTTP_400_BAD_REQUEST)
             option_ids = []
             _raw_option_ids = entry.get("option_ids") or []
             # Heavy35 B: a string container iterated char-by-char and
@@ -9327,6 +9399,20 @@ class StaffVoidOrderItemView(APIView):
         if _bad is not None:
             return _bad
 
+        # Next89 A fresh (next88 residual): void reason was
+        # str()-coerced and truncated [:120] into the audited
+        # void_reason. Real text within cap only, refused
+        # before any lookup/mutation; absent/null keeps "".
+        _raw_void_reason = request.data.get("reason")
+        if _raw_void_reason is not None and (
+                not isinstance(_raw_void_reason, str)
+                or len(_raw_void_reason) > 120):
+            return Response(
+                {"detail": "reason must be text of 120 "
+                           "characters or fewer.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         order = Order.objects.prefetch_related("items").filter(pk=order_id).first()
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
@@ -9384,13 +9470,7 @@ class StaffVoidOrderItemView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        reason = str(request.data.get("reason") or "")
-        if len(reason) > 120:
-            # Heavy32 B: refuse, never truncate the audited reason.
-            return Response(
-                {"detail": "reason must be at most 120 characters.",
-                 "code": "bad_reason"},
-                status=status.HTTP_400_BAD_REQUEST)
+        reason = _raw_void_reason or ""
 
         # ── Atomic: void + restock + recompute totals ─────────────────────────
         with transaction.atomic():
@@ -9882,6 +9962,21 @@ class StaffCompOrderItemView(APIView):
         if _bad is not None:
             return _bad
 
+        # Next90 A fresh (next89 residual): comp reason was
+        # str()-coerced and truncated [:300] into the audited
+        # comp_reason. Real text within cap only, refused
+        # before any lookup/mutation; absent/blank keeps the
+        # existing reason_required refusal below.
+        _raw_comp_reason = request.data.get("reason")
+        if _raw_comp_reason is not None and (
+                not isinstance(_raw_comp_reason, str)
+                or len(_raw_comp_reason) > 300):
+            return Response(
+                {"detail": "reason must be text of 300 "
+                           "characters or fewer.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         order = Order.objects.prefetch_related("items").filter(pk=order_id).first()
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"}, status=status.HTTP_404_NOT_FOUND)
@@ -9933,13 +10028,7 @@ class StaffCompOrderItemView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        reason = str(request.data.get("reason") or "").strip()
-        if len(reason) > 300:
-            # Heavy32 B: refuse, never truncate the audited reason.
-            return Response(
-                {"detail": "reason must be at most 300 characters.",
-                 "code": "bad_reason"},
-                status=status.HTTP_400_BAD_REQUEST)
+        reason = (_raw_comp_reason or "").strip()
         if not reason:
             return Response({"detail": "A reason is required.", "code": "reason_required"},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -11255,6 +11344,20 @@ class StaffClockInView(APIView):
         from menu.models import Shift as _Shift
         from django.utils import timezone as _tz
 
+        # Next89 B fresh (next88 residual): clock-in note was
+        # truncated [:200] and a non-string note crashed
+        # .strip(). Real text within cap only, refused before
+        # the shift row; absent/null keeps "".
+        _raw_clock_note = request.data.get("note")
+        if _raw_clock_note is not None and (
+                not isinstance(_raw_clock_note, str)
+                or len(_raw_clock_note.strip()) > 200):
+            return Response(
+                {"detail": "note must be text of 200 "
+                           "characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+
         user_id = request.user.id
         # At most one OPEN shift per staffer. The check-then-create is a race — two
         # devices (or a double-tap racing the frontend clockBusy flag) could both pass
@@ -11283,7 +11386,7 @@ class StaffClockInView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
 
-            note = (request.data.get("note") or "").strip()[:200]
+            note = (_raw_clock_note or "").strip()
             shift = _Shift.objects.create(
                 user_id=user_id,
                 user_name=request.user.get_full_name() or request.user.username or "",
@@ -11430,6 +11533,18 @@ class StaffOrderPaymentView(APIView):
                     # Heavy49 B: exponent/shorthand too -- plain
                     # decimal text only (house regex).
                     raise ValueError("bool amount")
+                # Next89 A fresh: Decimal(str(...)) respelled
+                # text ("1_0"/"1e1") recorded a tender never
+                # typed plain. Plain decimal text only.
+                if isinstance(raw_amount, str):
+                    _amt_text = raw_amount.strip()
+                    _amt_body = _amt_text[1:] \
+                        if _amt_text[:1] in "+-" else _amt_text
+                    if not _amt_text.isascii() \
+                            or _amt_body.count(".") > 1 \
+                            or not _amt_body.replace(
+                                ".", "", 1).isdigit():
+                        raise ValueError("respelled amount")
                 _parsed_amount = Decimal(str(raw_amount))
                 if not _parsed_amount.is_finite() or \
                         _parsed_amount != _parsed_amount.quantize(
@@ -11444,30 +11559,47 @@ class StaffOrderPaymentView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        # Heavy32 B: fingerprint binds the FULL note; truncating
-        # before hashing aliased notes differing only past 120, and
-        # the note was not bound at all (changed note replayed).
-        _note_full = str(request.data.get("note") or "")
-        note = _note_full[:120]
+        # Next89 A fresh (next88 residual): payment note was
+        # str()-coerced and truncated [:120] into the ledger
+        # row. Real text within cap only; absent/null keeps "".
+        _raw_pay_note = request.data.get("note")
+        if _raw_pay_note is not None and (
+                not isinstance(_raw_pay_note, str)
+                or len(_raw_pay_note) > 120):
+            return Response(
+                {"detail": "note must be text of 120 "
+                           "characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        note = _raw_pay_note or ""
+        _note_full = note
         # Optional client-supplied idempotency key (max 128 chars).
         # If provided and a payment row for this order with that key was already
         # committed, the retry is short-circuited here and the current order
         # payload is returned without creating a duplicate row.  The cache TTL
         # is 5 minutes — long enough to cover any realistic network-retry window.
-        _raw_idem_key = str(
-            request.data.get("idempotency_key") or "").strip() or None
-        # Heavy26 B: the column holds 64 chars -- a longer client key
-        # used to overflow the insert (500) and keys differing only
-        # past the old 128-char truncation aliased. Hash long keys
-        # into the column; short keys stay verbatim (legacy rows).
+        # Next83 B fresh (next82 residual): str()-coerced + truncated
+        # to 128 before the payment-row lookup/store -- distinct keys
+        # sharing a 128-char prefix collapsed into one replay lane.
+        # Refuse non-string/overlong hard, before any lookup/create.
+        _raw_idem83 = request.data.get("idempotency_key")
+        if _raw_idem83 is not None and (
+                not isinstance(_raw_idem83, str)
+                or len(_raw_idem83) > 128):
+            return Response(
+                {"detail": "idempotency_key must be text of 128 "
+                           "characters or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # Heavy26 B: column holds 64 -- hash long keys whole.
         idempotency_key = (
-            _raw_idem_key if _raw_idem_key is None
-            or len(_raw_idem_key) <= 64
+            _raw_idem83 if _raw_idem83 is None
+            or len(_raw_idem83) <= 64
             else "staffpay:" + hashlib.sha256(
-                _raw_idem_key.encode()).hexdigest()[:48]
-        )
-        # Heavy26 B: bind the tender intent, incl. omitted amount
-        # (full outstanding) vs an explicit partial -- see model.
+                _raw_idem83.encode()).hexdigest()[:48]
+        ) or None
+        # Heavy26/32 B: fingerprint binds method/amount/full note.
         _idem_fingerprint = hashlib.sha256(
             f"{method}|"
             f"{'full' if requested_amount is None else requested_amount}|"
@@ -13106,12 +13238,27 @@ class OwnerNotificationsView(APIView):
         tenant = getattr(request, "tenant", None)
         tenant_id = tenant.id if tenant else None
 
+        # Next96 B (next95 residual): garbage ?channel=/
+        # ?status= was stripped/lowered and filtered silently
+        # to an empty audit log. Exact enum text only,
+        # refused before any query; absent/empty keeps the
+        # unfiltered log (FE select sends exact values).
+        channel = request.query_params.get("channel")
+        if channel and channel not in (
+                "push", "sms", "email", "whatsapp"):
+            return Response(
+                {"detail": "Invalid channel filter."},
+                status=status.HTTP_400_BAD_REQUEST)
+        status_f = request.query_params.get("status")
+        if status_f and status_f not in (
+                "sent", "failed", "skipped"):
+            return Response(
+                {"detail": "Invalid status filter."},
+                status=status.HTTP_400_BAD_REQUEST)
         from accounts.models import NotificationLog
         qs = NotificationLog.objects.filter(tenant_id=tenant_id)
-        channel = (request.query_params.get("channel") or "").strip().lower()
         if channel:
             qs = qs.filter(channel=channel)
-        status_f = (request.query_params.get("status") or "").strip().lower()
         if status_f:
             qs = qs.filter(status=status_f)
 
@@ -13236,9 +13383,53 @@ class OwnerOrderListView(APIView):
         if not _can_kitchen(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
 
+        # Next96 B (next95 residual): owner order-list garbage
+        # ?status=/?mode= fallback verified PINNED deliberate
+        # (test_invalid_status_filter_ignored: invalid status
+        # is ignored onto the active hot path so the 15s poll
+        # never paints an error banner; FE contract sends
+        # mode=active|history and exact status values only).
+        # Kept, not re-litigated.
         status_filter = request.query_params.get("status", "").strip().lower()
         mode = request.query_params.get("mode", "active").strip().lower()
         valid_statuses = {s.value for s in Order.Status}
+
+        # Next97 B (next96 residual): ?branch= garbage was
+        # ignored, widening the list to every branch, and
+        # garbage/respelled ?limit=/?offset= fell back
+        # silently; garbage ?from=/?to= dates were ignored
+        # on the paginated paths. Plain integer / ISO date
+        # text only (FE sends numeric limit/offset, no
+        # branch); plain out-of-range values keep the
+        # documented clamp. Status/mode fallback above is
+        # pinned deliberate and untouched.
+        for _param in ("branch", "limit", "offset"):
+            _raw = request.query_params.get(_param)
+            if _raw and (
+                    len(_raw) > 18
+                    or not _raw.isascii()
+                    or not re.fullmatch(r"-?\d+", _raw)):
+                return Response(
+                    {"detail": f"Invalid {_param} filter."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        if (status_filter and status_filter in valid_statuses) \
+                or mode == "history":
+            from datetime import date as _belt_date
+            for _param in ("from", "to"):
+                _raw = request.query_params.get(_param)
+                if not _raw:
+                    continue
+                _ok = bool(re.fullmatch(
+                    r"\d{4}-\d{2}-\d{2}", _raw))
+                if _ok:
+                    try:
+                        _belt_date.fromisoformat(_raw)
+                    except ValueError:
+                        _ok = False
+                if not _ok:
+                    return Response(
+                        {"detail": f"Invalid {_param} filter."},
+                        status=status.HTTP_400_BAD_REQUEST)
 
         # ── Parse limit / offset for paginated paths ──────────────────────────
         try:
@@ -13889,9 +14080,22 @@ class OwnerCustomerRatingView(APIView):
             )
 
         # Validate score
+        # Next89 B fresh: int() read True as score 1, truncated
+        # 4.9 to 4 and respelled "+5"/non-ASCII digits. Plain
+        # int / ASCII digit text only.
         score_raw = request.data.get("score")
         try:
-            score = int(score_raw)
+            if isinstance(score_raw, str):
+                _score_text = score_raw.strip()
+                if not _score_text.isascii() \
+                        or not _score_text.isdigit():
+                    raise ValueError
+                score = int(_score_text)
+            elif isinstance(score_raw, bool) \
+                    or not isinstance(score_raw, int):
+                raise ValueError
+            else:
+                score = score_raw
             if score < 1 or score > 5:
                 raise ValueError
         except (TypeError, ValueError):
@@ -13900,7 +14104,19 @@ class OwnerCustomerRatingView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        note = str(request.data.get("note", "") or "").strip()[:200]
+        # Next89 B fresh (next88 residual): rating note was
+        # str()-coerced and truncated [:200] into the audited
+        # rating record. Real text within cap only.
+        _raw_rating_note = request.data.get("note")
+        if _raw_rating_note is not None and (
+                not isinstance(_raw_rating_note, str)
+                or len(_raw_rating_note.strip()) > 200):
+            return Response(
+                {"detail": "note must be text of 200 "
+                           "characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        note = (_raw_rating_note or "").strip()
 
         tenant = getattr(request, "tenant", None)
         tenant_id = tenant.id if tenant else 0
@@ -15573,7 +15789,13 @@ class OwnerOrderStatusUpdateView(APIView):
         # Kitchen-only staff: forward kitchen transitions only — no
         # cancel/complete/out-for-delivery, no reschedule, no note/ETA.
         if _is_kitchen_only(request):
-            _k_status = (request.data.get("status") or "").strip().lower()
+            # Next92 A fresh: non-string status crashed
+            # .strip() here (and in the reschedule combo
+            # check below) as a 500. Non-text reads as no
+            # status, same as the main lane below.
+            _k_raw = request.data.get("status")
+            _k_status = (_k_raw.strip().lower()
+                         if isinstance(_k_raw, str) else "")
             if request.data.get("scheduled_for") is not None or _k_status not in (
                     "confirmed", "preparing", "ready"):
                 return Response(
@@ -15614,10 +15836,17 @@ class OwnerOrderStatusUpdateView(APIView):
         # by value); no idempotency-key handling is added for this path.
         _resched_raw = request.data.get("scheduled_for")
         if _resched_raw is not None:
-            if (request.data.get("status") or "").strip():
+            _combo_status = request.data.get("status")
+            if isinstance(_combo_status, str) \
+                    and _combo_status.strip():
                 return Response({"detail": "Send either a new status or a new scheduled_for, not both.", "code": "bad_request"}, status=status.HTTP_400_BAD_REQUEST)
+            # Next92 A fresh (next91 residual): scheduled_for
+            # was str()-coerced before parse. Real text only,
+            # refused before any lookup/mutation.
+            if not isinstance(_resched_raw, str):
+                return Response({"detail": "scheduled_for must be an ISO-8601 datetime.", "code": "bad_request"}, status=status.HTTP_400_BAD_REQUEST)
             from django.utils.dateparse import parse_datetime as _parse_dt
-            _new_slot = _parse_dt(str(_resched_raw))
+            _new_slot = _parse_dt(_resched_raw)
             if _new_slot is None:
                 return Response({"detail": "scheduled_for must be an ISO-8601 datetime.", "code": "bad_request"}, status=status.HTTP_400_BAD_REQUEST)
             if _new_slot.tzinfo is None:
@@ -15648,14 +15877,77 @@ class OwnerOrderStatusUpdateView(APIView):
         # never turns a cancel action into a 400/500.
         _cancel_reason_raw = (str(request.data.get("cancel_reason") or "")).strip().lower()
         _cancel_reason = _cancel_reason_raw if _cancel_reason_raw in {c.value for c in Order.CancelReason} else ""
-        _cancel_note = str(request.data.get("cancel_note") or "").strip()[:300]
+        # Next91 A fresh (next90 residual): cancel_note was
+        # str()-coerced/truncated [:300] into the audited
+        # record; owner_note the same [:500] below. Real text
+        # within cap only, refused before any lookup/mutation;
+        # absent/null unchanged. (Unknown cancel_reason code
+        # ignore above stays deliberate.)
+        _raw_cancel_note = request.data.get("cancel_note")
+        if _raw_cancel_note is not None and (
+                not isinstance(_raw_cancel_note, str)
+                or len(_raw_cancel_note) > 300):
+            return Response(
+                {"detail": "cancel_note must be text of 300 "
+                           "characters or fewer.",
+                 "code": "bad_cancel_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        if owner_note is not None and (
+                not isinstance(owner_note, str)
+                or len(owner_note) > 500):
+            return Response(
+                {"detail": "owner_note must be text of 500 "
+                           "characters or fewer.",
+                 "code": "bad_owner_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _cancel_note = (_raw_cancel_note or "").strip()
+        # Next92 A fresh (next91 residual): ETA int() fell
+        # back/clamped -- True read as 1, 4.9 as 4, "1_0" as
+        # 10, garbage/negative silently cleared the ETA, huge
+        # values overflowed the ready-by anchor. Plain ETA
+        # 0..180 (the FE edit max) only, refused before any
+        # lookup/mutation; absent/null unchanged, "" clears
+        # (the FE empty-number lane).
+        _eta_minutes = None
+        if estimated_ready_minutes is not None \
+                and estimated_ready_minutes != "":
+            if isinstance(estimated_ready_minutes, str) \
+                    and estimated_ready_minutes.strip().isascii() \
+                    and estimated_ready_minutes.strip().isdigit():
+                _eta_minutes = int(
+                    estimated_ready_minutes.strip())
+            elif isinstance(estimated_ready_minutes, int) \
+                    and not isinstance(
+                        estimated_ready_minutes, bool):
+                _eta_minutes = estimated_ready_minutes
+            if _eta_minutes is None \
+                    or not 0 <= _eta_minutes <= 180:
+                return Response(
+                    {"detail": "estimated_ready_minutes must "
+                               "be a whole number between 0 "
+                               "and 180.",
+                     "code": "bad_estimated_ready_minutes"},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         # Optional client-supplied idempotency key. The BFS already covers the
         # stale-retry case ("already_at_target" / "already_advanced"), so this
         # is purely belt-and-suspenders: it avoids acquiring the select_for_update
         # lock on a fast-path cache hit for duplicate in-flight retries.
-        from accounts.wallet_service import bounded_idempotency_key as _bik
-        _idem_key = _bik(str(request.data.get("idempotency_key") or "").strip(), 64) or None
+        # Next83 B fresh (next82 residual): str()-coerced + truncated
+        # to 64 before the cache-marker lookup/store -- distinct keys
+        # sharing a 64-char prefix collapsed into one replay lane.
+        # Refuse non-string/overlong hard, before any lookup/create.
+        _raw_idem83 = request.data.get("idempotency_key")
+        if _raw_idem83 is not None and (
+                not isinstance(_raw_idem83, str)
+                or len(_raw_idem83) > 64):
+            return Response(
+                {"detail": "idempotency_key must be text of 64 "
+                           "characters or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        _idem_key = _raw_idem83 or None
         _idem_cache_key = None
         # Heavy29 B: the marker bound only the status -- same key +
         # status with a changed owner_note/ETA/cancel reason
@@ -15715,14 +16007,10 @@ class OwnerOrderStatusUpdateView(APIView):
             # early return, so a same-status PATCH carrying a new ETA actually
             # sticks (it used to 200 with the OLD ETA in the response).
             if owner_note is not None:
-                order.owner_note = str(owner_note).strip()[:500]
+                order.owner_note = owner_note.strip()
 
             if estimated_ready_minutes is not None:
-                try:
-                    mins = int(estimated_ready_minutes)
-                    order.estimated_ready_minutes = max(0, mins) if mins >= 0 else None
-                except (TypeError, ValueError):
-                    order.estimated_ready_minutes = None
+                order.estimated_ready_minutes = _eta_minutes
                 # Stamp the absolute "ready by" anchor = now + minutes (the owner's from-now
                 # intent), so the consumer countdown is right even for an ETA set/edited long
                 # after placement. Cleared to None when the ETA is cleared.
@@ -16831,14 +17119,21 @@ class OwnerOrderMarkPaidView(APIView):
         # The SPA mints a key when the settle action is triggered and resends it on retry.
         # Under the lock, if the order is already PAID we return success immediately
         # without a second wallet debit or payment row.
-        # Heavy43 B: a non-text key str()-coerced onto the typed
-        # key's dedup lane (123 aliased "123"); refuse like the
-        # wallet charge/topup doors.
-        _bad = _bad_text_field(request, "idempotency_key")
-        if _bad is not None:
-            return _bad
-        from accounts.wallet_service import bounded_idempotency_key as _bik
-        idempotency_key = _bik(str(request.data.get("idempotency_key") or "").strip(), 128) or None
+        # Next83 B fresh (next82 residual): str()-coerced + truncated
+        # to 128 before the cache-marker lookup/store -- distinct keys
+        # sharing a 128-char prefix collapsed into one replay lane.
+        # Refuse non-string/overlong hard, before any lookup/create.
+        _raw_idem83 = request.data.get("idempotency_key")
+        if _raw_idem83 is not None and (
+                not isinstance(_raw_idem83, str)
+                or len(_raw_idem83) > 128):
+            return Response(
+                {"detail": "idempotency_key must be text of 128 "
+                           "characters or fewer.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        idempotency_key = _raw_idem83 or None
         # Next29 B carried: reserved-prefix block (see append lane).
         if idempotency_key and idempotency_key.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
@@ -16850,7 +17145,17 @@ class OwnerOrderMarkPaidView(APIView):
             )
         # R8-12: parsed up here (was only parsed on the slow path) so the
         # already-paid fast paths below can honour `complete` too.
-        _want_complete = str(request.data.get("complete", "")).strip().lower() in ("1", "true", "yes")
+        # Next87 A fresh (next86 residual): complete str-in
+        # coerced -- garbage silently meant do-not-close on a
+        # money settle, 1/"true" closed. Real boolean only
+        # (absent keeps False); FE sends a real boolean.
+        if "complete" in request.data and not isinstance(
+                request.data.get("complete"), bool):
+            return Response(
+                {"detail": "complete must be a boolean.",
+                 "code": "bad_complete"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _want_complete = request.data.get("complete", False)
         # R11-01 (MARK-PAID-ACCEPTS-AMOUNT, recorded decision): the owner
         # cashier modal posts an optional `cash_amount` — cash collected at
         # the table for the remainder. Parsed here (pure input validation,
@@ -19241,18 +19546,39 @@ def rate_order_in_current_schema(request, order_number, cache_bust_slug=""):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    # Next90 B fresh: score int() read True as 1, truncated
+    # 4.9 to 4 and respelled "+5"/non-ASCII digits; comment
+    # was str()-coerced/truncated [:1000]. Plain score /
+    # real text within cap only, refused before mutation.
     score_raw = request.data.get("score")
-    try:
-        score = int(score_raw)
-        if score < 1 or score > 5:
-            raise ValueError
-    except (TypeError, ValueError):
+    if isinstance(score_raw, str):
+        _score_text = score_raw.strip()
+        if not _score_text.isascii() \
+                or not _score_text.isdigit():
+            return Response(
+                {"detail": "Score must be an integer between 1 and 5.", "code": "invalid_score"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        score_raw = int(_score_text)
+    if isinstance(score_raw, bool) \
+            or not isinstance(score_raw, int) \
+            or score_raw < 1 or score_raw > 5:
         return Response(
             {"detail": "Score must be an integer between 1 and 5.", "code": "invalid_score"},
             status=status.HTTP_400_BAD_REQUEST,
         )
+    score = score_raw
 
-    comment = str(request.data.get("comment", "") or "").strip()[:1000]
+    _raw_comment = request.data.get("comment")
+    if _raw_comment is not None and (
+            not isinstance(_raw_comment, str)
+            or len(_raw_comment) > 1000):
+        return Response(
+            {"detail": "comment must be text of 1000 "
+                       "characters or fewer.",
+             "code": "bad_comment"},
+            status=status.HTTP_400_BAD_REQUEST)
+    comment = (_raw_comment or "").strip()
 
     # The ownership gate proved request.user IS this order's customer → it's the link.
     rating = Rating.objects.create(
@@ -19322,6 +19648,26 @@ def _resolve_staff_names(user_ids, tenant):
     return out
 
 
+def _strict_section_position(raw):
+    """Next86 A fresh: section position int()-truncated/clamped
+    (1.9 -> 1, True -> 1, "1_0" -> 10, garbage silently
+    ignored, out-of-range clamped). Plain bounded int only
+    (digit strings from form clients); None when unusable."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not (text and len(text) <= 9 and text.isascii()
+                and text.isdigit()):
+            return None
+        value = int(text)
+    else:
+        return None
+    return value if 0 <= value <= 10000 else None
+
+
 def _serialize_section(section, server_map):
     return {
         "id": section.id,
@@ -19358,19 +19704,50 @@ class OwnerSectionListCreateView(APIView):
         _bad_body = _invalid_body_response(request)
         if _bad_body is not None:
             return _bad_body
-        # Heavy38-D: non-text name/color str()-coerced into a
-        # stored "['Terrace']"; position int()-mapped garbage
-        # (True/1.9/Arabic) and int(inf) only escaped via the
-        # OverflowError arm here, not in PATCH below.
-        _raw_name = request.data.get("name", "")
-        name = _raw_name.strip()[:60] if isinstance(_raw_name, str) else ""
+        # Next87 A fresh (next86 residual): name/color str()-
+        # coerced and truncated [:60]/[:9] -- a 61-char name
+        # stored as a different name, 123/True stored as text.
+        # Real text within the column cap only; blank name
+        # keeps name_required, absent color keeps "".
+        _raw_name = request.data.get("name")
+        if _raw_name is not None and not isinstance(
+                _raw_name, str):
+            return Response(
+                {"detail": "name must be text.",
+                 "code": "bad_name"},
+                status=status.HTTP_400_BAD_REQUEST)
+        name = (_raw_name or "").strip()
         if not name:
             return Response({"detail": "Name is required.", "code": "name_required"}, status=status.HTTP_400_BAD_REQUEST)
-        _raw_color = request.data.get("color", "")
-        color = _raw_color.strip()[:9] if isinstance(_raw_color, str) else ""
-        position = _strict_small_int(request.data.get("position"), 0, 10000)
-        if position is None:
+        if len(name) > 60:
+            return Response(
+                {"detail": "name must be 60 characters or fewer.",
+                 "code": "bad_name"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_color = request.data.get("color")
+        if _raw_color is not None and not isinstance(
+                _raw_color, str):
+            return Response(
+                {"detail": "color must be text.",
+                 "code": "bad_color"},
+                status=status.HTTP_400_BAD_REQUEST)
+        color = (_raw_color or "").strip()
+        if len(color) > 9:
+            return Response(
+                {"detail": "color must be 9 characters or fewer.",
+                 "code": "bad_color"},
+                status=status.HTTP_400_BAD_REQUEST)
+        if request.data.get("position") is None:
             position = TableSection.objects.count()
+        else:
+            position = _strict_section_position(
+                request.data.get("position"))
+            if position is None:
+                return Response(
+                    {"detail": "position must be an integer "
+                               "between 0 and 10000.",
+                     "code": "invalid_position"},
+                    status=status.HTTP_400_BAD_REQUEST)
         section = TableSection.objects.create(name=name, color=color, position=position)
         return Response(_serialize_section(section, {}), status=status.HTTP_201_CREATED)
 
@@ -19388,6 +19765,61 @@ class OwnerSectionDetailView(APIView):
         section = TableSection.objects.filter(id=section_id).first()
         if section is None:
             return Response({"detail": "Section not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # Next86 A fresh: is_active bool()-coerced ("false" ->
+        # True) and position int()-clamped on this direct door,
+        # bypassing the serializer boolean belts. Real boolean
+        # and plain bounded int only, before any mutation.
+        if "is_active" in request.data and not isinstance(
+                request.data.get("is_active"), bool):
+            return Response(
+                {"detail": "is_active must be a boolean."},
+                status=status.HTTP_400_BAD_REQUEST)
+        _strict_position = None
+        if "position" in request.data:
+            _strict_position = _strict_section_position(
+                request.data.get("position"))
+            if _strict_position is None:
+                return Response(
+                    {"detail": "position must be an integer "
+                               "between 0 and 10000.",
+                     "code": "invalid_position"},
+                    status=status.HTTP_400_BAD_REQUEST)
+
+        # Next87 A fresh: see create -- name/color real text
+        # within cap only, before any mutation. Absent/null
+        # name is no change and a blank name stays ignored,
+        # as before; absent color is no change, null clears.
+        _strict_name = None
+        if request.data.get("name") is not None:
+            if not isinstance(request.data.get("name"), str):
+                return Response(
+                    {"detail": "name must be text.",
+                     "code": "bad_name"},
+                    status=status.HTTP_400_BAD_REQUEST)
+            _strict_name = request.data.get("name").strip()
+            if len(_strict_name) > 60:
+                return Response(
+                    {"detail": "name must be 60 characters "
+                               "or fewer.",
+                     "code": "bad_name"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        _strict_color = None
+        if "color" in request.data:
+            _raw_color = request.data.get("color")
+            if _raw_color is not None and not isinstance(
+                    _raw_color, str):
+                return Response(
+                    {"detail": "color must be text.",
+                     "code": "bad_color"},
+                    status=status.HTTP_400_BAD_REQUEST)
+            _strict_color = (_raw_color or "").strip()
+            if len(_strict_color) > 9:
+                return Response(
+                    {"detail": "color must be 9 characters "
+                               "or fewer.",
+                     "code": "bad_color"},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         # Gap 15 Dec: id lists must be lists BEFORE any mutation — a
         # string iterated char-by-char ("123" -> tables 1,2,3) and an
@@ -19418,31 +19850,18 @@ class OwnerSectionDetailView(APIView):
             _strict_ids[_id_field] = _parsed
 
         fields = []
-        if "name" in request.data:
-            _raw_name = request.data.get("name")
-            name = _raw_name.strip()[:60] \
-                if isinstance(_raw_name, str) else ""
-            if name:
-                section.name = name
-                fields.append("name")
+        if _strict_name:
+            section.name = _strict_name
+            fields.append("name")
         if "color" in request.data:
-            _raw_color = request.data.get("color")
-            if isinstance(_raw_color, str):
-                section.color = _raw_color.strip()[:9]
-                fields.append("color")
+            section.color = _strict_color
+            fields.append("color")
         if "position" in request.data:
-            # Heavy38-D: int(inf) raised OverflowError (uncaught
-            # here -> 500); True/1.9/Arabic mapped onto a position.
-            _position = _strict_small_int(
-                request.data.get("position"), 0, 10000)
-            if _position is not None:
-                section.position = _position
-                fields.append("position")
+            section.position = _strict_position
+            fields.append("position")
         if "is_active" in request.data:
-            # Heavy38-D: bool("false") re-activated a section.
-            if isinstance(request.data.get("is_active"), bool):
-                section.is_active = request.data.get("is_active")
-                fields.append("is_active")
+            section.is_active = request.data.get("is_active")
+            fields.append("is_active")
         if fields:
             fields.append("updated_at")
             section.save(update_fields=fields)
@@ -19714,7 +20133,11 @@ class OwnerRatingModerationView(APIView):
         rating, err = self._owner_rating(request, pk)
         if err:
             return err
-        reason = str(request.data.get("reason") or "").strip()
+        # Next94 B fresh: reason was str()-coerced and
+        # stripped, so " spam " reported at a value never
+        # sent in exact form. Exact enum text only.
+        _data = request.data if isinstance(request.data, dict) else {}
+        reason = _data.get("reason")
         from accounts.models import RatingModerationReport
         if reason not in RatingModerationReport.Reason.values:
             return Response(
@@ -20681,6 +21104,37 @@ class WaitlistJoinView(APIView):
         if party_size_raw is None or party_size_raw == "":
             party_size_raw = 1
         notes = (request.data.get("notes") or "").strip()[:1000]
+        # Next91 A fresh (next90 residual): waitlist text was
+        # str()-coerced/truncated to column caps (a cut phone
+        # or email could never be contacted) and party_size
+        # int() fell back/clamped. Real text within cap /
+        # plain party_size only, refused before any create;
+        # absent/null/empty keeps the defaults below.
+        for _field, _cap in (("name", 150), ("phone", 50),
+                             ("email", 254), ("notes", 1000)):
+            _raw_field = request.data.get(_field)
+            if _raw_field is not None and (
+                    not isinstance(_raw_field, str)
+                    or len(_raw_field) > _cap):
+                return Response(
+                    {"detail": f"{_field} must be text of "
+                               f"{_cap} characters or fewer.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        _raw_booked_for = request.data.get("booked_for")
+        if _raw_booked_for is not None and _raw_booked_for != "" \
+                and not isinstance(_raw_booked_for, str):
+            return Response(
+                {"detail": "booked_for must be an ISO-8601 "
+                           "datetime.",
+                 "code": "bad_booked_for"},
+                status=status.HTTP_400_BAD_REQUEST)
+        name = (request.data.get("name") or "").strip()
+        phone = (request.data.get("phone") or "").strip()
+        email = (request.data.get("email") or "").strip()
+        booked_for_raw = (_raw_booked_for or "").strip()
+        party_size_raw = request.data.get("party_size")
+        notes = (request.data.get("notes") or "").strip()
 
         if not name or len(name) < 2:
             return Response({"detail": "name is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -20696,21 +21150,23 @@ class WaitlistJoinView(APIView):
                 booked_for = make_aware(booked_for)
         except (ValueError, TypeError):
             return Response({"detail": "Invalid booked_for datetime."}, status=status.HTTP_400_BAD_REQUEST)
-        # Heavy45-D: int() mapped True->1, 1.9->1 and Arabic/
-        # underscore spellings onto a party size. Bool/float/
-        # container refuse; a non-digit string keeps the pinned
-        # default-1 (never the respelled value); int clamps.
-        if isinstance(party_size_raw, bool) or not isinstance(
-                party_size_raw, (int, str)):
+        if party_size_raw is None or party_size_raw == "":
+            party_size = 1
+        elif isinstance(party_size_raw, str) \
+                and party_size_raw.strip().isascii() \
+                and party_size_raw.strip().isdigit():
+            party_size = int(party_size_raw.strip())
+        elif isinstance(party_size_raw, int) \
+                and not isinstance(party_size_raw, bool):
+            party_size = party_size_raw
+        else:
+            party_size = None
+        if party_size is None or not 1 <= party_size <= 100:
             return Response(
-                {"detail": "party_size must be a whole number.",
+                {"detail": "party_size must be a whole number "
+                           "between 1 and 100.",
                  "code": "bad_party_size"},
                 status=status.HTTP_400_BAD_REQUEST)
-        if isinstance(party_size_raw, str):
-            _ps = party_size_raw.strip()
-            party_size_raw = int(_ps) if (
-                _ps.isascii() and _ps.isdigit()) else 1
-        party_size = min(100, max(1, party_size_raw))
         if email:
             from django.core.exceptions import ValidationError as _VE
             from django.core.validators import validate_email as _validate_email
@@ -21330,32 +21786,42 @@ class OwnerCustomerLoyaltyGrantView(APIView):
     _MAX_DELTA = 100_000   # sanity cap per single grant
 
     def post(self, request, customer_id, *args, **kwargs):
-        # Heavy32 B: garbage reason/key text was str()-coerced (a
-        # list key aliased its repr as the dedup key).
         _bad = _bad_text_field(request, "reason", "idempotency_key")
         if _bad is not None:
             return _bad
+        # Next90 A fresh: delta int() respelled text ("1_0"
+        # granted 10, True granted 1, 4.9 truncated to 4) and
+        # the audited reason was str()-coerced/truncated
+        # [:500]. Plain delta / real text within cap only,
+        # refused before any lookup/mutation.
         raw_delta = request.data.get("delta")
-        try:
-            # Heavy24 B: strict int -- int(True)=1 / int(1.9)=1 silently
-            # granted a different delta than the payload named.
-            if isinstance(raw_delta, bool) or isinstance(raw_delta, float):
-                raise ValueError("non-integer delta")
-            # Heavy35 B: int() parses Arabic-Indic digits, so a
-            # unicode delta granted/deducted points never typed in
-            # ASCII (the isdigit() check below accepted them too).
-            if isinstance(raw_delta, str) and not raw_delta.isascii():
-                raise ValueError("non-integer delta")
-            delta = int(raw_delta)
-            if isinstance(raw_delta, str) and raw_delta.strip() not in (
-                    str(delta), f"+{delta}"):
-                if raw_delta.strip().lstrip("+-").isdigit() is False:
-                    raise ValueError("non-integer delta")
-        except (TypeError, ValueError):
+        if isinstance(raw_delta, str):
+            _delta_text = raw_delta.strip()
+            _delta_body = _delta_text[1:] \
+                if _delta_text[:1] == "-" else _delta_text
+            if not _delta_text.isascii() \
+                    or not _delta_body.isdigit():
+                return Response(
+                    {"detail": "'delta' must be an integer.", "code": "invalid_delta"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            raw_delta = int(_delta_text)
+        if isinstance(raw_delta, bool) \
+                or not isinstance(raw_delta, int):
             return Response(
                 {"detail": "'delta' must be an integer.", "code": "invalid_delta"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        delta = raw_delta
+        _raw_grant_reason = request.data.get("reason")
+        if _raw_grant_reason is not None and (
+                not isinstance(_raw_grant_reason, str)
+                or len(_raw_grant_reason) > 500):
+            return Response(
+                {"detail": "reason must be text of 500 "
+                           "characters or fewer.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
         if abs(delta) > self._MAX_DELTA:
             return Response(
                 {"detail": f"Adjustment magnitude exceeds the per-call cap of {self._MAX_DELTA} points."},
@@ -21364,14 +21830,7 @@ class OwnerCustomerLoyaltyGrantView(APIView):
 
         # R7-26: the reason is part of the audit row — read it (it used to be
         # documented but never read), plus the acting user for the actor fields.
-        reason = str(request.data.get("reason") or "")
-        if len(reason) > 500:
-            # Heavy32 B: truncation aliased reasons differing only
-            # past the cut in the replay comparison. Refuse instead.
-            return Response(
-                {"detail": "reason must be at most 500 characters.",
-                 "code": "bad_reason"},
-                status=status.HTTP_400_BAD_REQUEST)
+        reason = _raw_grant_reason or ""
         _actor_user_id = None
         _actor_name = ""
         _user = getattr(request, "user", None)
@@ -21834,10 +22293,25 @@ class CustomerLoyaltyRedeemView(APIView):
         # legitimate tenant-B redemption would be silently refused (credits nothing). Build
         # the namespaced key ONCE; the pre-flight read, the create, and the IntegrityError
         # refetch all use _idem.
-        _raw_idem = str(request.data.get("idempotency_key") or "").strip() or None
-        from accounts.wallet_service import bounded_idempotency_key as _bik
-
-        _idem = _bik(f"loyalty:{_dbc.schema_name}:{_raw_idem}") if _raw_idem else None
+        # Next85 B fresh (next84 residual): the raw key was
+        # str()-coerced and truncated to 120 before namespacing
+        # past the column, collapsing distinct keys into one
+        # replay lane. Non-string or overlong (namespaced form
+        # over the 120 column) is a hard 400 before any lookup.
+        _raw_idem_value = request.data.get("idempotency_key")
+        if _raw_idem_value is not None and not isinstance(
+                _raw_idem_value, str):
+            return Response(
+                {"detail": "idempotency_key must be text.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_idem = (_raw_idem_value or "").strip() or None
+        _idem = f"loyalty:{_dbc.schema_name}:{_raw_idem}" if _raw_idem else None
+        if _idem is not None and len(_idem) > 120:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         if _idem is None:
             # W P2-7: no client key — mint a deterministic server fingerprint so a
             # double-tap (same customer, same requested points, same minute) replays
@@ -23571,6 +24045,48 @@ class OwnerWalletChargeView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Next86 B fresh: the client key was truncated to
+        # [:120] and then namespaced past the 120-char column,
+        # collapsing distinct keys into one replay lane (admin
+        # money doors refuse overlong since next85). Refuse a
+        # key that would not fit untruncated, before any
+        # lookup/mutation.
+        _raw_idem_key = request.data.get("idempotency_key")
+        if isinstance(_raw_idem_key, str) \
+                and _raw_idem_key.strip() and len(
+                    f"ownercharge:"
+                    f"{getattr(tenant, 'schema_name', '')}:"
+                    f"{_raw_idem_key.strip()}") > 120:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+
+        # Next88 B fresh (next87 residual): note/order_number
+        # truncated [:200]/[:100] into the charge record, and
+        # amount Decimal(str(...)) respelled text ("1_0"/"1e1")
+        # debited an amount never typed plain. Refuse before
+        # any lookup/movement; JSON numbers unchanged.
+        for _field, _cap in (("note", 200),
+                             ("order_number", 100)):
+            _raw_capped = request.data.get(_field)
+            if isinstance(_raw_capped, str) and len(
+                    _raw_capped.strip()) > _cap:
+                return Response(
+                    {"detail": f"{_field} must be {_cap} "
+                               "characters or fewer.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        _raw_amt_text = request.data.get("amount")
+        if isinstance(_raw_amt_text, str):
+            _amt_text = _raw_amt_text.strip()
+            _amt_body = _amt_text[1:] if _amt_text[:1] in "+-" \
+                else _amt_text
+            if not _amt_text.isascii() \
+                    or _amt_body.count(".") > 1 \
+                    or not _amt_body.replace(".", "", 1).isdigit():
+                return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+
         token = str(request.data.get("token") or "").strip()
         if not token:
             return Response({"detail": "token is required.", "code": "missing_token"}, status=status.HTTP_400_BAD_REQUEST)
@@ -23630,21 +24146,8 @@ class OwnerWalletChargeView(APIView):
         if amount > _Dec("100000"):
             return Response({"detail": "Amount exceeds the maximum allowed per charge (100000)."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Heavy33 B: truncation aliased tail-differing order
-        # numbers/notes in the charge-request replay comparison
-        # (and validated a cut order number). Refuse overlong.
-        order_number = str(request.data.get("order_number") or "").strip()
-        if len(order_number) > 100:
-            return Response(
-                {"detail": "order_number must be 100 characters or fewer.",
-                 "code": "bad_order_number"},
-                status=status.HTTP_400_BAD_REQUEST)
-        note = str(request.data.get("note") or "").strip()
-        if len(note) > 200:
-            return Response(
-                {"detail": "note must be 200 characters or fewer.",
-                 "code": "bad_note"},
-                status=status.HTTP_400_BAD_REQUEST)
+        order_number = (request.data.get("order_number") or "").strip()
+        note = (request.data.get("note") or "").strip()
 
         # R6-03: resolve the order BEFORE any money moves (both paths below).
         # A typo'd order number, an already-settled order, or an amount above
@@ -23658,14 +24161,6 @@ class OwnerWalletChargeView(APIView):
             if _charge_order_err is not None:
                 return _charge_order_err
         _raw_idem = str(request.data.get("idempotency_key") or "").strip() or None
-        # Heavy26 B: hash long keys instead of truncating at 120 --
-        # truncation aliased distinct keys and the namespaced result
-        # overflowed the 120-char ledger/request columns (and cut
-        # the derived re-issue suffix off entirely, wedging the
-        # charge-request chain on the declined row forever).
-        if _raw_idem and len(_raw_idem) > 64:
-            _raw_idem = "h:" + hashlib.sha256(
-                _raw_idem.encode()).hexdigest()[:48]
         # Server-namespace the externally-supplied key with the TENANT schema so one
         # tenant's body-supplied key can never collide with another tenant's (or with
         # server-generated keys like cashout:/orderpay:). Without this, a caller could
@@ -24385,21 +24880,64 @@ class OwnerWalletTopupView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Next86 B fresh: see OwnerWalletChargeView -- refuse a
+        # key whose ownertopup-namespaced form would exceed
+        # the 120-char column instead of truncating it into a
+        # shared replay lane.
+        _raw_idem_key = request.data.get("idempotency_key")
+        if isinstance(_raw_idem_key, str) \
+                and _raw_idem_key.strip() and len(
+                    f"ownertopup:"
+                    f"{getattr(tenant, 'schema_name', '')}:"
+                    f"{_raw_idem_key.strip()}") > 120:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+
+        # Next88 B fresh (next87 residual): see charge lane --
+        # note truncated [:200], amount respelled text credited
+        # an amount never typed plain. Refuse before lookup.
+        _raw_note_topup = request.data.get("note")
+        if isinstance(_raw_note_topup, str) and len(
+                _raw_note_topup.strip()) > 200:
+            return Response(
+                {"detail": "note must be 200 characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_amt_topup = request.data.get("amount")
+        if isinstance(_raw_amt_topup, str):
+            _amt_text = _raw_amt_topup.strip()
+            _amt_body = _amt_text[1:] if _amt_text[:1] in "+-" \
+                else _amt_text
+            if not _amt_text.isascii() \
+                    or _amt_body.count(".") > 1 \
+                    or not _amt_body.replace(".", "", 1).isdigit():
+                return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+
         # Settlement (option C, 8 Dec 2026): the target is the tenant's LINKED
         # partner customer - an owner can no longer credit an arbitrary
         # customer_id gated only on order history (that was the hole). A
         # supplied customer_id must match the link; without one the link is
         # used. The partner need not have ordered at the restaurant.
         supplied_id = request.data.get("customer_id")
-        if supplied_id:
-            # Heavy28 B: int(True)=1 / int(1.9)=1 silently named a
-            # different customer.
-            if isinstance(supplied_id, bool) or isinstance(
-                    supplied_id, float):
-                return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
-            try:
-                supplied_id = int(supplied_id)
-            except (TypeError, ValueError):
+        if isinstance(supplied_id, str) \
+                and not supplied_id.strip():
+            supplied_id = None
+        if supplied_id is not None:
+            # Next89 B fresh (next88 residual): int() respelled
+            # the supplied id ("1_0" credited partner 10,
+            # True/7.9 read as 1/7, 0/False silently meant
+            # absent). Plain positive id only, before lookup.
+            if isinstance(supplied_id, str):
+                _sup_text = supplied_id.strip()
+                if not _sup_text.isascii() \
+                        or not _sup_text.isdigit():
+                    return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
+                supplied_id = int(_sup_text)
+            if isinstance(supplied_id, bool) \
+                    or not isinstance(supplied_id, int) \
+                    or supplied_id < 1:
                 return Response({"detail": "Invalid customer_id."}, status=status.HTTP_400_BAD_REQUEST)
             # H-6 FIRST: a suspended account is denied (403) even when it is
             # not the linked partner - the suspension guard must not be
@@ -24467,7 +25005,7 @@ class OwnerWalletTopupView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        note = str(request.data.get("note") or "Owner credit").strip()[:200]
+        note = (request.data.get("note") or "Owner credit").strip()
         # OPS-5e: WalletTransaction/TenantFloatTransaction live in the PUBLIC schema
         # (accounts is a SHARED_APP), so idempotency_key is a GLOBAL namespace across
         # tenants. Server-namespace the body-supplied key with this tenant's schema —
@@ -25332,10 +25870,56 @@ class OwnerIngredientDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+def _plain_quantity(value):
+    """Plain exact 3dp quantity or None (next94 A).
+
+    Decimal(str(...)) respelled text -- underscore (1_0),
+    exponent (1e1), Arabic-Indic digits -- and sub-3dp values
+    rounded silently in the numeric(...,3) columns. Plain
+    decimal text only for strings; JSON numbers unchanged;
+    exact to the column's 3dp (trailing zeros pass).
+    """
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float, str)):
+        return None
+    if isinstance(value, str):
+        _text = value.strip()
+        _body = _text[1:] if _text[:1] in "+-" else _text
+        if not _text.isascii() or _body.count(".") > 1 \
+                or not _body.replace(".", "", 1).isdigit():
+            return None
+    try:
+        amount = Decimal(str(value).strip())
+    except Exception:
+        return None
+    if not amount.is_finite() \
+            or abs(amount) > Decimal("999999999999"):
+        return None
+    if amount != amount.quantize(Decimal("0.001")):
+        return None
+    return amount
+
+
+def _plain_pk(value):
+    """Plain positive pk or None: int / digit text only."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 1 else None
+    if isinstance(value, str):
+        _text = value.strip()
+        if _text.isascii() and _text.isdigit() \
+                and len(_text) <= 19:
+            _pk = int(_text)
+            return _pk if _pk >= 1 else None
+    return None
+
+
 class OwnerIngredientAdjustView(APIView):
     """POST /api/owner/ingredients/<pk>/adjust/
 
-    Body: { "delta": <number>, "note": "<optional reason>" }
+    Body: { "delta": <number> } -- a supplied note is refused
+    (next95 A): it was documented but never stored.
     Positive delta = receiving stock; negative delta = manual waste/count correction.
     """
 
@@ -25343,22 +25927,26 @@ class OwnerIngredientAdjustView(APIView):
     permission_classes = [IsTenantOwnerAccessDenied]
 
     def post(self, request, pk):
+        # Next94 A (next93 residual): delta was Decimal(str())
+        # after the lookup -- respelled text adjusted stock at
+        # a value never typed plain, sub-3dp rounded silently.
+        # Plain exact 3dp only, refused before any lookup.
+        _data = request.data if isinstance(request.data, dict) else {}
+        delta = _plain_quantity(_data.get("delta", 0))
+        if delta is None:
+            return Response({"detail": "Invalid delta value."}, status=status.HTTP_400_BAD_REQUEST)
+        # Next95 A (next94 residual): note was accepted and
+        # silently dropped (no column, FE sends only delta) --
+        # the owner believed a reason was recorded. Refuse a
+        # supplied note before any lookup; absent/blank pass.
+        _note = _data.get("note")
+        if _note is not None and not (
+                isinstance(_note, str) and not _note.strip()):
+            return Response({"detail": "note is not supported for stock adjustments."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             ing = Ingredient.objects.get(pk=pk, is_active=True)
         except Ingredient.DoesNotExist:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        _raw_delta = request.data.get("delta", 0)
-        if isinstance(_raw_delta, bool) or (
-                isinstance(_raw_delta, str)
-                and not re.fullmatch(
-                    r"[+-]?[0-9]+(\.[0-9]+)?", _raw_delta.strip())):
-            # Heavy37 B: True moved 1 unit of stock; respellings too.
-            # Heavy49 B: exponent/shorthand delta too.
-            return Response({"detail": "Invalid delta value."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            delta = Decimal(str(_raw_delta))
-        except Exception:
-            return Response({"detail": "Invalid delta value."}, status=status.HTTP_400_BAD_REQUEST)
         # Gap round c: Decimal("NaN")/Infinity parse fine and != 0, then
         # exploded at the DB (500); an unbounded delta overflowed the
         # max_digits=12 field the same way. Refuse cleanly, and keep the
@@ -25409,27 +25997,26 @@ class OwnerDishRecipeView(APIView):
         return Response(RecipeLineSerializer(qs, many=True).data)
 
     def post(self, request, dish_id):
+        # Next94 A (next93 residual): quantity was
+        # Decimal(str()) -- respelled text and silent sub-3dp
+        # rounding -- and its bound (999999999.999) exceeded
+        # the field (max_digits=10, dp=3), so a huge quantity
+        # overflowed at the DB; ingredient pk was raw (True
+        # read as 1, "1_0" as 10). Plain exact quantity and
+        # plain pk only, refused before any lookup.
+        _data = request.data if isinstance(request.data, dict) else {}
+        quantity = _plain_quantity(_data.get("quantity", 0))
+        if quantity is None:
+            return Response({"detail": "Invalid quantity."}, status=status.HTTP_400_BAD_REQUEST)
+        if quantity <= Decimal("0") or quantity > Decimal("9999999.999"):
+            return Response({"detail": "Quantity must be a positive finite number."}, status=status.HTTP_400_BAD_REQUEST)
+        ingredient_id = _plain_pk(_data.get("ingredient"))
+        if ingredient_id is None:
+            return Response({"detail": "Invalid ingredient."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             dish = Dish.objects.get(pk=dish_id)
         except Dish.DoesNotExist:
             return Response({"detail": "Dish not found."}, status=status.HTTP_404_NOT_FOUND)
-        ingredient_id = request.data.get("ingredient")
-        _raw_qty = request.data.get("quantity", 0)
-        if isinstance(_raw_qty, bool) or (
-                isinstance(_raw_qty, str)
-                and not re.fullmatch(
-                    r"[+-]?[0-9]+(\.[0-9]+)?", _raw_qty.strip())):
-            # Heavy49 B: exponent/shorthand quantity too.
-            return Response({"detail": "Invalid quantity."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            quantity = Decimal(str(_raw_qty))
-        except Exception:
-            return Response({"detail": "Invalid quantity."}, status=status.HTTP_400_BAD_REQUEST)
-        # NaN comparison raises InvalidOperation (500); bound to the field.
-        # Heavy45 B: quantity is 3dp -- a sub-0.001 value was
-        # silently DB-rounded (0.0001 stored as 0.000).
-        if not quantity.is_finite() or quantity <= Decimal("0") or quantity > Decimal("999999999.999") or quantity != quantity.quantize(Decimal("0.001")):
-            return Response({"detail": "Quantity must be a positive finite number."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             ing = Ingredient.objects.get(pk=ingredient_id, is_active=True)
         except (Ingredient.DoesNotExist, TypeError, ValueError):
@@ -25831,13 +26418,33 @@ class DrawerTransactionView(APIView):
         if not isinstance(request.data, dict):
             return Response({"detail": "Request body must be an object."},
                             status=status.HTTP_400_BAD_REQUEST)
-        _bad = _bad_text_field(
-            request, "kind", "reason", "idempotency_key")
-        if _bad is not None:
-            return _bad
-        _key_raw = request.data.get("idempotency_key")
+        for _field in ("kind", "reason", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be a string.",
+                     "code": f"bad_{_field}"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        # Next86 B fresh: the cache dedup key was truncated to
+        # [:128], collapsing distinct keys sharing the prefix
+        # into one replay. Refuse overlong before any lookup.
+        _raw_idem = str(request.data.get("idempotency_key") or "")
+        if len(_raw_idem) > 128:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+        # Next91 A fresh (next90 residual): drawer reason was
+        # truncated [:200] into the audited transaction row.
+        # Refuse overlong before any lookup/mutation.
+        _raw_reason = request.data.get("reason")
+        if _raw_reason is not None and len(_raw_reason) > 200:
+            return Response(
+                {"detail": "reason must be text of 200 "
+                           "characters or fewer.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
         # Next29 B carried: reserved-prefix block (see append lane).
-        _raw_idem = str(_key_raw or "")
         if _raw_idem and _raw_idem.strip().lower().startswith((
                 "cancelcashrefund:", "cancelwalletrefund:",
                 "refundhandedback:", "voiditem:", "compitem:", "sesspay:", "markpaid:", "staffpay:")):

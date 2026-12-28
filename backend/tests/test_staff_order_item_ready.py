@@ -157,28 +157,35 @@ class StaffOrderItemReadyViewTests(SimpleTestCase):
     @patch("menu.views._can_kitchen", return_value=True)
     @patch("menu.views.Order.objects")
     @patch("menu.views.OrderItem.objects")
-    def test_string_true_coerces(self, objects_mock, order_objects_mock, _gate, _access, _broadcast):
+    def test_string_true_refused(self, objects_mock, order_objects_mock, _gate, _access, _broadcast):
+        # Next87 A: ready is a real boolean only (FE sends one);
+        # string spellings no longer coerce.
         item = self._item(is_ready=False)
         self._set(objects_mock, item)
         self._set_relocked_item(objects_mock, item)
         self._set_locked_order(order_objects_mock, self._order())
 
         resp = self.view(self._patch({"ready": "true"}), item_id=11)
-        self.assertTrue(resp.data["is_ready"])
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "bad_ready")
+        self.assertFalse(item.is_ready)
 
     @patch("menu.views._broadcast_order_change")
     @patch("menu.views._can_access_order", return_value=True)
     @patch("menu.views._can_kitchen", return_value=True)
     @patch("menu.views.Order.objects")
     @patch("menu.views.OrderItem.objects")
-    def test_string_zero_coerces_false(self, objects_mock, order_objects_mock, _gate, _access, _broadcast):
+    def test_string_zero_refused(self, objects_mock, order_objects_mock, _gate, _access, _broadcast):
+        # Next87 A: see test_string_true_refused.
         item = self._item(is_ready=True)
         self._set(objects_mock, item)
         self._set_relocked_item(objects_mock, item)
         self._set_locked_order(order_objects_mock, self._order())
 
         resp = self.view(self._patch({"ready": "0"}), item_id=11)
-        self.assertFalse(resp.data["is_ready"])
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.data["code"], "bad_ready")
+        self.assertTrue(item.is_ready)
 
     @patch("menu.views._broadcast_order_change", side_effect=RuntimeError("ws down"))
     @patch("menu.views._can_access_order", return_value=True)

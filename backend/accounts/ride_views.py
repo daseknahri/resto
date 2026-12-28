@@ -481,17 +481,24 @@ class RideCreateView(APIView):
             # Next6-C: non-string identity fields are refused, never
             # str()-coerced (a dict/list repr became the recipient name
             # and an SMS target).
-            for _field in ("recipient_name", "recipient_phone",
-                           "package_note"):
+            # Next90 C fresh: overlong package text was
+            # truncated [:80]/[:50]/[:200] -- a cut phone
+            # could text a wrong number. Column cap only,
+            # refused before any lookup/mutation.
+            for _field, _cap in (("recipient_name", 80),
+                                 ("recipient_phone", 50),
+                                 ("package_note", 200)):
                 _raw_field = request.data.get(_field)
-                if _raw_field is not None and not isinstance(
-                        _raw_field, str):
+                if _raw_field is not None and (
+                        not isinstance(_raw_field, str)
+                        or len(_raw_field) > _cap):
                     return Response(
-                        {"detail": f"{_field} must be a string.",
+                        {"detail": f"{_field} must be text of "
+                                   f"{_cap} characters or fewer.",
                          "code": f"bad_{_field}"},
                         status=status.HTTP_400_BAD_REQUEST)
-            recipient_name = str(request.data.get("recipient_name") or "").strip()[:80]
-            recipient_phone = str(request.data.get("recipient_phone") or "").strip()[:50]
+            recipient_name = (request.data.get("recipient_name") or "").strip()
+            recipient_phone = (request.data.get("recipient_phone") or "").strip()
             if not recipient_name:
                 return Response(
                     {"detail": "recipient_name is required for package trips.", "code": "missing_field"},
@@ -512,13 +519,23 @@ class RideCreateView(APIView):
                      "code": "bad_recipient_phone"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            package_note = str(request.data.get("package_note") or "").strip()[:200]
+            package_note = (request.data.get("package_note") or "").strip()
 
         # Parse optional scheduled_for
         scheduled_for = None
         raw_sf = request.data.get("scheduled_for")
+        # Next91 C fresh (next90 residual): scheduled_for was
+        # str()-coerced before parse, and falsy garbage
+        # (0/False/[]) silently read as an immediate trip.
+        # Real text only; absent/null/empty stays immediate.
+        if raw_sf is not None and raw_sf != "" \
+                and not isinstance(raw_sf, str):
+            return Response(
+                {"detail": "scheduled_for must be a valid ISO 8601 datetime.", "code": "bad_scheduled_for"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if raw_sf:
-            dt = parse_datetime(str(raw_sf))
+            dt = parse_datetime(raw_sf)
             if dt is None:
                 return Response(
                     {"detail": "scheduled_for must be a valid ISO 8601 datetime.", "code": "bad_scheduled_for"},
@@ -561,9 +578,15 @@ class RideCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST)
         for _addr_field in ("pickup_address", "dropoff_address"):
             _raw_addr = request.data.get(_addr_field)
-            if _raw_addr is not None and not isinstance(_raw_addr, str):
+            # Next91 C fresh (next90 residual): overlong
+            # address was truncated [:255] at create -- the
+            # driver got a cut address. Column cap only.
+            if _raw_addr is not None and (
+                    not isinstance(_raw_addr, str)
+                    or len(_raw_addr) > 255):
                 return Response(
-                    {"detail": f"{_addr_field} must be a string.",
+                    {"detail": f"{_addr_field} must be text of "
+                               f"255 characters or fewer.",
                      "code": f"bad_{_addr_field}"},
                     status=status.HTTP_400_BAD_REQUEST)
 
@@ -629,8 +652,8 @@ class RideCreateView(APIView):
                 pickup_lng=float(request.data["pickup_lng"]),
                 dropoff_lat=float(request.data["dropoff_lat"]),
                 dropoff_lng=float(request.data["dropoff_lng"]),
-                pickup_address=str(request.data.get("pickup_address") or "")[:255],
-                dropoff_address=str(request.data.get("dropoff_address") or "")[:255],
+                pickup_address=request.data.get("pickup_address") or "",
+                dropoff_address=request.data.get("dropoff_address") or "",
                 distance_km=result["distance_km"],
                 fare=fare,
                 payment_method=payment_method,
@@ -880,13 +903,21 @@ class RideTipView(APIView):
             # Gap 15 Dec: quantize inside the try — NaN/Infinity/1e999
             # parse as Decimal but quantize raises InvalidOperation,
             # which previously escaped as a 500 on a money endpoint.
-            # Heavy46 integrate union: next66-B plain-decimal-text
-            # guard (respelled string amounts -- underscore, exponent,
-            # Arabic-Indic/fullwidth digits -- refuse; JSON numbers
-            # unchanged) AND heavy27-B parse_cent_exact_amount
-            # (bool/non-finite/sub-cent refuse, never rounded up to
-            # a cent the rider never agreed to pay). Strict superset
-            # of both lanes; plain over-cap still amount_too_large.
+            # Next92 C fresh (next91 residual): non-number
+            # types were str()-reinterpreted by the Decimal
+            # lane below (fail-closed, but implicit). Plain
+            # text / JSON number only, explicitly.
+            if isinstance(request.data.get("amount"), bool) \
+                    or not isinstance(
+                        request.data.get("amount"),
+                        (str, int, float)):
+                raise ValueError("non-number amount")
+            # Next66 B carried (next65 residual): Decimal(str(...))
+            # coerced respelled text -- underscore (1_0), exponent
+            # (1e1), Arabic-Indic/fullwidth digits -- debiting the
+            # rider an amount never typed in plain form. Plain
+            # decimal text only for string amounts; JSON numbers
+            # unchanged.
             _raw_amount = request.data.get("amount", "")
             if isinstance(_raw_amount, str):
                 # Heavy48 B: ".5"/"10." shorthand too (parse_cent_
@@ -1324,6 +1355,24 @@ class DriverRideStatusView(APIView):
     def post(self, request, ride_id, *args, **kwargs):
         if (gate := _vertical_gate(None)) is not None:
             return gate
+
+        # Next90 C fresh (next89 residual): ride-door
+        # gps_override_reason / override_reason were read
+        # through _override_text, which truncates [:300] and
+        # ignores non-text -- an overlong reason passed the
+        # GPS gate cut, a list counted as no override. Real
+        # text within cap only, refused before any lookup.
+        for _override_key in ("gps_override_reason",
+                              "override_reason"):
+            _raw_override = request.data.get(_override_key)
+            if _raw_override is not None and (
+                    not isinstance(_raw_override, str)
+                    or len(_raw_override) > 300):
+                return Response(
+                    {"detail": f"{_override_key} must be text "
+                               "of 300 characters or fewer.",
+                     "code": f"bad_{_override_key}"},
+                    status=status.HTTP_400_BAD_REQUEST)
 
         customer_id = session_customer_id(request.session)
         if customer_id is None:
@@ -2176,32 +2225,52 @@ class AdminRideListView(APIView):
         from sales.audit import log_admin_action
         from sales.models import AdminAuditLog
 
+        # Next96 B (next95 residual): ?status= was stripped,
+        # so a padded value passed, and the PII audit log was
+        # written before the garbage check. Exact enum text
+        # only, refused before audit/query; absent/empty
+        # keeps the unfiltered list.
+        status_filter = request.query_params.get("status") or ""
+        if status_filter and status_filter not in (
+                "scheduled", "searching", "accepted", "arrived",
+                "in_progress", "completed", "cancelled"):
+            return Response(
+                {"detail": "Invalid status filter."},
+                status=status.HTTP_400_BAD_REQUEST)
+
         log_admin_action(
             action=AdminAuditLog.Actions.RIDE_PII_VIEWED,
             request=request,
             target_repr="admin:ride_list",
-            metadata={"filter": request.query_params.get("status", "")},
+            metadata={"filter": status_filter},
         )
 
         qs = RideRequest.objects.select_related("rider", "driver").order_by("-created_at")
-        status_filter = request.query_params.get("status", "").strip()
         if status_filter:
-            valid_statuses = [s.value for s in RideRequest.Status]
-            if status_filter not in valid_statuses:
-                return Response(
-                    {"detail": f"Invalid status '{status_filter}'. Valid values: {valid_statuses}"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
             qs = qs.filter(status=status_filter)
-        try:
-            page = min(1000, max(1, int(request.query_params.get("page", 1))))
-        except (TypeError, ValueError):
-            page = 1
-        try:
-            page_size = int(request.query_params.get("page_size", 50))
-        except (TypeError, ValueError):
-            page_size = 50
-        page_size = min(200, max(1, page_size))
+        # Next100 B: page fallback is pinned deliberate
+        # (test_bad_page_falls_back_to_page_1) and stays --
+        # but int() respelling ("1_0" -> 10) reads as
+        # garbage/default now, never a coerced page.
+        def _plain_or_default(_raw, _default):
+            if isinstance(_raw, bool):
+                return _default
+            if isinstance(_raw, int):
+                return _raw
+            if not isinstance(_raw, str) or not _raw:
+                return _default
+            _body = _raw[1:] if _raw.startswith("-") else _raw
+            if not _raw.isascii() or not _body.isdigit():
+                return _default
+            if len(_body) > 18:
+                return -1000000 if _raw.startswith("-") \
+                    else 1000000
+            return int(_raw)
+
+        page = min(1000, max(1, _plain_or_default(
+            request.query_params.get("page"), 1)))
+        page_size = min(200, max(1, _plain_or_default(
+            request.query_params.get("page_size"), 50)))
         total = qs.count()
         rides = qs[(page - 1) * page_size: page * page_size]
 

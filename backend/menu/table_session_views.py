@@ -59,6 +59,58 @@ def _parse_pay_amount(raw_amount):
     return amount
 
 
+def _strict_idempotency_key(request):
+    """Next84 B fresh (next83 residual): both table-session pay
+    doors str()-coerced the client key and truncated it to 96
+    before pay_session lookup/store, so distinct keys sharing a
+    96-char prefix collapsed into one replay lane on a money door
+    (checkout/staff/owner doors already refuse overlong/non-string
+    hard). Refuse non-string/overlong hard, before pay_session.
+    Returns (key, error_response)."""
+    raw = request.data.get("idempotency_key")
+    if raw is not None and (not isinstance(raw, str)
+                            or len(raw) > 96):
+        return None, Response(
+            {"detail": "idempotency_key must be text of 96 "
+                       "characters or fewer.",
+             "code": "bad_idempotency_key"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return raw or None, None
+
+
+def _bad_text(request, field, cap=None):
+    """Next91 B fresh (next90 residual): table-session text
+    lanes str()-coerced garbage (a list reason/note stored as
+    "['x']") and overlong note/split_key truncated in the
+    service or overflowed the column. Real text within cap
+    only; returns the 400 Response or None."""
+    raw = request.data.get(field)
+    if raw is not None and (not isinstance(raw, str)
+                            or (cap is not None and len(raw) > cap)):
+        detail = (f"{field} must be text of {cap} characters "
+                  f"or fewer." if cap is not None
+                  else f"{field} must be text.")
+        return Response({"detail": detail, "code": f"bad_{field}"},
+                        status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
+def _plain_pk(raw):
+    """Next92 B fresh (next91 residual): merge/move raw pk
+    lanes -- True merged into session 1, "1_0" into 10, and
+    garbage text/list 500d in the pk lookup. Plain positive
+    pk only (int or digit text); None for anything else,
+    including absent/null/empty."""
+    if isinstance(raw, str) and raw.strip().isascii() \
+            and raw.strip().isdigit():
+        raw = int(raw.strip())
+    if isinstance(raw, int) and not isinstance(raw, bool) \
+            and raw > 0:
+        return raw
+    return None
+
+
 def _err(exc: svc.SessionError):
     return Response({"detail": exc.detail, "code": exc.code}, status=exc.http_status)
 
@@ -268,13 +320,17 @@ class StaffRoundConfirmView(APIView):
         if order is None:
             return Response({"detail": "Order not found.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
+        if self.action != "confirm":
+            _bad = _bad_text(request, "reason", 300)
+            if _bad is not None:
+                return _bad
         try:
             if self.action == "confirm":
                 svc.confirm_round(order, waiter_user_id=request.user.id)
             else:
                 svc.reject_round(
                     order, waiter_user_id=request.user.id,
-                    reason=str(request.data.get("reason") or ""),
+                    reason=request.data.get("reason") or "",
                     tenant_id=getattr(getattr(request, "tenant", None), "id", None))
         except svc.SessionError as exc:
             return _err(exc)
@@ -330,16 +386,29 @@ class StaffTableSessionActionView(APIView):
                         {"detail": "Manager PIN/permission required.",
                          "code": "manager_required"},
                         status=status.HTTP_403_FORBIDDEN)
+                for _field, _cap in (("reason", 300), ("note", 300)):
+                    _bad = _bad_text(request, _field, _cap)
+                    if _bad is not None:
+                        return _bad
                 session = svc.force_close(
                     session, manager_user_id=user.id,
-                    reason=str(request.data.get("reason") or ""),
-                    note=str(request.data.get("note") or ""),
+                    reason=request.data.get("reason") or "",
+                    note=request.data.get("note") or "",
                     tenant_id=getattr(
                         getattr(request, "tenant", None), "id", None),
                 )
             elif action == "merge":
-                target_id = _valid_pk(request.data.get("target_session_id"))
-                target = _get_session(target_id) if target_id else None
+                _raw_target = request.data.get("target_session_id")
+                if _raw_target is None or _raw_target == "":
+                    return _not_found()
+                _target_id = _plain_pk(_raw_target)
+                if _target_id is None:
+                    return Response(
+                        {"detail": "target_session_id must be "
+                                   "a positive whole number.",
+                         "code": "bad_target_session_id"},
+                        status=status.HTTP_400_BAD_REQUEST)
+                target = _get_session(_target_id)
                 if target is None:
                     return _not_found()
                 # P0-5: merge TARGET section+branch checked too — bills,
@@ -350,11 +419,20 @@ class StaffTableSessionActionView(APIView):
                     return denied
                 session = svc.merge_sessions(session, target)
             elif action == "move":
-                move_table_id = _valid_pk(request.data.get("table_id"))
+                _raw_table = request.data.get("table_id")
+                if _raw_table is None or _raw_table == "":
+                    return Response({"detail": "Table not found.", "code": "not_found"},
+                                    status=status.HTTP_404_NOT_FOUND)
+                _table_id = _plain_pk(_raw_table)
+                if _table_id is None:
+                    return Response(
+                        {"detail": "table_id must be a "
+                                   "positive whole number.",
+                         "code": "bad_table_id"},
+                        status=status.HTTP_400_BAD_REQUEST)
                 table = (TableLink.objects.filter(
-                    pk=move_table_id, is_active=True)
-                    .select_related("section").first()
-                    if move_table_id else None)
+                    pk=_table_id, is_active=True)
+                    .select_related("section").first())
                 if table is None:
                     return Response({"detail": "Table not found.", "code": "not_found"},
                                     status=status.HTTP_404_NOT_FOUND)
@@ -382,6 +460,18 @@ class StaffTableSessionSplitView(APIView):
         denied = _staff_gate(request, clock_in=False)
         if denied:
             return denied
+        # Next92 B fresh (next91 residual): mode was
+        # str()-coerced and falsy garbage silently read as
+        # "seat". Real text only, refused before lookup;
+        # absent/null/empty keeps the seat default, unknown
+        # text keeps the service error below.
+        _raw_mode = data.get("mode")
+        if _raw_mode is not None and _raw_mode != "" \
+                and not isinstance(_raw_mode, str):
+            return Response(
+                {"detail": "mode must be text.",
+                 "code": "bad_mode"},
+                status=status.HTTP_400_BAD_REQUEST)
         session = _get_session(session_id)
         if session is None:
             return _not_found()
@@ -439,7 +529,13 @@ class StaffTableSessionPayView(APIView):
         denied = _table_denied(request, session.table)
         if denied:
             return denied
-        if str(request.data.get("method") or "").lower() == "wallet":
+        for _field, _cap in (("method", None),
+                             ("split_mode", None),
+                             ("split_key", 80), ("note", 120)):
+            _bad = _bad_text(request, _field, _cap)
+            if _bad is not None:
+                return _bad
+        if (request.data.get("method") or "").lower() == "wallet":
             # Staff must never debit a wallet by customer_id alone (no
             # customer consent proof). Signed guest pays from their phone;
             # waiter takes cash/card.
@@ -457,21 +553,24 @@ class StaffTableSessionPayView(APIView):
                 return Response({"detail": "amount must be a decimal.",
                                  "code": "bad_amount"},
                                 status=status.HTTP_400_BAD_REQUEST)
+        _idem_key, _idem_err = _strict_idempotency_key(request)
+        if _idem_err is not None:
+            return _idem_err
         try:
             payment, _after = svc.pay_session(
                 session,
-                method=str(request.data.get("method") or "").lower(),
+                method=(request.data.get("method") or "").lower(),
                 amount=amount,
-                split_mode=str(request.data.get("split_mode") or "full"),
-                split_key=str(request.data.get("split_key") or ""),
+                split_mode=request.data.get("split_mode") or "full",
+                split_key=request.data.get("split_key") or "",
                 item_ids=request.data.get("item_ids"),
                 shares=request.data.get("shares"),
                 customer_id=None,
                 recorded_by_user_id=request.user.id,
                 recorded_by_name=getattr(request.user, "name", "") or "",
-                idempotency_key=str(request.data.get("idempotency_key") or "") or None,
+                idempotency_key=_idem_key,
                 tenant_id=getattr(getattr(request, "tenant", None), "id", None),
-                note=str(request.data.get("note") or ""),
+                note=request.data.get("note") or "",
             )
         except svc.SessionError as exc:
             return _err(exc)
@@ -654,6 +753,12 @@ class GuestTableSessionActionView(APIView):
         if action not in ("ask-bill", "pay-wallet"):
             return Response({"detail": "Unknown action.", "code": "bad_action"},
                             status=status.HTTP_400_BAD_REQUEST)
+        if action == "pay-wallet":
+            for _field, _cap in (("split_mode", None),
+                                 ("split_key", 80)):
+                _bad = _bad_text(request, _field, _cap)
+                if _bad is not None:
+                    return _bad
         table = TableLink.objects.filter(slug=table_slug, is_active=True).first()
         session = svc.live_session_for_table(table.pk) if table else None
         customer = customer_or_none(request)
@@ -684,16 +789,19 @@ class GuestTableSessionActionView(APIView):
                 request, "split_mode", "split_key", "idempotency_key")
             if _bad is not None:
                 return _bad
+            _idem_key, _idem_err = _strict_idempotency_key(request)
+            if _idem_err is not None:
+                return _idem_err
             raw_amount = request.data.get("amount")
             amount = _parse_pay_amount(raw_amount)
             payment, _ = svc.pay_session(
                 session, method="wallet", amount=amount,
-                split_mode=str(request.data.get("split_mode") or "full"),
-                split_key=str(request.data.get("split_key") or ""),
+                split_mode=request.data.get("split_mode") or "full",
+                split_key=request.data.get("split_key") or "",
                 item_ids=request.data.get("item_ids"),
                 shares=request.data.get("shares"),
                 customer_id=customer.pk,
-                idempotency_key=str(request.data.get("idempotency_key") or "") or None,
+                idempotency_key=_idem_key,
                 tenant_id=getattr(getattr(request, "tenant", None), "id", None),
             )
             session.refresh_from_db()

@@ -411,12 +411,15 @@ class TestCashTopup(_SettlementDBBase):
         # original receipt as if the new amount had been recorded.
         cust = self._customer()
         self._link(cust)
+        ref = self._receipt_ref()
         r1 = self._post_cash(
-            self._cash_body(amount="100.00", idempotency_key="k-replay-2")
+            self._cash_body(amount="100.00", idempotency_key="k-replay-2",
+                            receipt_reference=ref)
         )
         self.assertEqual(r1.status_code, status.HTTP_201_CREATED, r1.data)
         r2 = self._post_cash(
-            self._cash_body(amount="150.00", idempotency_key="k-replay-2")
+            self._cash_body(amount="150.00", idempotency_key="k-replay-2",
+                            receipt_reference=ref)
         )
         self.assertEqual(r2.status_code, status.HTTP_409_CONFLICT, r2.data)
         self.assertEqual(r2.data.get("code"), "idempotency_mismatch")

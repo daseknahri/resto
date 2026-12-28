@@ -49,6 +49,20 @@ class _StrictIdField(serializers.IntegerField):
         return super().to_internal_value(data)
 
 
+class _StrictBoolField(serializers.BooleanField):
+    """Next83 A fresh (next82 residual): the writable sales booleans
+    went through DRF BooleanField coercion, so "false"/"true"/0/1/
+    "0"/"1" respelled the flag -- a bulk reminder could silently
+    widen/narrow its audience and a plan feature flag could flip on
+    a string never typed as a boolean (HappyHour is_active already
+    requires a real boolean). Real booleans only."""
+
+    def to_internal_value(self, data):
+        if not isinstance(data, bool):
+            self.fail("invalid")
+        return data
+
+
 def validate_reservation_booked_for(value):
     """Reservation time sanity (only runs when a booking time is supplied — plain
     acquisition leads have no booked_for). Stops past-dated and absurd-horizon bookings
@@ -179,6 +193,38 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
 
     def validate_booked_for(self, value):
         return validate_reservation_booked_for(value)
+
+    def validate_name(self, value):
+        # Next104 A residual: the lead-create / provision name
+        # lane trimmed edges only, so control characters inside
+        # the name were stored verbatim -- an internal newline
+        # lands in the customer-facing lead name and a NUL byte
+        # crashes Lead creation on Postgres. Signup names got
+        # this belt in next103 A; the lead name missed it.
+        # Plain text only; the edge-trim house shape stays.
+        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+            raise serializers.ValidationError(
+                "Name must be plain text.")
+        return value
+
+    def validate_source(self, value):
+        # Next105 A residual: source/phone stored control
+        # characters verbatim (the name lane got this belt in
+        # next104 A) -- an internal newline lands in the
+        # customer-facing source/phone and a NUL byte crashes
+        # Lead creation on Postgres. Plain text only; the
+        # edge-trim house shape stays. (OwnerReservation
+        # Serializer is read-only on every field: no write lane.)
+        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+            raise serializers.ValidationError(
+                "Source must be plain text.")
+        return value
+
+    def validate_phone(self, value):
+        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+            raise serializers.ValidationError(
+                "Phone must be plain text.")
+        return value
 
     def validate(self, attrs):
         if attrs.get("hp"):

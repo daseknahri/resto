@@ -159,7 +159,43 @@ def _strict_text_value(data, key, limit):
         return None, Response(
             {"detail": f"{key} must be a string.", "code": f"bad_{key}"},
             status=status.HTTP_400_BAD_REQUEST)
-    return raw.strip()[:limit], None
+    # Next88 B fresh (next87 residual): overlong text truncated
+    # to the cap -- name/label/message stored as different text,
+    # an overlong password cut before check/set. Refuse instead;
+    # exact caps still pass.
+    text = raw.strip()
+    if len(text) > limit:
+        return None, Response(
+            {"detail": f"{key} must be {limit} characters "
+                       "or fewer.",
+             "code": f"bad_{key}"},
+            status=status.HTTP_400_BAD_REQUEST)
+    return text, None
+
+
+def _strict_capped_text(data, key, limit, default=""):
+    """Next87 B fresh (next86 residual): money-door note/
+    reference text was truncated to the column cap -- distinct
+    references sharing the prefix collapsed into one server-
+    fingerprint / receipt-uniqueness lane, notes stored as
+    text never typed. Real text within the cap only; absent/
+    null/blank keeps the door's default, as before."""
+    raw = data.get(key)
+    if raw is None:
+        return default, None
+    if not isinstance(raw, str):
+        return None, Response(
+            {"detail": f"{key} must be text.",
+             "code": f"bad_{key}"},
+            status=status.HTTP_400_BAD_REQUEST)
+    text = raw.strip()
+    if len(text) > limit:
+        return None, Response(
+            {"detail": f"{key} must be {limit} characters "
+                       "or fewer.",
+             "code": f"bad_{key}"},
+            status=status.HTTP_400_BAD_REQUEST)
+    return text or default, None
 
 
 def _bad_text_field(request, *fields):
@@ -343,15 +379,21 @@ def _strict_bool_value(raw, default=False):
 
 
 def _strict_positive_id(raw):
+    # Next103 B residual: digit strings were strip/int()-
+    # canonicalised (" 7 ", "007" -> 7) at every money/identity
+    # door using this helper, while default_address_id went
+    # plain-canonical in next102 B. Plain canonical form only:
+    # a positive int in column range or its exact digit
+    # spelling (no padding, no leading zeros, bounded length).
     if isinstance(raw, bool):
         return None
     if isinstance(raw, int):
         return raw if 0 < raw <= 9223372036854775807 else None
     if isinstance(raw, str):
-        text = raw.strip()
-        if text and len(text) <= 19 and text.isascii() and text.isdigit():
-            value = int(text)
-            return value if 0 < value <= 9223372036854775807 else None
+        if (raw[:1] in "123456789" and len(raw) <= 19
+                and raw.isascii() and raw.isdigit()):
+            value = int(raw)
+            return value if value <= 9223372036854775807 else None
     return None
 
 
@@ -1700,7 +1742,11 @@ class CustomerServiceProfilesView(APIView):
         _raw_vertical = request.data.get("vertical")
         if _raw_vertical is not None and not isinstance(_raw_vertical, str):
             return Response({"detail": "Invalid vertical."}, status=status.HTTP_400_BAD_REQUEST)
-        vertical = (_raw_vertical or "").strip().lower()
+        # Next101 B fresh: a respelled vertical was strip/
+        # lower-coerced into mutating that profile's notify
+        # flags (a write door). Exact vertical text only;
+        # the wallet/marketplace read fallbacks stay pinned.
+        vertical = _raw_vertical or ""
         if vertical not in ALL_VERTICALS:
             return Response({"detail": "Invalid vertical."}, status=status.HTTP_400_BAD_REQUEST)
         for _key in ("notify_updates", "notify_promotions"):
@@ -1710,16 +1756,39 @@ class CustomerServiceProfilesView(APIView):
                     status=status.HTTP_400_BAD_REQUEST)
         if "default_address_id" in request.data:
             _addr = request.data.get("default_address_id")
-            if _addr and (isinstance(_addr, bool)
-                          or not (isinstance(_addr, int)
-                                  or (isinstance(_addr, str)
-                                      and _addr.strip().isdigit()
-                                      and _addr.strip().isascii()
-                                      # Heavy36-D: >4300-digit id
-                                      # crashed int() below (500).
-                                      and len(_addr.strip()) <= 19))
-                          or not 1 <= int(_addr) <= 9223372036854775807):
+            # Next102 B residual: a digit-string id was strip/
+            # int()-canonicalised (" 7 ", "007" -> address 7)
+            # and a huge id passed into the ORM lookup. Plain
+            # canonical form only -- a positive int in column
+            # range or its exact digit spelling; clearing
+            # stays None / 0 / "" (False is garbage, next12).
+            _addr_ok = (
+                _addr is None or _addr == ""
+                or (type(_addr) is int
+                    and 0 <= _addr <= 9223372036854775807)
+                or (isinstance(_addr, str)
+                    and _addr[:1] in "123456789"
+                    and len(_addr) <= 19
+                    and _addr.isascii() and _addr.isdigit()
+                    and int(_addr) <= 9223372036854775807))
+            if not _addr_ok:
                 return Response({"detail": "Address not found."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Next103 B residual: the ownership 400 landed AFTER
+        # get_or_create wrote the profile row, so a rejected
+        # PATCH still flipped the profile to customized.
+        # Judge ownership before any write; a 400 writes
+        # nothing (the shape gate above already bounded the id).
+        _owned_addr_id = None
+        if "default_address_id" in request.data:
+            _raw_addr = request.data.get("default_address_id")
+            if _raw_addr:
+                _owned_addr_id = int(_raw_addr)
+                from .models import SavedAddress
+                if not SavedAddress.objects.filter(
+                        id=_owned_addr_id,
+                        customer_id=customer_id).exists():
+                    return Response({"detail": "Address not found."}, status=status.HTTP_400_BAD_REQUEST)
 
         profile = CustomerServiceProfile.get_or_create_for(customer_id, vertical)
         fields = []
@@ -1730,23 +1799,11 @@ class CustomerServiceProfilesView(APIView):
         # Per-service default address — must belong to THIS customer (IDOR guard);
         # a falsy value clears it.
         if "default_address_id" in request.data:
-            addr_id = request.data.get("default_address_id")
-            if not addr_id:
+            if _owned_addr_id is None:
                 profile.default_address = None
-                fields.append("default_address")
             else:
-                # Coerce before the ORM filter — a non-numeric id would raise ValueError
-                # ("Field 'id' expected a number") on an IntegerField lookup, escaping as a 500.
-                try:
-                    addr_id = int(addr_id)
-                except (TypeError, ValueError):
-                    return Response({"detail": "Address not found."}, status=status.HTTP_400_BAD_REQUEST)
-                from .models import SavedAddress
-                if SavedAddress.objects.filter(id=addr_id, customer_id=customer_id).exists():
-                    profile.default_address_id = addr_id
-                    fields.append("default_address")
-                else:
-                    return Response({"detail": "Address not found."}, status=status.HTTP_400_BAD_REQUEST)
+                profile.default_address_id = _owned_addr_id
+            fields.append("default_address")
         if fields:
             profile.save(update_fields=fields + ["updated_at"])
         return Response({
@@ -1956,11 +2013,18 @@ class CustomerGoogleAuthView(APIView):
             )
 
         google_sub = payload["sub"]
-        # Heavy45-D: email identity is lowercase everywhere else
-        # (email OTP lowercases); a mixed-case Google email stored
-        # verbatim split the identity into two rows.
-        email = payload.get("email", "").strip().lower()
-        name = payload.get("name", "").strip()[:80]
+        email = payload.get("email", "").strip().lower()  # Heavy45-D identity
+        # Next105 B residual: the provider name was silently
+        # truncated strip()[:80] to a name never typed (the
+        # profile name lane refuses overlong, next104 B).
+        # Refusing sign-in would lock the customer out over a
+        # provider field they do not control, so an overlong
+        # or control-character provider name is treated as
+        # absent -- never truncated, never stored.
+        name = payload.get("name", "").strip()
+        if len(name) > 80 or any(
+                ord(_c) < 32 or ord(_c) == 127 for _c in name):
+            name = ""
 
         # 1. Find by google_sub (returning user)
         customer = Customer.objects.filter(google_sub=google_sub).first()
@@ -2051,11 +2115,18 @@ class CustomerOrdersView(APIView):
         from menu.models import Order
         from menu.views import _customer_can_cancel
 
+        # Next100 B (next99 residual): garbage page silently
+        # fell back to page 1 and int() respelled paging
+        # ("1_0" -> 10), duplicating load-more rows; a huge
+        # plain page overflowed the DB OFFSET. Plain-int
+        # belt + 1000 cap (next99 B admin shape); absent/
+        # empty keeps page 1, plain out-of-range clamps.
+        _belt = _own_page_belt(request)
+        if _belt is not None:
+            return _belt
         PAGE_SIZE = 20
-        try:
-            page = min(1000, max(1, int(request.query_params.get("page", 1))))
-        except (ValueError, TypeError):
-            page = 1
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
         offset = (page - 1) * PAGE_SIZE
         # Fetch one extra to detect whether a further page exists.
         orders = list(
@@ -2180,11 +2251,13 @@ class CustomerMarketplaceOrdersView(APIView):
             business_type_for_vertical,
             business_types_for_tenant_ids,
         )
+        # Next100 B (next99 residual): see CustomerOrdersView.
+        _belt = _own_page_belt(request)
+        if _belt is not None:
+            return _belt
         PAGE_SIZE = 20
-        try:
-            page = min(1000, max(1, int(request.query_params.get("page", 1))))
-        except (ValueError, TypeError):
-            page = 1
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
         offset = (page - 1) * PAGE_SIZE
         qs = CustomerOrderRef.objects.filter(customer_id=customer_id)
         # P3: optional per-service scoping. An invalid/blank vertical is ignored
@@ -2297,6 +2370,36 @@ class CustomerClaimOrderView(APIView):
                 {"detail": "order_number is too long.", "code": "bad_order_number"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # Next93 B fresh: a non-string restaurant slug
+        # crashed .strip() as a 500 and order_number was
+        # str()-coerced/truncated [:20], so a number or an
+        # overlong value sharing a 20-char prefix could
+        # claim that order. Real text within cap only,
+        # refused before any lookup/mutation.
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object.",
+                 "code": "bad_body"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _raw_slug = (request.data.get("restaurant")
+                     or request.data.get("tenant_slug"))
+        if _raw_slug is not None and not isinstance(
+                _raw_slug, str):
+            return Response(
+                {"detail": "restaurant must be text.",
+                 "code": "bad_restaurant"},
+                status=status.HTTP_400_BAD_REQUEST)
+        restaurant_slug = (_raw_slug or "").strip().lower()
+        _raw_order_number = request.data.get("order_number")
+        if _raw_order_number is not None and (
+                not isinstance(_raw_order_number, str)
+                or len(_raw_order_number.strip()) > 20):
+            return Response(
+                {"detail": "order_number must be text of 20 "
+                           "characters or fewer.",
+                 "code": "bad_order_number"},
+                status=status.HTTP_400_BAD_REQUEST)
+        order_number = (_raw_order_number or "").strip()
         if not restaurant_slug or not order_number:
             return Response(
                 {"detail": "restaurant and order_number are required.", "code": "missing_fields"},
@@ -2361,7 +2464,18 @@ class CustomerBusinessesView(APIView):
         if customer is None:
             return Response({"detail": "Authentication required."}, status=status.HTTP_401_UNAUTHORIZED)
 
-        vertical_q = (request.query_params.get("vertical") or "").strip()
+        # Next101 B fresh: ?vertical= here was strip-only
+        # with no validation -- "FOOD"/garbage silently read
+        # as an empty business list while padded " food "
+        # scoped. Own-data exact-or-400 (next99/100 B shape);
+        # absent/empty stays unscoped. The documented P3
+        # wallet/marketplace-orders fallback stays pinned.
+        from .verticals import ALL_VERTICALS
+        vertical_q = request.query_params.get("vertical") or ""
+        if vertical_q and vertical_q not in ALL_VERTICALS:
+            return Response(
+                {"detail": "Invalid vertical."},
+                status=status.HTTP_400_BAD_REQUEST)
 
         businesses = {}
         # Ordered-from businesses. Most-recent first so the first row seen per tenant carries
@@ -2781,24 +2895,92 @@ class CustomerProfileUpdateView(APIView):
                          "code": "invalid_email"},
                         status=status.HTTP_400_BAD_REQUEST)
 
+        # Next104 B residual: an overlong profile name was
+        # silently truncated strip()[:80] to a name never typed
+        # (the profile email lane refuses overlong, next78 B).
+        # Refuse overlong rather than truncate, before any
+        # field mutation; exact 80 passes, blank stays ignored.
+        _posted_name = (request.data.get("name") or "").strip()
+        if len(_posted_name) > 80:
+            return Response(
+                {"detail": "Name must be 80 characters or fewer.",
+                 "code": "invalid_name"},
+                status=status.HTTP_400_BAD_REQUEST)
+
+        # Next105 B residual: a non-blank invalid locale /
+        # driver_locale was silently ignored with a 200 (the
+        # strip()[:10] truncation could never land in the
+        # enum), and an invalid/respelled birthday was
+        # silently ignored the same way (int() respelling:
+        # "1990-1-1", "+1990-01-01", non-ASCII digits), so
+        # the client believed the change had landed. Hard
+        # 400 before any field mutation; exact values, padded
+        # exact (strip house shape), blank/absent (birthday
+        # blank clears) keep today's shape.
+        _posted_locale = (request.data.get("locale") or "").strip()
+        if _posted_locale and _posted_locale not in ("en", "fr", "ar"):
+            return Response(
+                {"detail": "Locale must be en, fr, or ar.",
+                 "code": "invalid_locale"},
+                status=status.HTTP_400_BAD_REQUEST)
+        _posted_driver_locale = None
+        if "driver_locale" in request.data:
+            _posted_driver_locale = (
+                request.data.get("driver_locale") or "").strip()
+            if _posted_driver_locale and _posted_driver_locale \
+                    not in ("fr", "ary", "ar", "en"):
+                return Response(
+                    {"detail": "Driver locale must be fr, ary, "
+                               "ar, or en.",
+                     "code": "invalid_driver_locale"},
+                    status=status.HTTP_400_BAD_REQUEST)
+        _posted_birthday = None
+        _clear_birthday = False
+        if "birthday" in request.data:
+            _raw_bday = (request.data.get("birthday") or "").strip()
+            if _raw_bday == "":
+                _clear_birthday = True
+            else:
+                from datetime import date as _date
+
+                _parsed_bday = None
+                if len(_raw_bday) == 10 and _raw_bday[4] == "-" \
+                        and _raw_bday[7] == "-" and all(
+                            _ch.isascii() and _ch.isdigit()
+                            for _i, _ch in enumerate(_raw_bday)
+                            if _i not in (4, 7)):
+                    try:
+                        _parsed_bday = _date(
+                            int(_raw_bday[0:4]),
+                            int(_raw_bday[5:7]),
+                            int(_raw_bday[8:10]))
+                    except ValueError:
+                        _parsed_bday = None
+                if _parsed_bday is None or not (
+                        1900 <= _parsed_bday.year
+                        <= _date.today().year):
+                    return Response(
+                        {"detail": "Birthday must be a valid "
+                                   "date (YYYY-MM-DD).",
+                         "code": "invalid_birthday"},
+                        status=status.HTTP_400_BAD_REQUEST)
+                _posted_birthday = _parsed_bday
+
         update_fields = ["updated_at"]
 
-        name = (request.data.get("name") or "").strip()[:80]
+        name = _posted_name
         if name:
             customer.name = name
             update_fields.append("name")
 
-        locale = (request.data.get("locale") or "").strip()[:10]
-        if locale in ("en", "fr", "ar"):
-            customer.locale = locale
+        if _posted_locale:
+            customer.locale = _posted_locale
             update_fields.append("locale")
 
         # Driver language C: the ask-once choice syncs to the account.
-        if "driver_locale" in request.data:
-            driver_locale = (request.data.get("driver_locale") or "").strip()[:10]
-            if driver_locale in ("fr", "ary", "ar", "en"):
-                customer.driver_locale = driver_locale
-                update_fields.append("driver_locale")
+        if _posted_driver_locale:
+            customer.driver_locale = _posted_driver_locale
+            update_fields.append("driver_locale")
 
         # Notification preferences (customer opt-outs).
         for _pref in ("notify_order_updates", "notify_review_prompts", "notify_promotions"):
@@ -2835,25 +3017,13 @@ class CustomerProfileUpdateView(APIView):
                 customer.email_verified = False
                 update_fields.extend(["email", "email_verified"])
 
-        # C3: birthday field
-        if "birthday" in request.data:
-            raw_bday = (request.data.get("birthday") or "").strip()
-            if raw_bday == "":
-                customer.birthday = None
-                update_fields.append("birthday")
-            else:
-                from datetime import date as _date
-                try:
-                    parts = raw_bday.split("-")
-                    if len(parts) == 3:
-                        y, m, d = int(parts[0]), int(parts[1]), int(parts[2])
-                        parsed = _date(y, m, d)
-                        # Sanity: birth year must be plausible (1900-today)
-                        if 1900 <= parsed.year <= _date.today().year:
-                            customer.birthday = parsed
-                            update_fields.append("birthday")
-                except (ValueError, OverflowError):
-                    pass
+        # C3: birthday field (validated above, next105 B).
+        if _clear_birthday:
+            customer.birthday = None
+            update_fields.append("birthday")
+        elif _posted_birthday is not None:
+            customer.birthday = _posted_birthday
+            update_fields.append("birthday")
 
         if len(update_fields) > 1:
             customer.save(update_fields=update_fields)
@@ -3632,7 +3802,24 @@ class AdminRatingModerationView(APIView):
 
     def get(self, request, *args, **kwargs):
         from .models import RatingModerationReport
-        wanted = (request.query_params.get("status") or "pending").strip()
+        # Next94 B fresh: ?status= garbage/padded/uppercase
+        # silently filtered to an empty 200 list -- a typo
+        # read as "no cases". Exact status text only;
+        # absent/empty keeps the pending default.
+        _raw_status = request.query_params.get("status")
+        if _raw_status in (None, ""):
+            wanted = "pending"
+        elif _raw_status in ("all", "pending",
+                             "confirmed_hidden", "restored",
+                             "withdrawn"):
+            wanted = _raw_status
+        else:
+            return Response(
+                {"detail": "status must be pending, "
+                           "confirmed_hidden, restored, "
+                           "withdrawn or all.",
+                 "code": "invalid_status"},
+                status=status.HTTP_400_BAD_REQUEST)
         qs = RatingModerationReport.objects.select_related("tenant", "reported_by").order_by("-created_at")
         if wanted != "all":
             qs = qs.filter(status=wanted)
@@ -3651,7 +3838,12 @@ class AdminRatingModerationView(APIView):
         ]})
 
     def post(self, request, report_id, *args, **kwargs):
-        action = str(request.data.get("action") or "").strip()
+        # Next94 B (next93 residual): action was str()-coerced
+        # and stripped, so " restore " reviewed a case at a
+        # value never sent in exact form. Exact enum text
+        # only; non-string stays fail-closed 400.
+        _data = request.data if isinstance(request.data, dict) else {}
+        action = _data.get("action")
         if action not in ("restore", "confirm_hide"):
             return Response({"detail": "action must be restore or confirm_hide.", "code": "invalid_action"}, status=status.HTTP_400_BAD_REQUEST)
         from django.db import transaction as _tx
@@ -4088,10 +4280,13 @@ class CustomerWalletView(APIView):
         # B8: paginate the transaction list (same page/PAGE_SIZE=20 convention as
         # CustomerOrdersView) — fetch one extra row to detect a further page.
         PAGE_SIZE = 20
-        try:
-            page = min(1000, max(1, int(request.query_params.get("page", 1))))
-        except (ValueError, TypeError):
-            page = 1
+        # Next100 B: invalid-page fallback is pinned
+        # deliberate (test_invalid_page_param_falls_back_
+        # to_1) and stays -- but int() respelling ("1_0"
+        # -> 10) reads as garbage/default now, and a huge
+        # plain page clamps instead of overflowing OFFSET.
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
         offset = (page - 1) * PAGE_SIZE
         txs = list(txs_qs.order_by("-created_at")[offset:offset + PAGE_SIZE + 1])
         has_more = len(txs) > PAGE_SIZE
@@ -4244,6 +4439,23 @@ class CustomerWalletTransferView(APIView):
             return Response(
                 {"detail": "idempotency_key is too long.",
                  "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+
+        # Next93 C fresh (next92 residual): amount reached
+        # the recipient lookup and the server fingerprint
+        # raw -- garbage answered 404 for an unknown
+        # recipient, and a no-key retry in another
+        # representation (10.0 vs "10.00") minted a distinct
+        # fingerprint lane. Plain exact money only, belted
+        # before any lookup; fingerprint/service below use
+        # the belted Decimal. (Cash-topup amount/settle_up_to
+        # were already strict at the view + service.)
+        from decimal import Decimal as _DecAmount
+        amount = _strict_money_value(request.data.get("amount"))
+        if amount is None or amount <= _DecAmount("0"):
+            return Response(
+                {"detail": "Invalid amount.",
+                 "code": "bad_amount"},
                 status=status.HTTP_400_BAD_REQUEST)
 
         normalized = normalize_e164(recipient_phone, getattr(settings, "WALLET_DEFAULT_DIAL_CODE", ""))
@@ -4400,16 +4612,26 @@ class AdminWalletBonusView(APIView):
                 return Response(
                     {"detail": "customer_ids must be a list of positive integers."},
                     status=status.HTTP_400_BAD_REQUEST)
-        note = str(request.data.get("note") or "Bonus credits").strip()[:200]
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200, "Bonus credits")
+        if _note_err is not None:
+            return _note_err
         idempotency_key = str(request.data.get("idempotency_key") or "").strip() or None
         # Server-namespace the client key so the cache mutex and WalletTransaction
         # keys cannot collide with other server-minted key patterns.
         # Per-customer keys are f"{bonus_idem}:{cid}" — cap bonus_idem at 109 chars
         # so the per-customer variant never exceeds the DB max_length=120
-        # (109 + 1 colon + up to 10-digit cid = 120).  Truncation is deterministic:
-        # the same client key always yields the same namespaced key.
-        from accounts.wallet_service import bounded_idempotency_key as _bik
-        bonus_idem = _bik(f"adminbonus:{idempotency_key}", 109) if idempotency_key else None
+        # (109 + 1 colon + up to 10-digit cid = 120).  Next85 B
+        # fresh (next84 residual): truncation collapsed distinct
+        # keys sharing the prefix into one replay lane -- refuse a
+        # key whose namespaced form exceeds the cap, hard.
+        if idempotency_key and len(
+                f"adminbonus:{idempotency_key}") > 109:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
+        bonus_idem = f"adminbonus:{idempotency_key}" if idempotency_key else None
         customer_ids = request.data.get("customer_ids")
         all_customers = bool(request.data.get("all_customers"))
 
@@ -4656,14 +4878,21 @@ class AdminFundTenantView(APIView):
         tenant_id = _strict_positive_id(request.data.get("tenant_id"))
         if tenant_id is None:
             return Response({"detail": "Invalid tenant_id."}, status=status.HTTP_400_BAD_REQUEST)
-        note = str(request.data.get("note") or "Platform funding").strip()[:200]
-        # Heavy30 B: truncating the reference before fingerprinting
-        # aliased references differing only past the cut.
-        reference = str(request.data.get("reference") or "").strip()
-        if len(reference) > 120:
-            return Response(
-                {"detail": "reference must be 120 characters or fewer."},
-                status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("note", "reference", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
+
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200, "Platform funding")
+        if _note_err is not None:
+            return _note_err
+        reference, _ref_err = _strict_capped_text(
+            request.data, "reference", 120)
+        if _ref_err is not None:
+            return _ref_err
         # H-2: reference is mandatory — aligns with the settlement spec, which
         # makes receipt_reference mandatory on the cash top-up path.
         if not reference:
@@ -4690,10 +4919,15 @@ class AdminFundTenantView(APIView):
         # Server-namespace the caller-supplied key so a chosen value can't collide
         # with another tenant's funding (idempotency is global on the key). Prefix
         # with a server-controlled string scoped to this tenant.
-        from accounts.wallet_service import bounded_idempotency_key as _bik
-
+        # Next85 B: refuse a key whose namespaced form exceeds the
+        # 120 column instead of truncating it into a shared lane.
         if raw_idem:
-            idempotency_key = _bik(f"adminfund:{tenant_id}:{raw_idem}")
+            idempotency_key = f"adminfund:{tenant_id}:{raw_idem}"
+            if len(idempotency_key) > 120:
+                return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         else:
             # H-1: no client key — deterministic server fingerprint.
             from accounts.wallet_service import server_idempotency_fingerprint as _fp
@@ -4841,23 +5075,61 @@ class AdminCashTopupView(APIView):
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount <= _Dec("0") or amount > MAX_SINGLE_MONEY_CREDIT:
             return Response({"detail": "Amount must be between 0 and 100000."}, status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("currency", "receipt_reference", "received_at",
+                       "note", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        # Next98 C (next97 residual): padded reference/note/
+        # key strip-collapsed into the stored receipt and
+        # the replay lane (FE trims the reference, sends a
+        # generated exact key, no note). Exact text only.
+        for _field in ("receipt_reference", "note",
+                       "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if isinstance(_raw_text, str) and (
+                    _raw_text != _raw_text.strip()
+                    or any(ord(_c) < 32 or ord(_c) == 127
+                           for _c in _raw_text)):
+                return Response(
+                    {"detail": f"{_field} must be exact text."},
+                    status=status.HTTP_400_BAD_REQUEST)
         currency = str(request.data.get("currency") or "MAD").strip().upper()
         if currency != "MAD":
             return Response({"detail": "Only MAD is supported for settlement."}, status=status.HTTP_400_BAD_REQUEST)
-        receipt_reference = str(request.data.get("receipt_reference") or "").strip()
-        if len(receipt_reference) > 120:
-            return Response(
-                {"detail": "receipt_reference must be 120 characters or fewer."},
-                status=status.HTTP_400_BAD_REQUEST)
+        receipt_reference, _receipt_err = _strict_capped_text(
+            request.data, "receipt_reference", 120)
+        if _receipt_err is not None:
+            return _receipt_err
         if not receipt_reference:
             return Response({"detail": "receipt_reference is required."}, status=status.HTTP_400_BAD_REQUEST)
-        received_at_raw = str(request.data.get("received_at") or "").strip()
+        # Next97 C (next96 residual): a padded received_at
+        # text was strip()-coerced (FE sends exact ISO via
+        # toISOString). Exact text only.
+        _received_raw = request.data.get("received_at")
+        if isinstance(_received_raw, str) \
+                and _received_raw != _received_raw.strip():
+            return Response(
+                {"detail": "received_at must be exact ISO text."},
+                status=status.HTTP_400_BAD_REQUEST)
+        received_at_raw = str(_received_raw or "")
         received_at = _parse_dt(received_at_raw) if received_at_raw else None
         if received_at is None:
             return Response({"detail": "received_at is required (ISO datetime)."}, status=status.HTTP_400_BAD_REQUEST)
+        # Next96 C (next95 residual): a naive received_at was
+        # made aware as UTC, storing an instant the admin
+        # never typed (FE sends offset ISO via toISOString;
+        # the service already refuses naive). Refuse here too.
         if _tz.is_naive(received_at):
-            received_at = _tz.make_aware(received_at, _tz.utc)
-        note = str(request.data.get("note") or "").strip()[:200]
+            return Response(
+                {"detail": "received_at must include a timezone offset."},
+                status=status.HTTP_400_BAD_REQUEST)
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200)
+        if _note_err is not None:
+            return _note_err
         settle_up_to = None
         if request.data.get("settle_up_to") is not None:
             try:
@@ -4872,10 +5144,15 @@ class AdminCashTopupView(APIView):
 
         raw_idem = str(request.data.get("idempotency_key") or "").strip()
         if raw_idem:
-            from accounts.wallet_service import bounded_idempotency_key as _bik
-
-            idempotency_key = _bik(
-                f"cashtopup:{tenant_id}:{customer_id}:{raw_idem}")
+            # Next85 B: refuse overlong instead of truncating the
+            # raw key ([:80]) and the namespaced form ([:120])
+            # into a shared replay lane.
+            idempotency_key = f"cashtopup:{tenant_id}:{customer_id}:{raw_idem}"
+            if len(idempotency_key) > 120:
+                return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         else:
             # H-1: no client key — deterministic server fingerprint.
             idempotency_key = _fp(
@@ -5006,17 +5283,45 @@ class AdminSettleCommissionView(APIView):
                 return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
             if amount <= _Dec("0"):
                 return Response({"detail": "Amount must be positive."}, status=status.HTTP_400_BAD_REQUEST)
-        reference = str(request.data.get("reference") or "").strip()
-        if len(reference) > 100:
-            return Response(
-                {"detail": "reference must be 100 characters or fewer."},
-                status=status.HTTP_400_BAD_REQUEST)
+        for _field in ("reference", "note", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if _raw_text is not None and not isinstance(_raw_text, str):
+                return Response(
+                    {"detail": f"{_field} must be text."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        # Next98 C fresh: same strip-collapse lane as the
+        # cash-topup door above. Exact text only.
+        for _field in ("reference", "note", "idempotency_key"):
+            _raw_text = request.data.get(_field)
+            if isinstance(_raw_text, str) and (
+                    _raw_text != _raw_text.strip()
+                    or any(ord(_c) < 32 or ord(_c) == 127
+                           for _c in _raw_text)):
+                return Response(
+                    {"detail": f"{_field} must be exact text."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        reference, _ref_err = _strict_capped_text(
+            request.data, "reference", 100)
+        if _ref_err is not None:
+            return _ref_err
         if not reference:
             return Response({"detail": "reference is required."}, status=status.HTTP_400_BAD_REQUEST)
-        note = str(request.data.get("note") or "").strip()[:200]
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200)
+        if _note_err is not None:
+            return _note_err
 
         raw_idem = str(request.data.get("idempotency_key") or "").strip()
         if raw_idem:
+            # Next85 B: the service namespaces this key as
+            # settle:{tenant}:{key} (plus a ":w" wallet variant)
+            # truncated to 120 -- refuse a key that would not fit
+            # untruncated instead of collapsing distinct keys.
+            if len(f"settle:{tenant_id}:{raw_idem}") > 118:
+                return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
             idempotency_key = raw_idem
         else:
             # H-1: no client key — deterministic server fingerprint.
@@ -5130,7 +5435,12 @@ class AdminTenantCustomerLinkView(APIView):
                 {"detail": "This restaurant already has a linked partner customer. Unlink it first to change the link."},
                 status=status.HTTP_409_CONFLICT,
             )
-        note = str(request.data.get("note") or "").strip()[:200]
+        # Next88 B fresh (next87 residual): note truncated
+        # [:200] into the audited link record. Refuse overlong.
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200)
+        if _note_err is not None:
+            return _note_err
         try:
             link = _Link.objects.create(
                 tenant_id=tenant.id,
@@ -5212,19 +5522,23 @@ class AdminPlatformSettingsView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     # {field_name: (min_value, max_value_or_None)}
+    # Next97 A fresh: decimal fields had no column maximum, so
+    # a huge plain value overflowed the numeric column at
+    # save (500) -- the next61 admin-delivery family. Bound
+    # each field to its column max_digits.
     FIELD_RULES = {
-        "wallet_charge_approval_threshold": (0, None),
-        "ride_base_fare": (0, None),
-        "ride_per_km": (0, None),
-        "ride_per_minute": (0, None),
-        "ride_minimum_fare": (0, None),
+        "wallet_charge_approval_threshold": (0, "99999999.99"),
+        "ride_base_fare": (0, "999999.99"),
+        "ride_per_km": (0, "999999.99"),
+        "ride_per_minute": (0, "999999.99"),
+        "ride_minimum_fare": (0, "999999.99"),
         "ride_commission_pct": (0, 100),
         # Wave D-A: COD cash cap (0 disables). Default 1,000 MAD.
-        "driver_cash_cap": (0, None),
+        "driver_cash_cap": (0, "99999999.99"),
         # Wave D-B numeric delivery config.
-        "driver_min_payout": (0, None),
+        "driver_min_payout": (0, "99999999.99"),
         "delivery_return_payout_pct": (0, 100),
-        "delivery_pickup_gps_radius_km": (0, None),
+        "delivery_pickup_gps_radius_km": (0, "9999.99"),
     }
     INT_FIELD_RULES = {
         "delivery_noshow_wait_minutes": (0, 120),
@@ -5274,8 +5588,44 @@ class AdminPlatformSettingsView(APIView):
         # Permission gate is IsPlatformAdmin (class-level) — no inline check needed.
         from .models import PlatformConfig
 
+        # Next98 A fresh: a non-object body crashed on
+        # request.data.get (500). Object body only; unknown
+        # keys inside it stay the pinned no-op.
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object."},
+                status=status.HTTP_400_BAD_REQUEST)
         cfg = PlatformConfig.get_solo()
         changed = []
+
+        # Next86 A fresh: BOOL_FIELDS str()-coerced garbage
+        # ("banana" -> False, 1 -> True) and INT_FIELD_RULES
+        # int()-truncated (1.9 -> 1, True -> 1, "1_0" -> 10),
+        # while serializer booleans require a real boolean
+        # (form/QueryDict lanes already hit those belts --
+        # QueryDict is a dict subclass). Real booleans and
+        # plain bounded ints only, validated before any
+        # mutation; absent/null is no change, as before.
+        for field in self.BOOL_FIELDS:
+            raw = request.data.get(field)
+            if raw is not None and not isinstance(raw, bool):
+                return Response(
+                    {"detail": f"{field} must be a boolean."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        _strict_ints = {}
+        for field, (min_val, max_val) \
+                in self.INT_FIELD_RULES.items():
+            raw = request.data.get(field)
+            if raw is None:
+                continue
+            val = _strict_count_value(
+                raw, default=None, minimum=min_val,
+                maximum=max_val)
+            if val is None:
+                return Response(
+                    {"detail": f"Invalid value for {field}."},
+                    status=status.HTTP_400_BAD_REQUEST)
+            _strict_ints[field] = val
 
         for field, (min_val, max_val) in self.FIELD_RULES.items():
             raw = request.data.get(field)
@@ -5294,7 +5644,7 @@ class AdminPlatformSettingsView(APIView):
                     {"detail": f"{field} must be at least {min_val}."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            if max_val is not None and val > max_val:
+            if max_val is not None and val > type(val)(str(max_val)):
                 return Response(
                     {"detail": f"{field} cannot exceed {max_val}."},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -5302,34 +5652,7 @@ class AdminPlatformSettingsView(APIView):
             setattr(cfg, field, val)
             changed.append(field)
 
-        for field, (min_val, max_val) in self.INT_FIELD_RULES.items():
-            raw = request.data.get(field)
-            if raw is None:
-                continue
-            # Heavy37-D: int() truncated True/1.9 to 1 and parsed
-            # Arabic-Indic/underscore spellings onto a real wait /
-            # exclusion window the admin never typed. Strict int /
-            # ASCII digit string only (form clients still parse).
-            if isinstance(raw, bool):
-                val = None
-            elif isinstance(raw, int):
-                val = raw
-            elif isinstance(raw, str) and raw.strip().isascii() \
-                    and raw.strip().lstrip("-").isdigit() \
-                    and len(raw.strip().lstrip("-")) <= 10:
-                val = int(raw.strip())
-            else:
-                val = None
-            if val is None:
-                return Response(
-                    {"detail": f"Invalid value for {field}."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if val < min_val or val > max_val:
-                return Response(
-                    {"detail": f"{field} must be between {min_val} and {max_val}."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+        for field, val in _strict_ints.items():
             setattr(cfg, field, val)
             changed.append(field)
         for field, choices in self.CHOICE_FIELD_RULES.items():
@@ -5347,7 +5670,7 @@ class AdminPlatformSettingsView(APIView):
             raw = request.data.get(field)
             if raw is None:
                 continue
-            setattr(cfg, field, raw is True or str(raw).lower() in ("1", "true", "yes"))
+            setattr(cfg, field, raw)
             changed.append(field)
 
         if changed:
@@ -5360,6 +5683,62 @@ class AdminPlatformSettingsView(APIView):
             )
 
         return Response(self._serialize(cfg))
+
+
+def _plain_int_or_default(raw, default):
+    # Next100 B: plain integer text only for the pinned-
+    # fallback paging doors; respelled/garbage text reads
+    # as the default, never as an int()-coerced page.
+    if isinstance(raw, bool):
+        return default
+    if isinstance(raw, int):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return default
+    _body = raw[1:] if raw.startswith("-") else raw
+    if not raw.isascii() or not _body.isdigit():
+        return default
+    if len(_body) > 18:
+        # Plain huge digits clamp at the caller's cap
+        # (pinned driver-deliveries cap), never int() a
+        # >4300-digit string into a conversion crash.
+        return -1000000 if raw.startswith("-") else 1000000
+    return int(raw)
+
+
+def _own_page_belt(request):
+    # Next100 B fix: plain huge digits are capped by the
+    # caller (pinned test_driver_deliveries_huge_page_
+    # capped, 20-digit page -> 1000), not refused; only
+    # garbage/respelled paging refuses.
+    _raw = request.query_params.get("page")
+    if _raw and _plain_int_or_default(_raw, None) is None:
+        return Response(
+            {"detail": "Invalid page filter."},
+            status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
+def _accounts_pagination_belt(request, *params):
+    # Next99 B (next98 residual): accounts admin paging
+    # int()-coerced respelled values and silently fell
+    # back to defaults on garbage, paging at a page never
+    # asked for. Plain integer text only (FE sends numeric
+    # paging), refused before the PII audit/query; absent/
+    # empty keeps defaults, plain out-of-range keeps the
+    # clamp. AdminRideListView's page fallback is pinned
+    # deliberate (test_bad_page_falls_back_to_page_1) and
+    # is not belted here.
+    for _param in params:
+        _raw = request.query_params.get(_param)
+        if _raw:
+            _body = _raw[1:] if _raw.startswith("-") else _raw
+            if (len(_raw) > 18 or not _raw.isascii()
+                    or not _body.isdigit()):
+                return Response(
+                    {"detail": f"Invalid {_param} filter."},
+                    status=status.HTTP_400_BAD_REQUEST)
+    return None
 
 
 class AdminCustomerListView(APIView):
@@ -5379,25 +5758,45 @@ class AdminCustomerListView(APIView):
     def get(self, request, *args, **kwargs):
         from django.db.models import Q
 
+        _belt = _accounts_pagination_belt(
+            request, "page", "page_size")
+        if _belt is not None:
+            return _belt
+        # Next99 B fresh: search was strip-coerced and the
+        # drivers/verified flags lower-coerced, garbage flag
+        # values silently widening the PII list (FE sends
+        # trimmed search, flag=1). Exact text only.
+        search = request.query_params.get("search") or ""
+        if search and (
+                search != search.strip()
+                or len(search) > 120
+                or any(ord(_c) < 32 or ord(_c) == 127
+                       for _c in search)):
+            return Response(
+                {"detail": "Invalid search filter."},
+                status=status.HTTP_400_BAD_REQUEST)
+        for _flag in ("drivers_only", "verified_only"):
+            _flag_raw = request.query_params.get(_flag)
+            if _flag_raw and _flag_raw not in ("1", "true"):
+                return Response(
+                    {"detail": f"Invalid {_flag} filter."},
+                    status=status.HTTP_400_BAD_REQUEST)
         qs = Customer.objects.all().order_by("-created_at")
-        search = (request.query_params.get("search") or "").strip()
         if search:
             from accounts.phone import ascii_phone_digits
 
             _digits = ascii_phone_digits(search)
             _phone_q = Q(phone_digits=_digits[-9:]) if len(_digits) >= 5 else Q(phone__icontains=search)
             qs = qs.filter(Q(name__icontains=search) | Q(email__icontains=search) | _phone_q)
-        if str(request.query_params.get("drivers_only") or "").lower() in ("1", "true"):
+        if request.query_params.get("drivers_only") in ("1", "true"):
             qs = qs.filter(is_driver=True)
-        if str(request.query_params.get("verified_only") or "").lower() in ("1", "true"):
+        if request.query_params.get("verified_only") in ("1", "true"):
             qs = qs.filter(phone_verified=True)
 
-        try:
-            # Heavy38-D: unbounded page overflowed the DB OFFSET.
-            page = min(1000, max(1, int(request.query_params.get("page") or 1)))
-            page_size = min(100, max(1, int(request.query_params.get("page_size") or 25)))
-        except (ValueError, TypeError):
-            page, page_size = 1, 25
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
+        page_size = min(100, max(1, _plain_int_or_default(
+            request.query_params.get("page_size"), 25)))
 
         total = qs.count()
         start = (page - 1) * page_size
@@ -5716,17 +6115,24 @@ class AdminCustomerCreditView(APIView):
                     {"detail": f"{_field} must be a string.",
                      "code": f"bad_{_field}"},
                     status=status.HTTP_400_BAD_REQUEST)
-        note = str(request.data.get("note") or "Admin adjustment").strip()[:200]
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200, "Admin adjustment")
+        if _note_err is not None:
+            return _note_err
         raw_idem = str(request.data.get("idempotency_key") or "").strip() or None
         # Server-namespace the client key to prevent collision with server-minted
         # keys (voucher:42, earning:5, etc.) that share the same WalletTransaction
         # idempotency_key column.  Mirrors adminfund/ownertopup namespacing.
-        # Truncate to 120 after constructing the full namespaced key so that
-        # long client keys (or high-ID customers) never exceed the DB max_length.
-        from accounts.wallet_service import bounded_idempotency_key as _bik
-
+        # Next85 B: refuse a key whose namespaced form exceeds
+        # the 120 column instead of truncating it into a shared
+        # replay lane.
         if raw_idem:
-            idem = _bik(f"admincredit:{customer_id}:{raw_idem}")
+            idem = f"admincredit:{customer_id}:{raw_idem}"
+            if len(idem) > 120:
+                return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         else:
             # H-1: no client key — deterministic server fingerprint.
             from accounts.wallet_service import server_idempotency_fingerprint as _fp
@@ -6430,14 +6836,35 @@ def _compute_is_open_now(profile) -> bool:
 
 
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Great-circle distance in kilometres (Haversine formula)."""
+    """Great-circle distance in kilometres (Haversine formula).
+
+    Next85 C fresh (next84 residual): this assumed float inputs
+    at every driver/job call site -- Decimal stored coords
+    crashed it, bool coords float-coerced to 1.0/0.0, and
+    out-of-range/inf/nan coords minted a bogus distance or
+    crashed. Plain finite in-range coordinates only (Decimal
+    and plain text measure); anything else raises ValueError,
+    which the existing callers already convert to no-distance /
+    soft-pass. Boundaries and zero still measure.
+    """
     import math
+
+    from tenancy.delivery_pricing import _plain_float
+
+    coords = [_plain_float(v) for v in (lat1, lon1, lat2, lon2)]
+    if any(v is None or not math.isfinite(v) for v in coords) \
+            or not (-90.0 <= coords[0] <= 90.0
+                    and -90.0 <= coords[2] <= 90.0
+                    and -180.0 <= coords[1] <= 180.0
+                    and -180.0 <= coords[3] <= 180.0):
+        raise ValueError("unusable coordinates")
+    lat1, lon1, lat2, lon2 = coords
     R = 6371.0
     dlat = math.radians(lat2 - lat1)
     dlon = math.radians(lon2 - lon1)
     a = (math.sin(dlat / 2) ** 2
          + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2)
-    return R * 2 * math.asin(math.sqrt(a))
+    return R * 2 * math.asin(min(1.0, math.sqrt(a)))
 
 
 # The promo field reader / date coercer / windowing rule now live in menu.promos —
@@ -6874,18 +7301,20 @@ def _parse_public_list_pagination(request):
     clients) when the param is absent/blank, and is otherwise clamped to
     [1, _PUBLIC_LIST_PAGE_SIZE_CAP]. Mirrors AdminCustomerListView's parse/clamp pattern.
     """
-    try:
-        page = min(1000, max(1, int(request.query_params.get("page") or 1)))
-    except (ValueError, TypeError):
-        page = 1
-    ps_raw = (request.query_params.get("page_size") or "").strip()
-    if not ps_raw:
+    # Next100 B: garbage reads as the default by design
+    # (next79-85 marketplace shape) and stays -- but int()
+    # respelling ("1_0" -> 10, padded/plus/Arabic-Indic)
+    # reads as garbage/default now, and a huge plain page
+    # clamps to the 1000 cap used by the sibling lists.
+    page = min(1000, max(1, _plain_int_or_default(
+        request.query_params.get("page"), 1)))
+    ps_raw = request.query_params.get("page_size")
+    _ps_plain = _plain_int_or_default(ps_raw, None)
+    if _ps_plain is None:
         page_size = _PUBLIC_LIST_PAGE_SIZE_DEFAULT
     else:
-        try:
-            page_size = min(_PUBLIC_LIST_PAGE_SIZE_CAP, max(1, int(ps_raw)))
-        except (ValueError, TypeError):
-            page_size = _PUBLIC_LIST_PAGE_SIZE_DEFAULT
+        page_size = min(
+            _PUBLIC_LIST_PAGE_SIZE_CAP, max(1, _ps_plain))
     return page, page_size
 
 
@@ -7168,8 +7597,41 @@ class MarketplaceView(APIView):
                 flash_sale_active = bool(tenant_opted_ids & live_flash_sale_ids)
 
                 distance_km = None
-                if user_lat is not None and profile.lat and profile.lng:
-                    distance_km = round(_haversine_km(user_lat, user_lng, profile.lat, profile.lng), 1)
+                # Next83 C fresh (next82 residual): truthiness here
+                # excluded a profile stored at a real zero coordinate
+                # (lat 0 equator / lng 0 prime meridian, Decimal("0")
+                # included) from distance sorting. Present means
+                # is-not-None; missing still reads as no distance.
+                if user_lat is not None and profile.lat is not None \
+                        and profile.lng is not None:
+                    # Next84 C fresh (next83 residual): user-side
+                    # coordinates are plain + in-range only, but
+                    # stored profile coordinates outside lat
+                    # [-90, 90] / lng [-180, 180] (or inf/nan
+                    # drift) still distance-sorted -- a profile
+                    # stored at 999 degrees minted a bogus
+                    # distance_km, and an infinite stored
+                    # coordinate crashed the haversine. Stored
+                    # coordinates count only when finite and in
+                    # range (nan comparisons fail closed);
+                    # boundaries and zero still sort.
+                    # Next85 C: a stored boolean coordinate is
+                    # not a coordinate -- float(True) sorted the
+                    # profile at 1.0 degrees.
+                    if isinstance(profile.lat, bool) \
+                            or isinstance(profile.lng, bool):
+                        _plat = _plng = None
+                    else:
+                        try:
+                            _plat = float(profile.lat)
+                            _plng = float(profile.lng)
+                        except (TypeError, ValueError, OverflowError):
+                            _plat = _plng = None
+                    if _plat is not None \
+                            and -90.0 <= _plat <= 90.0 \
+                            and -180.0 <= _plng <= 180.0:
+                        distance_km = round(_haversine_km(
+                            user_lat, user_lng, _plat, _plng), 1)
 
                 # Prep-ETA range ("Ready in ~X–Y min") — derived without schema_context
                 # by using use_history=False (reads only profile.default_prep_minutes;
@@ -13703,8 +14165,17 @@ class AdminDriverIncidentsView(APIView):
 
         from .models import DriverIncident
 
-        qs = DriverIncident.objects.select_related("driver", "job")
+        # Next95 B (next94 residual): garbage ?status= filtered
+        # silently to an empty SOS board (a typo read as "no
+        # incidents"). Exact enum text only, refused before any
+        # query; absent/empty keeps the unfiltered board.
         status_filter = request.query_params.get("status")
+        if status_filter and status_filter not in (
+                "open", "acknowledged", "resolved"):
+            return Response(
+                {"detail": "Invalid status filter."},
+                status=status.HTTP_400_BAD_REQUEST)
+        qs = DriverIncident.objects.select_related("driver", "job")
         if status_filter:
             qs = qs.filter(status=status_filter)
         rows = list(qs[:200])
@@ -13721,12 +14192,21 @@ class AdminDriverIncidentsView(APIView):
 
         from .models import DriverIncident
 
+        # Next95 B fresh: action was str()-coerced + stripped +
+        # lowered (" Acknowledge " acknowledged an SOS at a
+        # value never sent exact). Exact enum text only,
+        # refused before any lookup.
+        _data = request.data if isinstance(request.data, dict) else {}
+        action = _data.get("action")
+        if action not in ("acknowledge", "resolve"):
+            return Response(
+                {"detail": "action must be acknowledge or resolve.",
+                 "code": "bad_action"}, status=status.HTTP_400_BAD_REQUEST)
         incident = DriverIncident.objects.select_related(
             "driver", "job").filter(pk=incident_id).first()
         if incident is None:
             return Response({"detail": "Incident not found.", "code": "not_found"},
                             status=status.HTTP_404_NOT_FOUND)
-        action = str(request.data.get("action") or "").strip().lower()
         now = _tz_inc.now()
         if action == "acknowledge":
             if incident.status == DriverIncident.Status.OPEN:
@@ -14432,17 +14912,28 @@ class DriverJobStatusUpdateView(APIView):
         # audited note, and a cash_short_reason list repr passed the
         # >=3-char short-cash gate. Optional text must be text,
         # refused before the row lock like the other strict lanes.
-        # Heavy50 B fresh: idempotency_key joins the strict text
-        # loop -- a non-text queue key str()-coerced (123 /
-        # ["x"] / true) answered already_applied replay success
-        # (and could book reconciled COD cash) without a typed
-        # key. Multipart/text/absent key unchanged.
+        # Next89 C fresh (next88 residual): gps/release
+        # reasons were read through _override_text, which
+        # truncates [:300] and ignores non-text -- an overlong
+        # audited reason stored cut, a list counted as no
+        # override. Same early belt as the other reason keys.
         for _text_key in ("failure_note", "return_reason", "reason",
-                          "cash_short_reason", "idempotency_key"):
+                          "cash_short_reason",
+                          "gps_override_reason", "override_reason",
+                          "release_reason", "idempotency_key"):
             _text_raw = request.data.get(_text_key)
             if _text_raw is not None and not isinstance(_text_raw, str):
                 return Response(
                     {"detail": f"{_text_key} must be a string.",
+                     "code": f"bad_{_text_key}"},
+                    status=status.HTTP_400_BAD_REQUEST)
+            # Next88 C fresh: audited reason notes truncated
+            # [:300] instead of refusing. Exact cap still passes.
+            if isinstance(_text_raw, str) \
+                    and len(_text_raw.strip()) > 300:
+                return Response(
+                    {"detail": f"{_text_key} must be 300 "
+                               "characters or fewer.",
                      "code": f"bad_{_text_key}"},
                     status=status.HTTP_400_BAD_REQUEST)
         now = _tz.now()
@@ -14453,8 +14944,8 @@ class DriverJobStatusUpdateView(APIView):
         _proof_gps_km = None
         _delivery_review_flags = []
         _cash_short_amount = None
-        _cash_short_reason = str(
-            request.data.get("cash_short_reason") or "").strip()[:300]
+        _cash_short_reason = (
+            request.data.get("cash_short_reason") or "").strip()
 
         # R6-10: the cash the driver actually collected on handover (COD). Parsed
         # + validated BEFORE the lock so a bad amount 400s without flipping the
@@ -14476,10 +14967,27 @@ class DriverJobStatusUpdateView(APIView):
                         # Heavy49 B: exponent/shorthand too --
                         # plain decimal text only (house regex).
                         raise ValueError("bool cash_collected")
+                    # Next88 C fresh: Decimal(str(...)) respelled
+                    # text ("1_0"/"1e1") and quantize rounded
+                    # sub-cent cash (10.015 -> 10.02) into the
+                    # short-cash/PAID settlement. Plain decimal
+                    # text / JSON numbers, exact 2dp only.
+                    if isinstance(_raw_cash, str):
+                        _cash_text = _raw_cash.strip()
+                        _cash_body = _cash_text[1:] \
+                            if _cash_text[:1] in "+-" \
+                            else _cash_text
+                        if not _cash_text.isascii() \
+                                or _cash_body.count(".") > 1 \
+                                or not _cash_body.replace(
+                                    ".", "", 1).isdigit():
+                            raise ValueError(
+                                "respelled cash_collected")
                     _cash_collected_input = _D(str(_raw_cash).strip())
-                    if not _cash_collected_input.is_finite() or (
-                            _cash_collected_input
-                            != _cash_collected_input.quantize(_D("0.01"))):
+                    if not _cash_collected_input.is_finite():
+                        raise ValueError("non-finite cash_collected")
+                    if _cash_collected_input != \
+                            _cash_collected_input.quantize(_D("0.01")):
                         raise ValueError("sub-cent cash_collected")
                     _cash_collected_input = _cash_collected_input.quantize(_D("0.01"))
                 except Exception:
@@ -15243,7 +15751,8 @@ class DriverJobStatusUpdateView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
                 job.failure_reason = _reason
-                job.failure_note = str(request.data.get("failure_note") or "")[:300]
+                job.failure_note = (
+                    request.data.get("failure_note") or "")
                 job.failed_at = now
                 # R7-12: clear a stale REDISPATCHED from the previous dispatch
                 # cycle — the new failure is a new undecided event, and the
@@ -15288,10 +15797,10 @@ class DriverJobStatusUpdateView(APIView):
                     update_fields.append("delivery_review_flags")
             elif new_status == DeliveryJob.Status.RETURNING:
                 job.returning_at = now
-                job.return_reason = str(
+                job.return_reason = (
                     request.data.get("return_reason")
                     or request.data.get("failure_note")
-                    or request.data.get("reason") or "")[:300]
+                    or request.data.get("reason") or "")
                 update_fields += ["returning_at", "return_reason"]
             elif new_status == DeliveryJob.Status.RETURNED:
                 from accounts.delivery_config import return_payout as _ret_amt
@@ -15684,6 +16193,15 @@ class DeliveryRatingView(APIView):
             return Response({"detail": "note must be a string.",
                              "code": "bad_note"},
                             status=status.HTTP_400_BAD_REQUEST)
+        # Next88 B fresh (next87 residual): note truncated
+        # [:200] into the audited rating record. Refuse overlong
+        # before any lookup.
+        if isinstance(_note_raw, str) \
+                and len(_note_raw.strip()) > 200:
+            return Response(
+                {"detail": "note must be 200 characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
         # Next40 C carried: role str()-coerced garbage and fell
         # through as an unknown role instead of refusing.
         _role_raw = request.data.get("role")
@@ -15745,7 +16263,7 @@ class DeliveryRatingView(APIView):
             score = None
         if score is None or not 1 <= score <= 5:
             return Response({"detail": "score must be an integer 1–5."}, status=status.HTTP_400_BAD_REQUEST)
-        note = str(request.data.get("note") or "").strip()[:200]
+        note = (_note_raw or "").strip()
 
         from datetime import datetime as _dt_rating
 
@@ -16541,6 +17059,15 @@ class AdminDriverApprovalView(APIView):
                     {"detail": "reason must be a string.",
                      "code": "bad_reason"},
                     status=status.HTTP_400_BAD_REQUEST)
+            # Next88 C fresh: rejection reason truncated [:300]
+            # into the audited record. Refuse overlong instead.
+            if isinstance(_reject_reason, str) \
+                    and len(_reject_reason.strip()) > 300:
+                return Response(
+                    {"detail": "reason must be 300 characters "
+                               "or fewer.",
+                     "code": "bad_reason"},
+                    status=status.HTTP_400_BAD_REQUEST)
         try:
             driver = Customer.objects.get(pk=driver_id)
         except Customer.DoesNotExist:
@@ -16650,7 +17177,8 @@ class AdminDriverApprovalView(APIView):
             # driver re-approval must not inherit it sight-unseen
             # (car-approve is its own vetting decision).
             driver.driver_car_approved = False
-            driver.driver_rejection_reason = str(request.data.get("reason") or "")[:300]
+            driver.driver_rejection_reason = (
+                request.data.get("reason") or "")
             driver.driver_rejected_at = _tz.now()
             driver.save(update_fields=[
                 "driver_approved", "is_driver", "is_driver_online",
@@ -16791,6 +17319,27 @@ class AdminDriverEarningsView(APIView):
                     {"detail": f"{_key} must be a string.",
                      "code": f"bad_{_key}"},
                     status=status.HTTP_400_BAD_REQUEST)
+        note, _note_err = _strict_capped_text(
+            request.data, "note", 200)
+        if _note_err is not None:
+            return _note_err
+        reference, _ref_err = _strict_capped_text(
+            request.data, "reference", 120)
+        if _ref_err is not None:
+            return _ref_err
+        # Next89 C fresh (next88 residual): payout method was
+        # uncapped -- an overlong unknown method settled as
+        # cash (service normalisation) but entered the server
+        # fingerprint verbatim, minting distinct replay lanes
+        # for the same cash settlement. Column cap (16) only.
+        _raw_method = request.data.get("method")
+        if isinstance(_raw_method, str) \
+                and len(_raw_method.strip()) > 16:
+            return Response(
+                {"detail": "method must be 16 characters "
+                           "or fewer.",
+                 "code": "bad_method"},
+                status=status.HTTP_400_BAD_REQUEST)
         if not Customer.objects.filter(pk=driver_id, is_driver=True).exists():
             return Response({"detail": "Driver not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -16824,8 +17373,13 @@ class AdminDriverEarningsView(APIView):
             return Response(
                 {"detail": "Invalid amount."},
                 status=status.HTTP_400_BAD_REQUEST)
-        from accounts.wallet_service import bounded_idempotency_key as _bik
-        idem = _bik(str(request.data.get("idempotency_key") or "").strip()) or None
+        idem = str(request.data.get("idempotency_key") or "").strip() or None
+        # Next85 B: refuse overlong instead of truncating into a shared lane.
+        if idem and len(idem) > 120:
+            return Response(
+                {"detail": "idempotency_key is too long.",
+                 "code": "bad_idempotency_key"},
+                status=status.HTTP_400_BAD_REQUEST)
         if not idem:
             # H-1: no client key — deterministic server fingerprint. `reference`
             # is part of the fingerprint: two payouts with the same amount but
@@ -17081,14 +17635,15 @@ class DriverCashoutHistoryView(APIView):
             return Response({"detail": "Driver account not found."}, status=status.HTTP_404_NOT_FOUND)
         customer_id = request.user.id
 
+        # Next100 B (next99 residual): see CustomerOrdersView
+        # (the Next5-C 1000 cap stays).
+        _belt = _own_page_belt(request)
+        if _belt is not None:
+            return _belt
         from .models import DriverCashoutRequest
         PAGE_SIZE = 20
-        try:
-            # Next5-C: cap page so a huge ?page= cannot overflow the
-            # DB OFFSET (500) -- 1000 pages is beyond any history.
-            page = min(1000, max(1, int(request.query_params.get("page", 1))))
-        except (ValueError, TypeError):
-            page = 1
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
         offset = (page - 1) * PAGE_SIZE
         reqs = list(
             DriverCashoutRequest.objects.filter(
@@ -17451,12 +18006,14 @@ class DriverDeliveriesView(APIView):
             return Response({"detail": "Driver account not found."}, status=status.HTTP_404_NOT_FOUND)
         customer_id = request.user.id
 
+        # Next100 B (next99 residual): see CustomerOrdersView.
+        _belt = _own_page_belt(request)
+        if _belt is not None:
+            return _belt
         from .models import DeliveryJob
         PAGE_SIZE = 20
-        try:
-            page = min(1000, max(1, int(request.query_params.get("page", 1))))
-        except (ValueError, TypeError):
-            page = 1
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
         offset = (page - 1) * PAGE_SIZE
         jobs = list(
             DeliveryJob.objects.filter(
@@ -18267,6 +18824,36 @@ class AdminDeliveryJobListView(APIView):
         from sales.audit import log_admin_action
         from sales.models import AdminAuditLog
 
+        from .models import DeliveryJob
+
+        # Next95 B (next94 residual): garbage ?status= filtered
+        # silently to an empty board, and ?tenant_id= int()
+        # respelled ("1_0" -> tenant 10, Arabic-Indic digits).
+        # Exact enum / plain positive id only, refused before
+        # the PII audit log and any query; absent/empty keeps
+        # the unfiltered board.
+        _status_filter = request.query_params.get("status")
+        if _status_filter and _status_filter not in (
+                "searching", "assigned", "at_restaurant",
+                "picked_up", "arrived_at_customer", "returning",
+                "returned", "delivered", "frozen", "failed",
+                "cancelled"):
+            return Response({"detail": "Invalid status filter."}, status=status.HTTP_400_BAD_REQUEST)
+        _tenant_filter = request.query_params.get("tenant_id")
+        _tenant_id = None
+        if _tenant_filter:
+            if not (isinstance(_tenant_filter, str)
+                    and _tenant_filter.isascii()
+                    and _tenant_filter.isdigit()
+                    and len(_tenant_filter) <= 19
+                    and int(_tenant_filter) >= 1):
+                return Response({"detail": "Invalid tenant_id."}, status=status.HTTP_400_BAD_REQUEST)
+            _tenant_id = int(_tenant_filter)
+        _belt = _accounts_pagination_belt(
+            request, "page", "page_size")
+        if _belt is not None:
+            return _belt
+
         log_admin_action(
             action=AdminAuditLog.Actions.DELIVERY_JOB_PII_VIEWED,
             request=request,
@@ -18277,33 +18864,22 @@ class AdminDeliveryJobListView(APIView):
             },
         )
 
-        from .models import DeliveryJob
         # select_related("driver") only — the serializer never reads job.zone, so
         # joining DeliveryZone (incl. its JSONB polygon/fee_tiers) ×100 was dead weight.
         qs = DeliveryJob.objects.select_related("driver").order_by("-created_at")
-        status_filter = request.query_params.get("status")
-        tenant_filter = request.query_params.get("tenant_id")
-        if status_filter:
-            qs = qs.filter(status=status_filter)
-        if tenant_filter:
-            try:
-                qs = qs.filter(tenant_id=int(tenant_filter))
-            except (TypeError, ValueError):
-                return Response({"detail": "Invalid tenant_id."}, status=status.HTTP_400_BAD_REQUEST)
+        if _status_filter:
+            qs = qs.filter(status=_status_filter)
+        if _tenant_id is not None:
+            qs = qs.filter(tenant_id=_tenant_id)
 
         # Run 8 G3a A2-07: the bare [:100] array hid the cap and made older jobs
         # unreachable. The response is now the envelope {results, total, page,
         # page_size}; ?page= (1-based, default 1) and ?page_size= (default 100,
         # clamped to 1..200) page through the full set.
-        try:
-            page = min(1000, max(1, int(request.query_params.get("page", 1))))
-        except (TypeError, ValueError):
-            page = 1
-        try:
-            page_size = int(request.query_params.get("page_size", 100))
-        except (TypeError, ValueError):
-            page_size = 100
-        page_size = min(200, max(1, page_size))
+        page = min(1000, max(1, _plain_int_or_default(
+            request.query_params.get("page"), 1)))
+        page_size = min(200, max(
+            1, int(request.query_params.get("page_size") or 100)))
         total = qs.count()
         jobs = list(qs[(page - 1) * page_size: page * page_size])
         # Batch-fetch business_type + merchant phone for all jobs (one query each —
@@ -18419,39 +18995,69 @@ class AdminCreateDeliveryJobView(APIView):
 
         # Next6-C: strict tenant/order types (bool tenant_id and
         # dict order_number coerced silently before).
-        if isinstance(data["tenant_id"], bool) or not isinstance(
-                data["order_number"], str):
+        # Next92 C fresh: tenant_id int() respelled -- 1.9
+        # read as tenant 1, "1_0" as 10. Plain positive id
+        # only (int or digit text).
+        _raw_tenant = data["tenant_id"]
+        if isinstance(_raw_tenant, str) \
+                and _raw_tenant.strip().isascii() \
+                and _raw_tenant.strip().isdigit():
+            _raw_tenant = int(_raw_tenant.strip())
+        if isinstance(_raw_tenant, bool) \
+                or not isinstance(_raw_tenant, int) \
+                or not isinstance(data["order_number"], str):
             return Response({"detail": "Invalid tenant_id or order_number."}, status=400)
-        try:
-            tenant_id = int(data["tenant_id"])
-            order_number = str(data["order_number"]).strip().upper()
-        except (ValueError, TypeError):
-            return Response({"detail": "Invalid tenant_id or order_number."}, status=400)
+        tenant_id = _raw_tenant
+        order_number = data["order_number"].strip().upper()
         if tenant_id <= 0 or not order_number:
             return Response({"detail": "Invalid tenant_id or order_number."}, status=400)
 
         # Next40 C fresh: address lanes str()-coerced garbage --
         # "['x']" was stored as the address the driver is sent to.
-        for _field in ("pickup_address", "delivery_address",
-                       "dropoff_quarter", "dropoff_landmark",
-                       "dropoff_floor", "dropoff_instructions"):
+        # Next92 C fresh (next91 residual): overlong text was
+        # truncated to the column caps at create -- the driver
+        # got a cut landmark/address/instructions. Real text
+        # within cap only, refused before any lookup/create.
+        for _field, _cap in (("pickup_address", 200),
+                             ("delivery_address", 200),
+                             ("dropoff_quarter", 120),
+                             ("dropoff_landmark", 200),
+                             ("dropoff_floor", 60),
+                             ("dropoff_instructions", 300)):
             _raw_text = data.get(_field)
-            if _raw_text is not None and not isinstance(_raw_text, str):
+            if _raw_text is not None and (
+                    not isinstance(_raw_text, str)
+                    or len(_raw_text) > _cap):
                 return Response(
-                    {"detail": f"{_field} must be a string.",
+                    {"detail": f"{_field} must be text of "
+                               f"{_cap} characters or fewer.",
                      "code": f"bad_{_field}"}, status=400)
 
         if DeliveryJob.objects.filter(tenant_id=tenant_id, order_number=order_number).exists():
             return Response({"detail": "A delivery job already exists for this order."}, status=409)
 
         zone = None
-        if data.get("zone_id"):
+        _raw_zone = data.get("zone_id")
+        if _raw_zone is not None and _raw_zone != "":
+            # Next92 C fresh: raw pk lane -- True priced by
+            # zone 1, "1_0" by zone 10, falsy garbage silently
+            # skipped. Plain positive pk only.
+            if isinstance(_raw_zone, str) \
+                    and _raw_zone.strip().isascii() \
+                    and _raw_zone.strip().isdigit():
+                _raw_zone = int(_raw_zone.strip())
+            if isinstance(_raw_zone, bool) \
+                    or not isinstance(_raw_zone, int) \
+                    or _raw_zone <= 0:
+                return Response(
+                    {"detail": "Invalid or inactive zone_id.",
+                     "code": "bad_zone"}, status=400)
             try:
                 # Next6-C: an inactive zone must not price/zone a
                 # new job; an unknown zone_id is refused, not
                 # silently dropped.
                 zone = DeliveryZone.objects.get(
-                    pk=data["zone_id"], is_active=True)
+                    pk=_raw_zone, is_active=True)
             except (DeliveryZone.DoesNotExist, ValueError, TypeError):
                 return Response(
                     {"detail": "Invalid or inactive zone_id.",
@@ -18599,16 +19205,16 @@ class AdminCreateDeliveryJobView(APIView):
             job = DeliveryJob.objects.create(
                 tenant_id=tenant_id,
                 order_number=order_number,
-                pickup_address=str(data.get("pickup_address") or "")[:200],
+                pickup_address=data.get("pickup_address") or "",
                 pickup_lat=pickup_lat,
                 pickup_lng=pickup_lng,
-                delivery_address=str(data.get("delivery_address") or "")[:200],
+                delivery_address=data.get("delivery_address") or "",
                 delivery_lat=del_lat,
                 delivery_lng=del_lng,
-                dropoff_quarter=str(data.get("dropoff_quarter") or "")[:120],
-                dropoff_landmark=str(data.get("dropoff_landmark") or "")[:200],
-                dropoff_floor=str(data.get("dropoff_floor") or "")[:60],
-                dropoff_instructions=str(data.get("dropoff_instructions") or "")[:300],
+                dropoff_quarter=data.get("dropoff_quarter") or "",
+                dropoff_landmark=data.get("dropoff_landmark") or "",
+                dropoff_floor=data.get("dropoff_floor") or "",
+                dropoff_instructions=data.get("dropoff_instructions") or "",
                 delivery_fee=delivery_fee,
                 driver_payout=driver_payout,
                 zone=zone,
@@ -19496,12 +20102,27 @@ class CustomerTopUpIntentView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        from decimal import Decimal as _D
-        raw = str(request.data.get("amount") or "").strip()
+        from decimal import Decimal as _D, InvalidOperation as _IO
+        # Next92 C fresh: Decimal(str(...)).quantize respelled
+        # and rounded -- "1_0"/"1e2"/Arabic-Indic digits and
+        # sub-cent "10.005" silently became a Stripe session
+        # at an amount never typed in plain exact form. Plain
+        # decimal text / JSON number, exact to the cent only;
+        # the range check below is unchanged.
+        _raw_amount = request.data.get("amount")
+        if isinstance(_raw_amount, bool) or not isinstance(
+                _raw_amount, (str, int, float)):
+            return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
+        if isinstance(_raw_amount, str):
+            _text = _raw_amount.strip()
+            _body = _text[1:] if _text[:1] in "+-" else _text
+            if not _text.isascii() or _body.count(".") > 1 \
+                    or not _body.replace(".", "", 1).isdigit():
+                return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             from accounts.wallet_service import parse_cent_exact_amount
 
-            amount = parse_cent_exact_amount(raw)
+            amount = parse_cent_exact_amount(_raw_amount)
         except ValueError:
             return Response({"detail": "Invalid amount."}, status=status.HTTP_400_BAD_REQUEST)
         if amount < _D("10.00") or amount > _D("2000.00"):

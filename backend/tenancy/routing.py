@@ -32,10 +32,11 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import math
 import os
 from urllib.parse import urlparse
 
-from .delivery_pricing import haversine_km
+from .delivery_pricing import _plain_float, haversine_km
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +176,27 @@ def _factor_distance(lat1, lng1, lat2, lng2) -> float:
     return round(straight * road_factor(), 2)
 
 
+def _osrm_coords(lat1, lng1, lat2, lng2):
+    """Next87 C fresh (next86 residual): the OSRM lane float()-
+    formatted raw coords into the cache key and interpolated
+    them raw into the URL -- respelled text ("3_5.7",
+    "3.57e1"), booleans (True -> 1.0) and out-of-range points
+    (999 degrees) minted a routed distance while the factor
+    lane reads them unparseable 0.0. Plain finite in-range
+    coords only (the haversine _plain_float lane); None means
+    the caller falls back to the factor distance. (0, 0)
+    still routes, keeping the next86 split."""
+    coords = [_plain_float(v) for v in (lat1, lng1, lat2, lng2)]
+    if any(v is None or not math.isfinite(v) for v in coords):
+        return None
+    if not (-90.0 <= coords[0] <= 90.0
+            and -90.0 <= coords[2] <= 90.0
+            and -180.0 <= coords[1] <= 180.0
+            and -180.0 <= coords[3] <= 180.0):
+        return None
+    return coords
+
+
 def _osrm_distance_km(base_url, lat1, lng1, lat2, lng2):
     """Real driving distance (km) from an OSRM ``/route`` call, or None on failure.
 
@@ -184,12 +206,10 @@ def _osrm_distance_km(base_url, lat1, lng1, lat2, lng2):
     """
     # ~4 decimals ≈ 11 m precision: tight enough to be accurate, loose enough that
     # the same restaurant→address pair reuses one cached result.
-    try:
-        key = "osrm:{:.4f},{:.4f}:{:.4f},{:.4f}".format(
-            float(lat1), float(lng1), float(lat2), float(lng2)
-        )
-    except (TypeError, ValueError):
+    coords = _osrm_coords(lat1, lng1, lat2, lng2)
+    if coords is None:
         return None
+    key = "osrm:{:.4f},{:.4f}:{:.4f},{:.4f}".format(*coords)
 
     try:
         from django.core.cache import cache
@@ -209,8 +229,10 @@ def _osrm_distance_km(base_url, lat1, lng1, lat2, lng2):
     except Exception:  # pragma: no cover - requests is a project dependency
         return None
 
-    # OSRM expects {lng},{lat};{lng},{lat} (longitude first).
-    url = "{}/route/v1/driving/{},{};{},{}".format(base_url, lng1, lat1, lng2, lat2)
+    # OSRM expects {lng},{lat};{lng},{lat} (longitude first),
+    # formatted from the parsed floats, never raw input.
+    url = "{}/route/v1/driving/{},{};{},{}".format(
+        base_url, coords[1], coords[0], coords[3], coords[2])
     try:
         resp = requests.get(url, params={"overview": "false"}, timeout=_OSRM_TIMEOUT, allow_redirects=False)
         if not resp.ok:
@@ -218,10 +240,13 @@ def _osrm_distance_km(base_url, lat1, lng1, lat2, lng2):
         data = resp.json()
         if data.get("code") != "Ok" or not data.get("routes"):
             return None
-        meters = data["routes"][0].get("distance")
-        if meters is None:
+        # Next87 C fresh: a negative/non-finite/bool OSRM
+        # distance broke the non-negative contract.
+        meters = _plain_float(data["routes"][0].get("distance"))
+        if meters is None or not math.isfinite(meters) \
+                or meters < 0:
             return None
-        km = round(float(meters) / 1000.0, 2)
+        km = round(meters / 1000.0, 2)
     except Exception as exc:  # network error, timeout, bad JSON, etc.
         logger.warning("OSRM routing failed (%s); falling back to road factor", exc)
         return None
@@ -257,12 +282,10 @@ def road_distance_km(lat1, lng1, lat2, lng2) -> float:
 def _osrm_route(base_url, lat1, lng1, lat2, lng2):
     """Full driving route from OSRM: {"geometry": [[lat,lng],...], "distance_km",
     "duration_min"} or None on failure. Cached on coarse (~110 m) coords."""
-    try:
-        key = "osrmgeom:{:.3f},{:.3f}:{:.3f},{:.3f}".format(
-            float(lat1), float(lng1), float(lat2), float(lng2)
-        )
-    except (TypeError, ValueError):
+    coords = _osrm_coords(lat1, lng1, lat2, lng2)
+    if coords is None:
         return None
+    key = "osrmgeom:{:.3f},{:.3f}:{:.3f},{:.3f}".format(*coords)
 
     try:
         from django.core.cache import cache
@@ -281,7 +304,8 @@ def _osrm_route(base_url, lat1, lng1, lat2, lng2):
     except Exception:  # pragma: no cover
         return None
 
-    url = "{}/route/v1/driving/{},{};{},{}".format(base_url, lng1, lat1, lng2, lat2)
+    url = "{}/route/v1/driving/{},{};{},{}".format(
+        base_url, coords[1], coords[0], coords[3], coords[2])
     try:
         resp = requests.get(
             url, params={"overview": "full", "geometries": "geojson"}, timeout=_OSRM_TIMEOUT,
@@ -293,11 +317,34 @@ def _osrm_route(base_url, lat1, lng1, lat2, lng2):
         if data.get("code") != "Ok" or not data.get("routes"):
             return None
         route = data["routes"][0]
+        # Next87 C fresh: see _osrm_distance_km -- negative/
+        # non-finite distance or duration falls back, and
+        # geometry pairs must be plain finite in-range points.
+        _dist = _plain_float(route.get("distance", 0))
+        _dur_s = _plain_float(route.get("duration", 0))
+        if _dist is None or _dur_s is None \
+                or not math.isfinite(_dist) \
+                or not math.isfinite(_dur_s) \
+                or _dist < 0 or _dur_s < 0:
+            return None
         # GeoJSON coordinates are [lng, lat]; the map wants [lat, lng].
-        coords = route.get("geometry", {}).get("coordinates") or []
-        geometry = [[float(c[1]), float(c[0])] for c in coords if len(c) >= 2]
-        km = round(float(route.get("distance", 0)) / 1000.0, 2)
-        dur = max(1, round(float(route.get("duration", 0)) / 60.0))
+        _pairs = route.get("geometry", {}).get("coordinates") or []
+        geometry = []
+        for _pair in _pairs:
+            if not isinstance(_pair, (list, tuple)) \
+                    or len(_pair) < 2:
+                continue
+            _lng = _plain_float(_pair[0])
+            _lat = _plain_float(_pair[1])
+            if _lng is None or _lat is None \
+                    or not math.isfinite(_lng) \
+                    or not math.isfinite(_lat) \
+                    or not -180.0 <= _lng <= 180.0 \
+                    or not -90.0 <= _lat <= 90.0:
+                continue
+            geometry.append([_lat, _lng])
+        km = round(_dist / 1000.0, 2)
+        dur = max(1, round(_dur_s / 60.0))
         out = {"geometry": geometry, "distance_km": km, "duration_min": dur}
     except Exception as exc:
         logger.warning("OSRM route failed (%s); falling back to a straight line", exc)

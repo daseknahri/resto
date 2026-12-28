@@ -155,19 +155,21 @@ class WaitlistJoinViewTests(SimpleTestCase):
             })
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
 
-    def test_party_size_defaults_to_1_on_invalid(self):
+    def test_party_size_invalid_refused(self):
+        # Next91 A: hard 400 over silent fallback to 1
+        # (reversible default, eye question).
         entry = MagicMock()
         entry.id = 44
         with patch("menu.views.WaitlistEntry") as mock_we:
             mock_we.objects.create.return_value = entry
-            self._post({
+            resp = self._post({
                 "name": "Carol",
                 "phone": "0612345678",
                 "booked_for": _future(),
                 "party_size": "not-a-number",
             })
-        _, kwargs = mock_we.objects.create.call_args
-        self.assertEqual(kwargs.get("party_size"), 1)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        mock_we.objects.create.assert_not_called()
 
 
 # ── OwnerWaitlistView ─────────────────────────────────────────────────────────

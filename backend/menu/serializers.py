@@ -1,5 +1,5 @@
 import re
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
 from django.utils.text import slugify
@@ -61,6 +61,30 @@ def _normalize_locale(value) -> str:
     if len(raw) >= 2 and re.match(r"^[a-z]{2}-[a-z]{4,}$", raw):
         return raw[:2]
     return ""
+
+
+class _StrictBoolFieldsMixin:
+    """Next85 A fresh (next84 residual): the writable menu
+    booleans went through DRF BooleanField coercion, so
+    "false"/"true"/0/1/"0"/"1" respelled the toggle (a menu
+    import could silently publish/unpublish a dish or disable a
+    category on a string never typed as a boolean; profile/
+    sales/HappyHour booleans already require a real boolean).
+    Real booleans only; absent (partial PATCH) unchanged."""
+
+    _STRICT_BOOL_FIELDS = ()
+
+    def _refuse_respelled_bools(self, data):
+        if isinstance(data, dict):
+            for _field in self._STRICT_BOOL_FIELDS:
+                if _field in data and not isinstance(
+                        data.get(_field), bool):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be a boolean."})
+
+    def to_internal_value(self, data):
+        self._refuse_respelled_bools(data)
+        return super().to_internal_value(data)
 
 
 class LocalizedContentMixin:
@@ -173,7 +197,8 @@ class LocalizedContentMixin:
         return base
 
 
-class SuperCategorySerializer(LocalizedContentMixin, StrictModelSerializer):
+class SuperCategorySerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, StrictModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_published", "is_temporarily_disabled")
     category_count = serializers.IntegerField(read_only=True)
 
     class Meta:
@@ -225,7 +250,14 @@ class SuperCategorySerializer(LocalizedContentMixin, StrictModelSerializer):
         return data
 
 
-class DishOptionSerializer(LocalizedContentMixin, StrictModelSerializer):
+class DishOptionSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, StrictModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_required",)
+    # Next96 A (next95 residual): price_delta went through
+    # stock DRF DecimalField, so respelled text (1_0, 1e1,
+    # Arabic-Indic digits) stored a delta never typed plain.
+    price_delta = QuantizedMoneyField(
+        max_digits=7, decimal_places=2, required=False,
+        default=Decimal("0"))
     dish = StrictPrimaryKeyRelatedField(queryset=Dish.objects.all(), write_only=True)
     group = StrictPrimaryKeyRelatedField(
         queryset=OptionGroup.objects.all(), write_only=False, allow_null=True, required=False
@@ -311,6 +343,11 @@ class DishOptionSerializer(LocalizedContentMixin, StrictModelSerializer):
 
 
 class OptionInGroupSerializer(LocalizedContentMixin, StrictModelSerializer):
+    # Next96 A: same plain lane as DishOptionSerializer.
+    price_delta = QuantizedMoneyField(
+        max_digits=7, decimal_places=2, required=False,
+        default=Decimal("0"))
+
     class Meta:
         model = DishOption
         fields = ["id", "name", "name_i18n", "price_delta", "position",
@@ -429,7 +466,8 @@ def public_dish_attributes(attrs) -> dict:
             if k in PUBLIC_ATTRIBUTE_KEYS}
 
 
-class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
+class DishSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, StrictModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_published", "is_available")
     options = serializers.SerializerMethodField()
     option_groups = OptionGroupSerializer(many=True, read_only=True)
     category_slug = serializers.CharField(source="category.slug", read_only=True)
@@ -455,6 +493,13 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
     # and happy_hour is null — no per-dish N+1 query is ever issued.
     effective_price = serializers.SerializerMethodField()
     happy_hour = serializers.SerializerMethodField()
+    # Next96 A (next95 residual): price/cost_price went
+    # through stock DRF DecimalField respelling (see
+    # DishOptionSerializer). Plain exact 2dp only.
+    price = QuantizedMoneyField(max_digits=8, decimal_places=2)
+    cost_price = QuantizedMoneyField(
+        max_digits=8, decimal_places=2, required=False,
+        allow_null=True, default=None)
 
     class Meta:
         model = Dish
@@ -1086,6 +1131,7 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
     def to_internal_value(self, data):
         """Extract combo_components from the write payload before standard field
         validation so we can validate it ourselves and pass it to create/update."""
+        self._refuse_respelled_bools(data)
         # Pop before DRF processes fields (combo_components is a read-only
         # SerializerMethodField so DRF ignores it in writes by default).
         raw_combo = data.get("combo_components")  # may be absent
@@ -1202,7 +1248,8 @@ class DishSerializer(LocalizedContentMixin, StrictModelSerializer):
         return data
 
 
-class CategorySerializer(LocalizedContentMixin, StrictModelSerializer):
+class CategorySerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, StrictModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_published", "is_temporarily_disabled")
     dishes = DishSerializer(many=True, read_only=True)
     super_category_slug = serializers.CharField(source="super_category.slug", read_only=True)
     super_category_name = serializers.SerializerMethodField()
@@ -1337,7 +1384,8 @@ class CategorySerializer(LocalizedContentMixin, StrictModelSerializer):
         return data
 
 
-class TableLinkSerializer(StrictModelSerializer):
+class TableLinkSerializer(_StrictBoolFieldsMixin, StrictModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_active",)
     # POS-UX-42/47: open-order count per table, annotated by
     # TableLinkViewSet.get_queryset. Read-only; default 0 so a fresh
     # (unannotated) instance — e.g. a create response — still serializes.
@@ -1597,8 +1645,52 @@ class HappyHourSerializer(StrictModelSerializer):
         return instance
 
 
-class IngredientSerializer(StrictModelSerializer):
+class _PlainDecimalField(serializers.DecimalField):
+    """Plain exact decimal or refusal (next95 A, next94 residual).
+
+    Stock DRF DecimalField parses respelled text -- underscore
+    (1_0), exponent (1e1), Arabic-Indic digits -- storing a
+    value never typed plain. Plain decimal text only for
+    strings (padded plain text unchanged), JSON numbers
+    unchanged, exact to the column precision (sub-precision
+    refused, never rounded). Same shape as QuantizedMoneyField
+    at the field's own decimal_places.
+    """
+
+    def to_internal_value(self, data):
+        if isinstance(data, bool) or isinstance(
+                data, (list, tuple, dict)):
+            self.fail("invalid")
+        if isinstance(data, str):
+            _text = data.strip()
+            _body = _text[1:] if _text[:1] in "+-" else _text
+            if not _text.isascii() or _body.count(".") > 1 \
+                    or not _body.replace(".", "", 1).isdigit():
+                self.fail("invalid")
+        try:
+            _parsed = Decimal(str(data).strip())
+            _quantum = Decimal(1).scaleb(-self.decimal_places)
+            if not _parsed.is_finite() \
+                    or _parsed != _parsed.quantize(_quantum):
+                self.fail("invalid")
+        except (InvalidOperation, ValueError, TypeError):
+            self.fail("invalid")
+        return super().to_internal_value(_parsed)
+
+
+class IngredientSerializer(_StrictBoolFieldsMixin, StrictModelSerializer):
+    _STRICT_BOOL_FIELDS = ("is_active",)
     is_low_stock = serializers.SerializerMethodField()
+    # Next95 A: explicit plain lanes (see _PlainDecimalField);
+    # required/allow_null mirror the model defaults/nulls.
+    stock_quantity = _PlainDecimalField(
+        max_digits=12, decimal_places=3, required=False)
+    low_stock_threshold = _PlainDecimalField(
+        max_digits=12, decimal_places=3, required=False,
+        allow_null=True)
+    cost_per_unit = _PlainDecimalField(
+        max_digits=10, decimal_places=4, required=False,
+        allow_null=True)
 
     class Meta:
         model = Ingredient
@@ -1615,6 +1707,8 @@ class IngredientSerializer(StrictModelSerializer):
 
 
 class RecipeLineSerializer(StrictModelSerializer):
+    # Next95 A fresh: same plain lane as the recipe POST belt.
+    quantity = _PlainDecimalField(max_digits=10, decimal_places=3)
     ingredient_name = serializers.CharField(source="ingredient.name", read_only=True)
     ingredient_unit = serializers.CharField(source="ingredient.unit", read_only=True)
 

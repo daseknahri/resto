@@ -1846,6 +1846,19 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
     subscription extended + reactivated. Exact amount only; the method is
     stored on the invoice and in the audit log so cash-in-hand and bank
     receipts reconcile separately."""
+    # Next99 A fresh: method was strip/lower-coerced
+    # (" Cash " recorded as cash). Exact rail text only,
+    # refused at entry with the note text belts (next34/49)
+    # before any lookup; absent/empty keeps cash.
+    if note is not None and not isinstance(note, str):
+        raise ValueError("note must be text.")
+    if note is not None and len(note) > 500:
+        raise ValueError("note must be 500 characters or fewer.")
+    if method is not None and not isinstance(method, str):
+        raise ValueError("Payment method must be cash or bank_transfer.")
+    method = method or "cash"
+    if method not in PAYMENT_METHODS:
+        raise ValueError("Payment method must be cash or bank_transfer.")
     with schema_context(get_public_schema_name()), transaction.atomic():
         invoice = (
             SubscriptionInvoice.objects.select_for_update()
@@ -1855,22 +1868,6 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
         )
         if invoice is None:
             raise ValueError("Invoice not found.")
-        # Next34 A fresh: a non-string note crashed on note[:500]
-        # and a list method stringified into the refusal; text
-        # fields must be text at the service boundary too.
-        if note is not None and not isinstance(note, str):
-            raise ValueError("note must be text.")
-        # Next49 A fresh: an overlong payment note silently
-        # truncated at [:500] in payment_note + audit (see
-        # _strict_reason). Refuse before any status change;
-        # exact 500 still passes.
-        if note is not None and len(note) > 500:
-            raise ValueError("note must be 500 characters or fewer.")
-        if method is not None and not isinstance(method, str):
-            raise ValueError("Payment method must be cash or bank_transfer.")
-        method = str(method or "cash").strip().lower()
-        if method not in PAYMENT_METHODS:
-            raise ValueError("Payment method must be cash or bank_transfer.")
         # Next19 A fresh: the tender was compared raw against the
         # stored amount, so a drifted invoice could be "paid" with
         # money that never arrived (Infinity == Infinity, -50 paid

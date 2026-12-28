@@ -71,29 +71,35 @@ class WaiterCallCreateView(APIView):
     throttle_classes = [WaiterCallThrottle, WaiterCallIPThrottle]
 
     def post(self, request):
-        # Heavy37-D: direct-call non-object body crashed .get
-        # (500) before the text-lane guard below.
+        # Heavy37-D: direct-call non-object body guard.
         if not isinstance(getattr(request, "data", None), dict):
             return Response(
                 {"detail": "Request body must be a JSON object.",
                  "code": "invalid_body"}, status=400)
-        # Heavy31-D: list table/note str()-coerced into the stored
-        # call note / slug probe. Text lanes refuse bad_<field>.
-        for _field in ("table", "table_slug", "note"):
-            _raw = request.data.get(_field)
-            if _raw is not None and not isinstance(_raw, str):
+        # Next90 B fresh (next89 residual): public door --
+        # table slug was str()-coerced (123 read as slug
+        # "123") and note str()-coerced/truncated [:200].
+        # Real text within cap only, refused before any
+        # lookup/mutation; absent/null keeps defaults.
+        for _table_key in ("table", "table_slug"):
+            _raw_table = request.data.get(_table_key)
+            if _raw_table is not None and _raw_table != "" \
+                    and not isinstance(_raw_table, str):
                 return Response(
-                    {"detail": f"{_field} must be text.",
-                     "code": f"bad_{_field}"}, status=400)
-        table_slug = str(request.data.get("table") or request.data.get("table_slug") or "").strip()
-        # Heavy37-D: overlong note silently truncated at the
-        # column bound -- the stored/broadcast reason differed
-        # from what the customer sent. Refuse before any lookup.
-        note = str(request.data.get("note") or "").strip()
-        if len(note) > 200:
+                    {"detail": "table must be text.",
+                     "code": "bad_table"}, status=400)
+        _raw_note = request.data.get("note")
+        if _raw_note is not None and (
+                not isinstance(_raw_note, str)
+                or len(_raw_note) > 200):
             return Response(
-                {"detail": "note must be at most 200 characters.",
+                {"detail": "note must be text of 200 "
+                           "characters or fewer.",
                  "code": "bad_note"}, status=400)
+        table_slug = (request.data.get("table")
+                      or request.data.get("table_slug")
+                      or "").strip()
+        note = (_raw_note or "").strip()
         if not table_slug:
             return Response({"detail": "A table is required.", "code": "table_required"}, status=400)
 

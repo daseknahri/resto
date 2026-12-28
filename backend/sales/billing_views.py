@@ -378,10 +378,28 @@ class PublicSignupView(APIView):
         email = _txt("email").strip().lower()
         phone_raw = _txt("phone").strip()
         password = _txt("password")
-        plan_code_raw = (_txt("plan_code") or "basic").strip().lower()
-        raw_slug = _txt("slug").strip()
+        # Next99 A (next98 residual): plan_code/business_type
+        # were strip/lower-coerced, so a respelled plan/type
+        # provisioned silently. Exact select values only
+        # (FE sends exact lowercase); absent/empty keeps
+        # the basic/restaurant defaults, respelled values
+        # fall into the field errors below.
+        plan_code_raw = _txt("plan_code") or "basic"
+        raw_slug = _txt("slug")
         _slugified = slugify(raw_slug)
         requested_slug = _slugified[:50].strip("-")
+        if raw_slug and _slugified != raw_slug:
+            # Next101 A fresh (next100 residual): an explicit
+            # signup slug was slugify()-derived, provisioning
+            # at a different address than asked (punctuation-
+            # only fell back to the restaurant-name slug).
+            # Exact slugify output only; absent/empty derives
+            # from the restaurant name below.
+            errors.setdefault(
+                "slug",
+                "This address must use lowercase letters, "
+                "numbers or hyphens.")
+            requested_slug = ""
         if len(_slugified) > 50:
             # Next50 A: explicit slug over 50 refused, never
             # silently truncated onto a different address.
@@ -416,6 +434,23 @@ class PublicSignupView(APIView):
                 "Restaurant name is too long (150 characters max).")
         if len(owner_name) > 150:
             errors["owner_name"] = "Owner name is too long."
+        # Next103 A fresh: control characters inside the signup
+        # names were stored verbatim -- an internal newline/tab
+        # lands in the customer-facing tenant name and lead
+        # notes, and a NUL byte crashes Lead creation on
+        # Postgres (500 on the public signup). The admin
+        # delivery-zone text got this belt in next97 A; the
+        # signup names missed it. Plain text only; the strip
+        # house shape above stays.
+        if any(ord(_c) < 32 or ord(_c) == 127
+               for _c in restaurant_name):
+            errors.setdefault(
+                "restaurant_name",
+                "Restaurant name must be plain text.")
+        if any(ord(_c) < 32 or ord(_c) == 127
+               for _c in owner_name):
+            errors.setdefault(
+                "owner_name", "Owner name must be plain text.")
         if len(password) > 256:
             # Bound the PBKDF2 input: an unbounded password is a cheap
             # hashing-cost amplifier on a public endpoint.
@@ -769,7 +804,7 @@ class PublicSignupView(APIView):
                 result = provision_lead(
                     lead,
                     domain_suffix=_signup_domain_suffix(request.get_host()),
-                    requested_slug=requested_slug or slugify(restaurant_name)[:50] or None,
+                    requested_slug=requested_slug or slugify(restaurant_name)[:50].strip("-") or None,
                 )
             except ValueError as exc:
                 # Provisioning refused: release the phone claim so the
@@ -963,7 +998,19 @@ def _decode_ledger_cursor(raw):
         if (not isinstance(inv_id, int) or isinstance(inv_id, bool)
                 or not 1 <= inv_id <= 9223372036854775807):
             return None
-        return rank, date.fromisoformat(due), date.fromisoformat(period), inv_id
+        # Next99 A (next98 residual): date.fromisoformat also
+        # accepts basic/week respellings ("20261201",
+        # "2026-W49-2") of the minted YYYY-MM-DD. Exact
+        # plain date text only.
+        for _d in (due, period):
+            if not isinstance(_d, str) or not re.fullmatch(
+                    r"\d{4}-\d{2}-\d{2}", _d):
+                return None
+        _due = date.fromisoformat(due)
+        _period = date.fromisoformat(period)
+        if _due.isoformat() != due or _period.isoformat() != period:
+            return None
+        return rank, _due, _period, inv_id
     except (ValueError, TypeError, binascii.Error, UnicodeDecodeError,
             signing.BadSignature):
         return None
@@ -978,8 +1025,13 @@ class AdminBillingInvoicesView(APIView):
         # offset re-appended page 1; an invalid status also ran the
         # full estate sync before its 400. Validate paging + status
         # first, strictly, before any sync side effect.
-        _limit_raw = (request.query_params.get("limit") or "200").strip()
-        _offset_raw = (request.query_params.get("offset") or "0").strip()
+        # Next98 A fresh: limit/offset were strip-coerced
+        # and ?status= strip/lower-coerced, ?q= truncated
+        # at 120 (FE sends exact values / trimmed search).
+        # Exact plain text only, before the estate sync;
+        # absent/empty keeps defaults.
+        _limit_raw = request.query_params.get("limit") or "200"
+        _offset_raw = request.query_params.get("offset") or "0"
         # Next12 A fresh: isdigit() accepts superscript digits that
         # int() then raises on (500), a 5000-digit limit trips the
         # int-conversion cap, and a huge offset overflows Postgres
@@ -1001,17 +1053,27 @@ class AdminBillingInvoicesView(APIView):
         # cursor+nonzero-offset is a 400 before any sync side effect.
         _cursor = None
         if "cursor" in request.query_params:
-            _cursor_raw = (request.query_params.get("cursor") or "").strip()
+            _cursor_raw = request.query_params.get("cursor") or ""
             _cursor = _decode_ledger_cursor(_cursor_raw) if _cursor_raw else None
             if _cursor is None or int(_offset_raw) != 0:
                 return Response(
                     {"detail": "cursor is malformed or combined with offset."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-        _status_raw = (request.query_params.get("status") or "").strip().lower()
+        _status_raw = request.query_params.get("status") or ""
         if _status_raw and _status_raw not in SubscriptionInvoice.Status.values:
             return Response(
                 {"detail": "Invalid status filter."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        _search_raw = request.query_params.get("q") or ""
+        if _search_raw and (
+                _search_raw != _search_raw.strip()
+                or len(_search_raw) > 120
+                or any(ord(_c) < 32 or ord(_c) == 127
+                       for _c in _search_raw)):
+            return Response(
+                {"detail": "Invalid search filter."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         with schema_context(get_public_schema_name()):
@@ -1065,7 +1127,7 @@ class AdminBillingInvoicesView(APIView):
             # (22 Dec next7 A): searching one restaurant used to
             # sync (and lock) every needs-sync tenant in the estate
             # on a read meant to show a single ledger.
-            _search = (request.query_params.get("q") or "").strip()[:120]
+            _search = _search_raw
             _sync_qs = (
                 Tenant.objects.exclude(schema_name=get_public_schema_name())
                 .filter(_needs_sync)
@@ -1092,7 +1154,7 @@ class AdminBillingInvoicesView(APIView):
             qs = SubscriptionInvoice.objects.select_related("tenant", "plan", "recorded_by")
             # Tenant search (22 Dec next6 A): the ledger had no way to
             # find one restaurant's rows once it outgrew a page.
-            search = (request.query_params.get("q") or "").strip()[:120]
+            search = _search_raw
             if search:
                 qs = qs.filter(
                     Q(tenant__name__icontains=search)

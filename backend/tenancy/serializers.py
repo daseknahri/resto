@@ -1,4 +1,5 @@
 import re
+from decimal import Decimal
 from urllib.parse import urlparse
 
 from django.core.exceptions import DisallowedHost
@@ -6,7 +7,11 @@ from rest_framework import serializers
 from rest_framework.exceptions import ErrorDetail
 from django.utils import timezone
 
-from config.drf_fields import StrictCharField, StrictModelSerializer
+from config.drf_fields import (
+    QuantizedMoneyField,
+    StrictCharField,
+    StrictModelSerializer,
+)
 
 from .models import Plan, Profile, Tenant
 from .tiering import external_plan_code, plan_display_name, plan_entitlements
@@ -49,6 +54,12 @@ def _normalize_local_media_url(value: str, request) -> str:
 
 
 class PlanSerializer(StrictModelSerializer):
+    # Next96 A (next95 residual): price_monthly went through
+    # stock DRF DecimalField respelling (1_0, 1e1,
+    # Arabic-Indic digits stored a price never typed plain).
+    price_monthly = QuantizedMoneyField(
+        max_digits=10, decimal_places=2, required=False,
+        allow_null=True, default=None)
     tier_code = serializers.SerializerMethodField()
     tier_name = serializers.SerializerMethodField()
 
@@ -67,6 +78,24 @@ class PlanSerializer(StrictModelSerializer):
             "currency",
             "billing_period",
         ]
+
+    # Next85 A fresh (next84 residual): Plan capability flags
+    # went through DRF BooleanField coercion, so "false"/0/1
+    # respelled can_checkout/can_whatsapp_order/is_active on a
+    # string never typed as a boolean (profile/menu booleans
+    # already require a real boolean). Real booleans only;
+    # absent (partial PATCH) unchanged.
+    _STRICT_BOOL_FIELDS = (
+        "can_checkout", "can_whatsapp_order", "is_active")
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            for _field in self._STRICT_BOOL_FIELDS:
+                if _field in data and not isinstance(
+                        data.get(_field), bool):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be a boolean."})
+        return super().to_internal_value(data)
 
     def get_tier_code(self, obj):
         return external_plan_code(getattr(obj, "code", ""))
@@ -324,8 +353,30 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
     # Explicit CharField (not the model ChoiceField): legacy template values
     # "grid"/"list" must reach validate_menu_card_layout for normalisation
     # instead of failing choice validation on every whole-profile save.
-    # Heavy42-D: numeric layout coerced to text before validation.
     menu_card_layout = StrictCharField(required=False, allow_blank=True, max_length=10)
+    # Next96 A (next95 residual): the writable profile
+    # decimal lanes (owner settings / settings-import) went
+    # through stock DRF DecimalField respelling. Plain exact
+    # 2dp only; defaults mirror the model. Read-only pricing
+    # lanes above stay read-only.
+    delivery_fee = QuantizedMoneyField(
+        max_digits=8, decimal_places=2, required=False,
+        default=Decimal("0"))
+    delivery_minimum_order = QuantizedMoneyField(
+        max_digits=8, decimal_places=2, required=False,
+        default=Decimal("0"))
+    cod_max_total = QuantizedMoneyField(
+        max_digits=10, decimal_places=2, required=False,
+        default=Decimal("1000.00"))
+    guest_cod_max_total = QuantizedMoneyField(
+        max_digits=10, decimal_places=2, required=False,
+        default=Decimal("300.00"))
+    vat_rate = QuantizedMoneyField(
+        max_digits=5, decimal_places=2, required=False,
+        default=Decimal("0"))
+    daily_revenue_goal = QuantizedMoneyField(
+        max_digits=10, decimal_places=2, required=False,
+        allow_null=True, default=None)
 
     class Meta:
         model = Profile
@@ -440,6 +491,103 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
             "delivery_commission_pct",
             "platform_delivery_enabled",
         ]
+
+    # Next84 A fresh (next83 residual): the writable profile
+    # booleans -- the owner settings / settings-import surface --
+    # went through DRF BooleanField coercion, so "false"/"true"/
+    # 0/1/"0"/"1" respelled the toggle (an import could silently
+    # publish/close/enable COD on a string never typed as a
+    # boolean; sales/HappyHour booleans already require a real
+    # boolean). Real booleans only; absent (partial PATCH)
+    # unchanged.
+    _STRICT_BOOL_FIELDS = (
+        "delivery_enabled", "account_required_pickup_delivery",
+        "cod_enabled", "guest_cod_enabled",
+        "sms_notifications_enabled", "auto_confirm_reservations",
+        "reservation_reminders_enabled", "directory_opt_in",
+        "is_open", "is_menu_temporarily_disabled",
+        "is_menu_published", "auto_reset_availability",
+        "winback_enabled", "referral_enabled",
+        "auto_accept_orders",
+    )
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            for _field in self._STRICT_BOOL_FIELDS:
+                if _field in data and not isinstance(
+                        data.get(_field), bool):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be a boolean."})
+            # Next85 C fresh (next84 residual): lat/lng had no
+            # write-door validation -- 999 degrees, a bool, or a
+            # respelled coordinate stored cleanly and only the
+            # marketplace read belt kept it from sorting. Plain
+            # finite in-range coordinates or null only; absent
+            # (partial PATCH) unchanged.
+            import math as _math
+            from decimal import Decimal as _Decimal
+
+            for _field, _limit in (("lat", 90.0), ("lng", 180.0)):
+                if _field not in data:
+                    continue
+                _val = data.get(_field)
+                if _val is None:
+                    continue
+                if isinstance(_val, bool) or not isinstance(
+                        _val, (int, float, str, _Decimal)):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be a plain "
+                                 f"coordinate."})
+                if isinstance(_val, str):
+                    _text = _val.strip()
+                    _body = _text[1:] if _text[:1] in "+-" \
+                        else _text
+                    if not _text.isascii() \
+                            or _body.count(".") > 1 \
+                            or not _body.replace(
+                                ".", "", 1).isdigit():
+                        raise serializers.ValidationError(
+                            {_field: f"{_field} must be a plain "
+                                     f"coordinate."})
+                    _val = _text
+                try:
+                    _num = float(_val)
+                except (TypeError, ValueError, OverflowError):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be a plain "
+                                 f"coordinate."})
+                if not _math.isfinite(_num) \
+                        or not (-_limit <= _num <= _limit):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be between "
+                                 f"-{_limit:g} and {_limit:g}."})
+            # Next86 C fresh (next85 residual): an explicit
+            # half-pair (one coordinate set, the other null --
+            # in the payload or against the stored instance)
+            # stored cleanly and read as no-distance
+            # everywhere. The effective pair must be both set
+            # or both null when either key is written; a
+            # single-key write with no instance to complete
+            # the pair against is unchanged.
+            if "lat" in data or "lng" in data:
+                _known = ("lat" in data and "lng" in data) \
+                    or self.instance is not None
+                if _known:
+                    _eff = {}
+                    for _f in ("lat", "lng"):
+                        if _f in data:
+                            _eff[_f] = data.get(_f)
+                        else:
+                            _eff[_f] = getattr(
+                                self.instance, _f, None)
+                    if (_eff["lat"] is None) \
+                            != (_eff["lng"] is None):
+                        raise serializers.ValidationError(
+                            {"lat": "lat and lng must be set "
+                                    "together.",
+                             "lng": "lat and lng must be set "
+                                    "together."})
+        return super().to_internal_value(data)
 
     def get_capabilities(self, obj) -> dict:
         """Restaurant-only capability flags derived from business_type."""

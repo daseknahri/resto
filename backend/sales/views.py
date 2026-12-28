@@ -255,6 +255,41 @@ def _parse_positive_int(value: str, *, default: int, min_value: int = 1, max_val
     return parsed
 
 
+def _pagination_belt(request, *params):
+    # Next98 B (next97 residual): garbage/respelled paging
+    # ints silently fell back to defaults in
+    # _parse_positive_int, paging at a page never asked
+    # for. Plain integer text only (FE sends numeric
+    # paging), refused before any query; absent/empty
+    # keeps defaults, plain out-of-range keeps the clamp.
+    for _param in params:
+        _raw = request.query_params.get(_param)
+        if _raw and (
+                len(_raw) > 18
+                or not _raw.isascii()
+                or not re.fullmatch(r"-?\d+", _raw)):
+            return Response(
+                {"detail": f"Invalid {_param} filter."},
+                status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
+def _search_belt(request):
+    # Next98 B fresh: ?q= was strip-coerced / truncated
+    # (FE trims its search inputs). Exact plain search
+    # text only, refused before any query.
+    _raw = request.query_params.get("q") or ""
+    if _raw and (
+            _raw != _raw.strip()
+            or len(_raw) > 120
+            or any(ord(_c) < 32 or ord(_c) == 127
+                   for _c in _raw)):
+        return Response(
+            {"detail": "Invalid search filter."},
+            status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
 def _next_unique_slug(raw_value, *, fallback: str, max_length: int, used: set[str]) -> str:
     base = slugify(str(raw_value or "").strip()) or fallback
     base = base[:max_length].strip("-") or fallback
@@ -810,9 +845,14 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         # silently rewritten to the fallback/truncated slug. Export
         # carries slugify output; anything else refuses pre-wipe.
         value = row.get(field)
-        if value is None or not value.strip():
+        if value is None or value == "":
             return
-        slug = value.strip()
+        # Next104 A residual: a padded slug strip-canonicalised
+        # into a URL never typed in plain form; export slugs
+        # are exact. Padded (incl. blank-space) refuses.
+        if value != value.strip():
+            raise ValueError(f"{where}.{field} must be a valid slug.")
+        slug = value
         if len(slug) > max_length or not re.fullmatch(
                 r"[a-z0-9]+(?:[-_][a-z0-9]+)*", slug):
             raise ValueError(f"{where}.{field} must be a valid slug.")
@@ -823,9 +863,15 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         # and rendered as an <img> src. Blank, a local /media/ path,
         # or an absolute http(s) URL only.
         value = row.get("image_url")
-        if value is None or not value.strip():
+        if value is None or value == "":
             return
-        url = value.strip()
+        # Next105 A residual: a padded image_url strip-
+        # canonicalised into a URL never typed in plain form;
+        # export URLs are exact. Padded (incl. blank-space)
+        # refuses pre-wipe.
+        if value != value.strip():
+            raise ValueError(f"{where}.image_url must be a valid URL.")
+        url = value
         if len(url) > 2000 or any(
                 ch.isspace() or ord(ch) < 32 for ch in url):
             raise ValueError(f"{where}.image_url must be a valid URL.")
@@ -843,12 +889,28 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         if field not in row or row[field] in (None, ""):
             return
         value = row[field]
+        # Next104 A residual: a padded digit string (" 1 ")
+        # strip-canonicalised; export ints are exact (real ints
+        # or exact digit strings). Padded refuses pre-wipe.
+        if isinstance(value, str) and value != value.strip():
+            raise ValueError(f"{where}.{field} must be an integer.")
+        # Next105 A residual: a leading-zero digit string
+        # ("007", "-0") canonicalised to an int never typed in
+        # plain form; export ints are exact. Refuse pre-wipe.
+        if isinstance(value, str):
+            _digits = value[1:] if value[:1] == "-" else value
+            if len(_digits) > 1 and _digits.startswith("0"):
+                raise ValueError(
+                    f"{where}.{field} must be an integer.")
+            if value == "-0":
+                raise ValueError(
+                    f"{where}.{field} must be an integer.")
         if isinstance(value, bool) or not (
                 isinstance(value, int)
                 or (isinstance(value, str)
-                    and value.strip().lstrip("-").isascii()
-                    and value.strip().lstrip("-").isdigit()
-                    and len(value.strip().lstrip("-")) <= 19)):
+                    and value.lstrip("-").isascii()
+                    and value.lstrip("-").isdigit()
+                    and len(value.lstrip("-")) <= 19)):
             raise ValueError(f"{where}.{field} must be an integer.")
         # Next41 A carried: position/max_select bounds were not
         # swept -- a negative silently clamped at create and a
@@ -874,9 +936,15 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         # an amount never typed in plain form. Plain decimal text
         # only for string money; JSON numbers unchanged.
         if isinstance(value, str):
-            # Heavy48 B: ".5"/"10." shorthand refused.
+            # Next104 A residual: padded money text (" 45.00 ")
+            # strip-canonicalised; export money strings are
+            # exact. Padded refuses pre-wipe.
+            if value != value.strip():
+                raise ValueError(
+                    f"{where}.{field} must be a number.")
+            # Heavy48 B: ".5"/"10." shorthand refused too.
             if not re.fullmatch(
-                    r"[+-]?[0-9]+(\.[0-9]+)?", value.strip()):
+                    r"[+-]?[0-9]+(\.[0-9]+)?", value):
                 raise ValueError(f"{where}.{field} must be a number.")
         try:
             amount = Decimal(str(value).strip())
@@ -1021,7 +1089,16 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
             # Next41 A fresh: a garbage currency ("MAD!"/"M") was
             # stored truncated to 8 chars; export carries a
             # 3-letter code (blank keeps the USD default).
-            _currency = (raw_dish.get("currency") or "").strip()
+            # Next105 A fresh: a padded currency (" MAD ")
+            # strip-canonicalised like the padded slug/int/
+            # money lanes (next104 A); export codes are exact.
+            # Padded (incl. blank-space) refuses; the lowercase
+            # respelling house shape stays.
+            _raw_currency = raw_dish.get("currency") or ""
+            if _raw_currency != _raw_currency.strip():
+                raise ValueError(
+                    f"{dwhere}.currency must be a 3-letter code.")
+            _currency = _raw_currency.strip()
             if _currency and not (
                     len(_currency) == 3 and _currency.isascii()
                     and _currency.isalpha()):
@@ -1485,14 +1562,49 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
         return [IsPlatformAdmin()]
 
     def get_queryset(self):
+        # Next96 B (next95 residual): garbage ?status= was
+        # stripped/lowered and filtered silently to an empty
+        # admin list; ?source= was stripped into a match never
+        # typed exact. Exact enum status / plain bounded
+        # source text only (source is free-form stored text,
+        # no choices), refused before any query. List-action
+        # only: get_queryset is shared with create/destroy.
+        # Absent/empty keeps the unfiltered list (FE sends
+        # exact LEAD_STATUS_OPTIONS values or omits).
+        _params = self.request.query_params
+        _status = _params.get("status")
+        _source = _params.get("source")
+        if getattr(self, "action", None) == "list":
+            if _status and _status not in (
+                    "new", "contacted", "won", "lost", "no_show",
+                    "paid", "provisioning", "live"):
+                raise DRFValidationError(
+                    {"detail": "Invalid status filter."})
+            if _source and (
+                    _source != _source.strip()
+                    or len(_source) > 100
+                    or any(ord(_c) < 32 or ord(_c) == 127
+                           for _c in _source)):
+                raise DRFValidationError(
+                    {"detail": "Invalid source filter."})
+            # Next97 B (next96 residual): ?tenant= was
+            # strip/lower-coerced, so a respelled slug
+            # silently matched or emptied the list (FE does
+            # not send it). Exact slug text only.
+            _tenant = _params.get("tenant")
+            if _tenant and (
+                    len(_tenant) > 50
+                    or not re.fullmatch(
+                        r"[a-z0-9]+(?:-[a-z0-9]+)*", _tenant)):
+                raise DRFValidationError(
+                    {"detail": "Invalid tenant filter."})
         queryset = _with_reservation_reminder_metrics(
             Lead.objects.filter(archived_at__isnull=True)
             .select_related("plan", "tenant")
             .order_by("-created_at")
         )
-        source = (self.request.query_params.get("source") or "").strip()
-        if source:
-            queryset = queryset.filter(source=source)
+        if _source:
+            queryset = queryset.filter(source=_source)
         else:
             # The provisioning/operations list must show genuine sales leads only.
             # Reservation/table bookings also create Lead rows but must never appear in
@@ -1502,9 +1614,8 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
         tenant_slug = (self.request.query_params.get("tenant") or "").strip().lower()
         if tenant_slug:
             queryset = queryset.filter(tenant__slug=tenant_slug)
-        status_filter = (self.request.query_params.get("status") or "").strip().lower()
-        if status_filter:
-            queryset = queryset.filter(status=status_filter)
+        if _status:
+            queryset = queryset.filter(status=_status)
         return queryset
 
     def create(self, request, *args, **kwargs):
@@ -1828,6 +1939,10 @@ class ProvisioningJobViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     permission_classes = [IsPlatformAdmin]
 
     def list(self, request, *args, **kwargs):
+        # Next98 B: provisioning limit fallback verified
+        # pinned deliberate (test_non_numeric_limit_uses_
+        # default) in integrate chunk4 -- kept, unlike the
+        # audit/tenant/reservation paging belts below.
         limit = _parse_positive_int(
             request.query_params.get("limit"),
             default=100,
@@ -1851,18 +1966,38 @@ class AdminAuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     permission_classes = [IsPlatformAdmin]
 
     def list(self, request, *args, **kwargs):
+        # Next97 B fresh: ?action=/?tenant= were strip/lower
+        # coerced and ?q= truncated at 120 (FE trims its
+        # inputs and sends exact values). Exact plain text
+        # only, refused before any query.
+        action_filter = request.query_params.get("action") or ""
+        if action_filter and (
+                len(action_filter) > 64
+                or not re.fullmatch(r"[a-z0-9_]+", action_filter)):
+            return Response({"detail": "Invalid action filter."}, status=status.HTTP_400_BAD_REQUEST)
+        tenant_slug = request.query_params.get("tenant") or ""
+        if tenant_slug and (
+                len(tenant_slug) > 50
+                or not re.fullmatch(
+                    r"[a-z0-9]+(?:-[a-z0-9]+)*", tenant_slug)):
+            return Response({"detail": "Invalid tenant filter."}, status=status.HTTP_400_BAD_REQUEST)
+        search = request.query_params.get("q") or ""
+        if search and (
+                search != search.strip()
+                or len(search) > 120
+                or any(ord(_c) < 32 or ord(_c) == 127
+                       for _c in search)):
+            return Response({"detail": "Invalid search filter."}, status=status.HTTP_400_BAD_REQUEST)
+        _belt = _pagination_belt(request, "page", "page_size")
+        if _belt is not None:
+            return _belt
         queryset = self.get_queryset()
-        action_filter = (request.query_params.get("action") or "").strip().lower()
         if action_filter:
             queryset = queryset.filter(action=action_filter)
-
-        tenant_slug = (request.query_params.get("tenant") or "").strip().lower()
         if tenant_slug:
             queryset = queryset.filter(tenant__slug=tenant_slug)
-
-        search = (request.query_params.get("q") or "").strip()
         if search:
-            term = search[:120]
+            term = search
             queryset = queryset.filter(
                 Q(action__icontains=term)
                 | Q(target_repr__icontains=term)
@@ -1910,15 +2045,20 @@ class AdminTenantListView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     def get(self, request):
-        status_filter = (request.query_params.get("status") or "").strip().lower()
+        # Next98 B fresh: ?status= strip/lower, ?q= strip/
+        # truncate (FE sends exact values, trimmed search).
+        status_filter = request.query_params.get("status") or ""
         if status_filter and status_filter not in {
             Tenant.LifecycleStatus.ACTIVE,
             Tenant.LifecycleStatus.SUSPENDED,
             Tenant.LifecycleStatus.CANCELED,
         }:
             return Response({"detail": "Invalid status filter."}, status=status.HTTP_400_BAD_REQUEST)
-
-        search = (request.query_params.get("q") or "").strip()
+        _belt = _search_belt(request) or _pagination_belt(
+            request, "page", "page_size")
+        if _belt is not None:
+            return _belt
+        search = request.query_params.get("q") or ""
         page = _parse_positive_int(
             request.query_params.get("page"),
             default=1,
@@ -1961,7 +2101,7 @@ class AdminTenantListView(APIView):
             if status_filter:
                 queryset = queryset.filter(lifecycle_status=status_filter)
             if search:
-                term = search[:120]
+                term = search
                 queryset = queryset.filter(
                     Q(name__icontains=term)
                     | Q(slug__icontains=term)
@@ -2426,6 +2566,12 @@ class AdminTenantDeliveryView(APIView):
                 # customer-facing zone text at the column bound.
                 if _zone is not None and len(_zone) > 200:
                     return Response({"detail": "delivery_zone_description must be 200 characters or fewer.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
+                # Next97 A fresh: control characters stored in
+                # the customer-facing zone text unchecked.
+                if _zone is not None and any(
+                        ord(_c) < 32 or ord(_c) == 127
+                        for _c in _zone):
+                    return Response({"detail": "delivery_zone_description must be plain text.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
                 profile.delivery_zone_description = _zone or ""
                 update_fields.append("delivery_zone_description")
 
@@ -2479,6 +2625,9 @@ class AdminTenantTimelineView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     def get(self, request, tenant_id):
+        _belt = _pagination_belt(request, "page", "page_size")
+        if _belt is not None:
+            return _belt
         page = _parse_positive_int(
             request.query_params.get("page"),
             default=1,
@@ -2561,7 +2710,11 @@ class AdminTenantSettingsImportView(APIView):
                 status=status.HTTP_400_BAD_REQUEST)
         body = request.data
         _mode_raw = body.get("mode", "replace")
-        mode = _mode_raw.strip().lower() if isinstance(_mode_raw, str) else ""
+        # Next97 A fresh: mode was strip/lower-coerced, so a
+        # respelled " REPLACE " ran the destructive replace
+        # import (FE sends exact dry_run/replace). Exact mode
+        # text only; a missing mode keeps the replace default.
+        mode = _mode_raw if isinstance(_mode_raw, str) else ""
         if mode not in {"replace", "dry_run"}:
             return Response(
                 {"detail": "Unsupported mode. Use replace or dry_run.",
@@ -2881,10 +3034,21 @@ class AdminReservationAlertsView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     def get(self, request):
-        state_filter = (request.query_params.get("state") or "all").strip().lower()
+        # Next97 B fresh: ?state=/?tenant= were strip/lower
+        # coerced (FE sends exact state values, no tenant).
+        # Exact enum / slug text only, before any query.
+        state_filter = request.query_params.get("state") or "all"
         if state_filter not in {"all", "overdue", "due_soon"}:
             return Response({"detail": "Invalid state filter."}, status=status.HTTP_400_BAD_REQUEST)
-        tenant_slug = (request.query_params.get("tenant") or "").strip().lower()
+        tenant_slug = request.query_params.get("tenant") or ""
+        if tenant_slug and (
+                len(tenant_slug) > 50
+                or not re.fullmatch(
+                    r"[a-z0-9]+(?:-[a-z0-9]+)*", tenant_slug)):
+            return Response({"detail": "Invalid tenant filter."}, status=status.HTTP_400_BAD_REQUEST)
+        _belt = _pagination_belt(request, "limit")
+        if _belt is not None:
+            return _belt
         limit = _parse_positive_int(request.query_params.get("limit"), default=30, min_value=1, max_value=200)
 
         with schema_context(get_public_schema_name()):
@@ -2975,13 +3139,18 @@ class OwnerReservationListView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        status_filter = (request.query_params.get("status") or "").strip().lower()
+        # Next98 B fresh: exact enum/search text only
+        # (FE sends exact values, trimmed search).
+        status_filter = request.query_params.get("status") or ""
         if status_filter and status_filter not in OWNER_RESERVATION_STATUSES:
             return Response({"detail": "Invalid status filter."}, status=status.HTTP_400_BAD_REQUEST)
-        reminder_filter = (request.query_params.get("reminder_status") or "").strip().lower()
+        reminder_filter = request.query_params.get("reminder_status") or ""
         if reminder_filter and reminder_filter not in OWNER_REMINDER_STATUSES:
             return Response({"detail": "Invalid reminder_status filter."}, status=status.HTTP_400_BAD_REQUEST)
-        search = (request.query_params.get("q") or "").strip()
+        _belt = _search_belt(request)
+        if _belt is not None:
+            return _belt
+        search = request.query_params.get("q") or ""
         from_date_raw = request.query_params.get("from")
         to_date_raw = request.query_params.get("to")
         booked_for_date_raw = request.query_params.get("booked_for_date")
@@ -3006,6 +3175,9 @@ class OwnerReservationListView(APIView):
             return Response({"detail": "'from' date cannot be after 'to' date."}, status=status.HTTP_400_BAD_REQUEST)
         if booked_for_from and booked_for_to and booked_for_from > booked_for_to:
             return Response({"detail": "'booked_for_from' cannot be after 'booked_for_to'."}, status=status.HTTP_400_BAD_REQUEST)
+        _belt = _pagination_belt(request, "page", "page_size")
+        if _belt is not None:
+            return _belt
         page = _parse_positive_int(
             request.query_params.get("page"),
             default=1,
@@ -3426,6 +3598,9 @@ class OwnerReservationTimelineView(APIView):
         _blocked = _reservations_unavailable_response(tenant)
         if _blocked is not None:
             return _blocked
+        _belt = _pagination_belt(request, "limit")
+        if _belt is not None:
+            return _belt
         limit = _parse_positive_int(
             request.query_params.get("limit"),
             default=50,
@@ -3716,13 +3891,18 @@ class OwnerReservationExportView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        status_filter = (request.query_params.get("status") or "").strip().lower()
+        # Next98 B fresh: exact enum/search text only
+        # (FE sends exact values, trimmed search).
+        status_filter = request.query_params.get("status") or ""
         if status_filter and status_filter not in OWNER_RESERVATION_STATUSES:
             return Response({"detail": "Invalid status filter."}, status=status.HTTP_400_BAD_REQUEST)
-        reminder_filter = (request.query_params.get("reminder_status") or "").strip().lower()
+        reminder_filter = request.query_params.get("reminder_status") or ""
         if reminder_filter and reminder_filter not in OWNER_REMINDER_STATUSES:
             return Response({"detail": "Invalid reminder_status filter."}, status=status.HTTP_400_BAD_REQUEST)
-        search = (request.query_params.get("q") or "").strip()
+        _belt = _search_belt(request)
+        if _belt is not None:
+            return _belt
+        search = request.query_params.get("q") or ""
         from_date_raw = request.query_params.get("from")
         to_date_raw = request.query_params.get("to")
         from_date = _parse_iso_date(from_date_raw or "")
@@ -4956,7 +5136,14 @@ class AdminTierUpgradeRequestListView(APIView):
     permission_classes = [IsPlatformAdmin]
 
     def get(self, request):
-        status_filter = (request.query_params.get("status") or "").strip().lower()
+        # Next95 B (next94 residual): garbage ?status= was
+        # stripped/lowered and filtered silently to an empty
+        # list. Exact enum text only, refused before any
+        # query; absent/empty keeps the unfiltered list.
+        status_filter = request.query_params.get("status")
+        if status_filter and status_filter not in (
+                "pending", "approved", "rejected", "canceled"):
+            return Response({"detail": "Invalid status filter."}, status=status.HTTP_400_BAD_REQUEST)
         with schema_context(get_public_schema_name()):
             rows = TierUpgradeRequest.objects.select_related(
                 "tenant",

@@ -41,7 +41,9 @@ class Next66ATests(TransactionTestCase):
         from sales.views import _validate_settings_import_payload as validate
 
         validate(_cat(price="45.00"), None)
-        validate(_cat(price=" 45.5 "), None)
+        # Next104 A: padded money no longer strip-canonicalises
+        # (export money strings are exact); plain exact passes.
+        validate(_cat(price="45.5"), None)
         validate(_cat(price="45.500"), None)
         validate(_cat(price=45), None)
         validate(_cat(price=45.5), None)

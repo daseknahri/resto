@@ -102,22 +102,16 @@ def _finite_money(v):
 
 
 def _valid_int(v, lo, hi):
-    if isinstance(v, bool):
+    # Next92 B fresh: int() respelled shares/item_ids/
+    # customer_id/covers -- "1_0" read as 10, Arabic-Indic
+    # digits and float ids reinterpreted. Plain int only
+    # (int or digit text), same range contract.
+    if isinstance(v, str) and v.strip().isascii() \
+            and v.strip().isdigit():
+        v = int(v.strip())
+    if not isinstance(v, int) or isinstance(v, bool):
         return None
-    # Heavy54 B fresh: int() parsed respelled text (underscore,
-    # Arabic-Indic/fullwidth digits) onto a shares/covers/item-id
-    # count never typed in plain form. Plain integer text only
-    # for strings; JSON numbers unchanged.
-    if isinstance(v, str) and not re.fullmatch(
-            r"[+-]?[0-9]+", v.strip()):
-        return None
-    try:
-        n = int(v)
-    except (TypeError, ValueError):
-        return None
-    if isinstance(v, float) and not v.is_integer():
-        return None
-    return n if lo <= n <= hi else None
+    return v if lo <= v <= hi else None
 
 
 def hash_participant_token(token: str) -> str:

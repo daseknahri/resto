@@ -189,7 +189,11 @@ class CustomerProfileBirthdayTests(SimpleTestCase):
         # birthday should have been set
         self.assertEqual(mock_customer.birthday, date(1990, 6, 15))
 
-    def test_invalid_birthday_ignored(self):
+    def test_invalid_birthday_refused(self):
+        # Next105 B: an invalid birthday was silently ignored
+        # with a 200, so the client believed it had landed.
+        # Hard 400, nothing mutated (pin overturned under the
+        # strictness default; found by integrate chunk1).
         from accounts.views import CustomerProfileUpdateView
         from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -201,8 +205,10 @@ class CustomerProfileBirthdayTests(SimpleTestCase):
 
         resp = CustomerProfileUpdateView.as_view()(req)
 
-        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.data["code"], "invalid_birthday")
         self.assertIsNone(mock_customer.birthday)  # unchanged
+        mock_customer.save.assert_not_called()
 
     def test_empty_birthday_clears_field(self):
         from accounts.views import CustomerProfileUpdateView

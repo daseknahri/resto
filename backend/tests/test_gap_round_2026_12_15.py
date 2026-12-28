@@ -80,19 +80,17 @@ class WaitlistBoundsTests(SimpleTestCase):
         resp = self._post(self._base(email="not-an-email"))
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
-    def test_oversized_fields_bounded_not_500(self):
+    def test_oversized_fields_refused_not_500(self):
+        # Next91 A: hard 400 over truncate/clamp (reversible
+        # default, eye question) -- still never a 500.
         with patch("menu.views.WaitlistEntry") as mock_we:
             mock_we.objects.create.return_value = MagicMock(id=3)
             resp = self._post(self._base(
                 name="A" * 500, phone="0" * 200, notes="n" * 5000,
                 party_size=999999,
             ))
-        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
-        kwargs = mock_we.objects.create.call_args.kwargs
-        self.assertLessEqual(len(kwargs["name"]), 150)
-        self.assertLessEqual(len(kwargs["phone"]), 50)
-        self.assertLessEqual(len(kwargs["notes"]), 1000)
-        self.assertLessEqual(kwargs["party_size"], 100)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        mock_we.objects.create.assert_not_called()
 
 
 class AnalyticsMetadataTests(SimpleTestCase):

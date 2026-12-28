@@ -805,9 +805,46 @@ class TranslateView(APIView):
                 status=503,
             )
 
-        text = str(request.data.get("text") or "").strip()
-        target_lang = str(request.data.get("target_lang") or "").strip().lower()
-        source_lang = str(request.data.get("source_lang") or "auto").strip().lower()
+        # Next93 A fresh: text/target_lang/source_lang were
+        # str()-coerced, so a list/dict/number text was sent
+        # to the provider as its repr (burning translation
+        # credit) and a garbage source_lang was accepted and
+        # echoed. Real text and supported langs only,
+        # refused before any provider call.
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object.",
+                 "code": "bad_body"}, status=400)
+        _raw_text = request.data.get("text")
+        if _raw_text is not None and not isinstance(
+                _raw_text, str):
+            return Response(
+                {"text": ["This field must be text."]},
+                status=400)
+        text = (_raw_text or "").strip()
+        _raw_target = request.data.get("target_lang")
+        if _raw_target is not None and not isinstance(
+                _raw_target, str):
+            return Response(
+                {"target_lang": ["This field must be text."]},
+                status=400)
+        target_lang = (_raw_target or "").strip().lower()
+        _raw_source = request.data.get("source_lang")
+        if _raw_source is not None and not isinstance(
+                _raw_source, str):
+            return Response(
+                {"source_lang": ["This field must be text."]},
+                status=400)
+        source_lang = (_raw_source or "auto").strip().lower() \
+            or "auto"
+        if source_lang != "auto" \
+                and source_lang not in _TRANSLATE_SUPPORTED:
+            return Response(
+                {"source_lang": [
+                    "Must be auto or one of: "
+                    + ", ".join(sorted(_TRANSLATE_SUPPORTED))
+                    + "."]},
+                status=400)
 
         if not text:
             return Response({"text": ["This field is required."]}, status=400)
@@ -907,7 +944,23 @@ class OwnerDeletionRequestView(APIView):
         if getattr(user, "tenant_id", None) != getattr(tenant, "id", None):
             return Response({"detail": "Owner access required."}, status=403)
 
-        reason = str(request.data.get("reason", "") or "").strip()[:500]
+        # Next93 A fresh: reason was str()-coerced and
+        # truncated [:500] into the stored reason, audit log
+        # and admin email. Real text within the column cap
+        # only, refused before any mutation.
+        if not isinstance(request.data, dict):
+            return Response(
+                {"detail": "Request body must be an object.",
+                 "code": "bad_body"}, status=400)
+        _raw_reason = request.data.get("reason")
+        if _raw_reason is not None and (
+                not isinstance(_raw_reason, str)
+                or len(_raw_reason.strip()) > 500):
+            return Response(
+                {"detail": "reason must be text of 500 "
+                           "characters or fewer.",
+                 "code": "bad_reason"}, status=400)
+        reason = (_raw_reason or "").strip()
 
         from django.utils import timezone as _tz
         from django_tenants.utils import schema_context
@@ -969,6 +1022,43 @@ class OwnerDeletionRequestView(APIView):
         return Response({"status": "requested", "deletion_requested_at": t.deletion_requested_at.isoformat()})
 
 
+def _manifest_colour(value, fallback):
+    """Stored colour only when exact #RRGGBB (next95 A).
+
+    Legacy/imported stored text reached the manifest unchecked
+    (and a non-string crashed .strip()). Fitting candidate or
+    the platform default, never the garbage verbatim.
+    """
+    if isinstance(value, str):
+        _text = value.strip()
+        if len(_text) == 7 and _text[0] == "#" and all(
+                _c in "0123456789abcdefABCDEF"
+                for _c in _text[1:]):
+            return _text
+    return fallback
+
+
+def _manifest_logo_url(value):
+    """Stored logo only as http(s) or root-relative URL.
+
+    A stored javascript:/data:/protocol-relative logo reached
+    the manifest icon src unchecked. Fitting candidate or ""
+    (icon omitted), never reinterpreted.
+    """
+    if not isinstance(value, str):
+        return ""
+    _text = value.strip()
+    if not _text or any(_c.isspace() or ord(_c) < 32
+                        or _c == "\\" for _c in _text):
+        return ""
+    if _text.startswith("/") and not _text.startswith("//"):
+        return _text
+    _parsed = urlparse(_text)
+    if _parsed.scheme in ("http", "https") and _parsed.netloc:
+        return _text
+    return ""
+
+
 class AppManifestView(APIView):
     """
     GET /app-manifest.json
@@ -1016,11 +1106,43 @@ class AppManifestView(APIView):
         else:
             # Pull profile fields
             profile = getattr(tenant, "profile", None)
-            restaurant_name = getattr(tenant, "name", "Restaurant") or "Restaurant"
-            short_name = restaurant_name[:12]  # manifest short_name limit
-            logo_url = (getattr(profile, "logo_url", "") or "").strip()
-            primary_color = (getattr(profile, "primary_color", "") or "#0b1c1a").strip() or "#0b1c1a"
-            secondary_color = (getattr(profile, "secondary_color", "") or "#F59E0B").strip() or "#F59E0B"
+            _raw_name = getattr(tenant, "name", "Restaurant")
+            # Next96 A (next95 residual): description/start_url
+            # lanes -- start_url is a constant, but description
+            # interpolates the stored name, so a control-char
+            # or overlong (>200, beyond the column) legacy name
+            # reached name + description unchecked. Fitting
+            # candidate or the default, never verbatim.
+            _name_text = (
+                _raw_name.strip()
+                if isinstance(_raw_name, str) else "")
+            restaurant_name = (
+                _name_text
+                if _name_text and len(_name_text) <= 200
+                and not any(ord(_c) < 32 or ord(_c) == 127
+                            for _c in _name_text)
+                else "Restaurant")
+            # Next94 A (next93 residual): short_name was
+            # name[:12], a mid-word cut ("Chez Hassan " with a
+            # trailing space). Longest whole-word prefix that
+            # fits the 12-char manifest guidance wins; when no
+            # word fits, omit short_name (launchers fall back
+            # to name) rather than truncating.
+            _words = str(restaurant_name).split()
+            short_name = ""
+            for _word in _words:
+                _candidate = f"{short_name} {_word}".strip()
+                if len(_candidate) > 12:
+                    break
+                short_name = _candidate
+            # Next95 A (next94 residual): stored logo/colour
+            # lanes unchecked -- fitting candidates only.
+            logo_url = _manifest_logo_url(
+                getattr(profile, "logo_url", ""))
+            primary_color = _manifest_colour(
+                getattr(profile, "primary_color", ""), "#0b1c1a")
+            secondary_color = _manifest_colour(
+                getattr(profile, "secondary_color", ""), "#F59E0B")
 
             tenant_icons = list(icons)
             if logo_url:
@@ -1028,7 +1150,7 @@ class AppManifestView(APIView):
 
             manifest = {
                 "name": restaurant_name,
-                "short_name": short_name,
+                **({"short_name": short_name} if short_name else {}),
                 "description": f"Order online from {restaurant_name}",
                 "start_url": "/browse",
                 "scope": "/",

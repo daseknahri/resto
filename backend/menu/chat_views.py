@@ -55,34 +55,47 @@ class StaffChatView(APIView):
         return Response({"results": [_serialize(m) for m in msgs]})
 
     def post(self, request):
-        # Heavy37-D: a list/dict/number body str()-coerced into a
-        # stored + broadcast staff message ("['x']"), an overlong
-        # message silently truncated at the column bound, and a
-        # direct-call non-object body crashed .get (500). Text
-        # only, refuse overlong, nothing stored on refusal.
+        # Heavy37-D: direct-call non-object body guard.
         if not isinstance(getattr(request, "data", None), dict):
             return Response(
                 {"detail": "Request body must be a JSON object.",
                  "code": "invalid_body"}, status=400)
-        raw_body = request.data.get("body")
-        if raw_body is not None and not isinstance(raw_body, str):
+        # Next91 B fresh (next90 residual): chat body was
+        # str()-coerced/truncated [:1000] into the persisted
+        # staff message. Real text within cap only, refused
+        # before any create/broadcast; empty unchanged.
+        _raw_body = request.data.get("body")
+        if _raw_body is not None and (
+                not isinstance(_raw_body, str)
+                or len(_raw_body) > 1000):
             return Response(
-                {"detail": "body must be text.", "code": "bad_body"},
-                status=400)
-        body = (raw_body or "").strip()
-        if len(body) > 1000:
-            return Response(
-                {"detail": "Message must be at most 1000 characters.",
-                 "code": "body_too_long"}, status=400)
+                {"detail": "body must be text of 1000 "
+                           "characters or fewer.",
+                 "code": "bad_body"}, status=400)
+        body = (_raw_body or "").strip()
         if not body:
             return Response({"detail": "Message is empty.", "code": "empty"}, status=400)
         user = request.user
-        author_name = (
-            (getattr(user, "get_full_name", lambda: "")() or "").strip()
-            or getattr(user, "first_name", "")
-            or (getattr(user, "email", "") or "").split("@")[0]
-            or "Staff"
+        # Next93 B fresh (next92 residual): author_name was
+        # derived then truncated [:80], silently cutting a
+        # long profile name in the persisted message. First
+        # candidate that fits the 80-char column wins (full
+        # name, first name, email local part, "Staff");
+        # nothing is truncated and posting never refuses
+        # over a profile name.
+        _full = getattr(user, "get_full_name", lambda: "")()
+        _email = getattr(user, "email", "")
+        _candidates = (
+            _full.strip() if isinstance(_full, str) else "",
+            getattr(user, "first_name", ""),
+            _email.split("@")[0]
+            if isinstance(_email, str) else "",
         )
-        msg = StaffMessage.objects.create(author=user, author_name=author_name[:80], body=body)
+        author_name = next(
+            (c.strip() for c in _candidates
+             if isinstance(c, str) and c.strip()
+             and len(c.strip()) <= 80),
+            "Staff")
+        msg = StaffMessage.objects.create(author=user, author_name=author_name, body=body)
         broadcast(_schema(), "owner", "chat.message", _serialize(msg))
         return Response(_serialize(msg), status=201)

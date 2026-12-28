@@ -179,10 +179,16 @@ class WaiterCallThrottle(SimpleRateThrottle):
         # Body may not be parsed yet on throttle check — use request.data
         # which DRF has already parsed at this point.
         try:
-            table_slug = (
-                str(request.data.get("table") or request.data.get("table_slug") or "").strip()
+            # Next91 B fresh (next90 residual): the key
+            # str()-coerced the slug, so garbage 123 shared
+            # the real table "123" bucket (and could 429 it).
+            # Only real text keys a table bucket; garbage
+            # falls back to the IP ident below.
+            _raw_slug = (request.data.get("table")
+                         or request.data.get("table_slug"))
+            table_slug = (_raw_slug.strip()
+                          if isinstance(_raw_slug, str) else None) \
                 or None
-            )
         except Exception:
             pass
 
