@@ -822,6 +822,18 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
             "actor_role must be text of 12 characters or fewer.",
             code="bad_actor_role")
     actor_role = actor_role.strip()
+    # Next111 C fresh: the stripped role value was never
+    # judged -- a respelled "Owner"/"ADMIN" or garbage
+    # "staff" missed the == "owner" owner-kept-cash check
+    # below, so the partner wallet topped up on cash the
+    # restaurant already kept (the double-pay shape next59
+    # closed for padding). The only prod callers pass exact
+    # "admin"/"owner"; any other non-empty role refuses
+    # before any lookup. Empty/None keep the pinned lane.
+    if actor_role not in ("", "admin", "owner"):
+        raise CashHandInError(
+            "actor_role must be admin or owner.",
+            code="bad_actor_role")
     # Next59 C fresh: handin_id / tenant_id filtered raw --
     # float/True truncated onto another row, huge overflowed.
     if handin_id is not None:
