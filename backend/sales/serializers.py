@@ -185,6 +185,19 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
     def validate_booked_for(self, value):
         return validate_reservation_booked_for(value)
 
+    def validate_name(self, value):
+        # Next104 A residual: the lead-create / provision name
+        # lane trimmed edges only, so control characters inside
+        # the name were stored verbatim -- an internal newline
+        # lands in the customer-facing lead name and a NUL byte
+        # crashes Lead creation on Postgres. Signup names got
+        # this belt in next103 A; the lead name missed it.
+        # Plain text only; the edge-trim house shape stays.
+        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+            raise serializers.ValidationError(
+                "Name must be plain text.")
+        return value
+
     def validate(self, attrs):
         if attrs.get("hp"):
             raise serializers.ValidationError("Invalid submission")
