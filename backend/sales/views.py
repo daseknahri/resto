@@ -965,6 +965,23 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 != len(_tenant_block["domains"])):
             raise ValueError(
                 "Import payload 'tenant.domains' must be a list of text.")
+        # Next111 A residual: IP/numeric-TLD domains judged
+        # above (next110), but a single-label domain other
+        # than the pinned localhost dev domain, and a dotted
+        # domain whose TLD is one letter or alphanumeric
+        # (example.c, example.a1 -- no such TLD; provisioning
+        # writes slug.<suffix>, real TLDs are alpha >=2 or
+        # xn-- punycode), still imported pre-wipe. Refuse
+        # both; localhost/chez.localhost stay pinned.
+        if "domains" in _tenant_block and any(
+                ("." not in domain
+                 and domain.casefold() != "localhost")
+                or ("." in domain and not re.fullmatch(
+                    r"[A-Za-z]{2,}|xn--[A-Za-z0-9-]{2,}",
+                    domain.rsplit(".", 1)[-1], re.IGNORECASE))
+                for domain in _tenant_block["domains"]):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
         # Next109 A residual: slug/schema start-char judged
         # above; a reserved slug/schema (provisioning's
         # RESERVED_SLUGS + the pg_ system namespace -- never a
