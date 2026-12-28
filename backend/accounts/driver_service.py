@@ -637,6 +637,20 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
         if existing is not None:
             return _replay_or_reject(existing)
 
+    # Next108 C residual: a fresh admin settlement had no
+    # suspension belt -- a suspended driver (flag or
+    # verification-status mirror) could still be handed cash,
+    # and a non-driver row could settle delivery owed. The
+    # replay above already returned any settled row, so this
+    # judges fresh money only; unapproved-but-owed settlement
+    # keeps the money-owed shape (admin offboarding).
+    if not getattr(_locked, "is_driver", False):
+        raise WalletError("driver not found")
+    if getattr(_locked, "is_suspended", False) is True or \
+            getattr(_locked, "driver_verification_status", "") \
+            == "suspended":
+        raise WalletError("driver account suspended")
+
     owed = _owed(driver_id)
     if amount > owed:
         raise WalletError("payout exceeds the amount owed to this driver")
@@ -833,6 +847,22 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
         # code; confirm re-checks both flags below.
         if getattr(cust, "is_suspended", False) is True:
             raise CashoutError("Account suspended.", code="account_suspended")
+        # Next108 C residual: driver_verification_status mirror
+        # desync -- status pending/rejected/suspended while the
+        # flags read approved still minted a code.
+        # driver_can_work treats the status as authority
+        # (approved/none only); cash-out judges the same.
+        _vstatus = getattr(
+            cust, "driver_verification_status", "")
+        if not isinstance(_vstatus, str) or not _vstatus:
+            _vstatus = "none"
+        if _vstatus == "suspended":
+            raise CashoutError(
+                "Account suspended.", code="account_suspended")
+        if _vstatus not in ("approved", "none"):
+            raise CashoutError(
+                "Your driver account isn't approved yet",
+                code="not_approved")
         balance = _money(cust.wallet_balance)
         if balance < CASHOUT_MIN:
             raise CashoutError(f"You need at least {CASHOUT_MIN} to cash out", code="below_min")
@@ -1036,7 +1066,14 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
             if _driver is not None and (
                     not getattr(_driver, "driver_approved", False)
                     or getattr(_driver, "is_suspended", False)
-                    is True):
+                    is True
+                    # Next108 C residual: verification-status
+                    # mirror desync at confirm (see create).
+                    or (isinstance(getattr(
+                        _driver, "driver_verification_status", ""),
+                        str) and (getattr(
+                        _driver, "driver_verification_status", "")
+                        or "none") not in ("approved", "none"))):
                 raise CashoutError(
                     "That cash-out request is invalid",
                     code="invalid_request")
