@@ -942,9 +942,10 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
             if value != value.strip():
                 raise ValueError(
                     f"{where}.{field} must be a number.")
-            # Heavy48 B: ".5"/"10." shorthand refused too.
-            if not re.fullmatch(
-                    r"[+-]?[0-9]+(\.[0-9]+)?", value):
+            _text = value
+            _body = _text[1:] if _text[:1] in "+-" else _text
+            if not _text.isascii() or _body.count(".") > 1 \
+                    or not _body.replace(".", "", 1).isdigit():
                 raise ValueError(f"{where}.{field} must be a number.")
         try:
             amount = Decimal(str(value).strip())
