@@ -84,7 +84,7 @@ class OwnerMenuImportViewTests(SimpleTestCase):
         req.tenant = tenant or _tenant()
         return self.view(req)
 
-    def _post(self, file=None, user=None, tenant=None):
+    def _post(self, file=None, user=None, tenant=None, extra=None):
         # R6-29: the view wraps the import in transaction.atomic(), whose
         # __enter__ calls ensure_connection() — in the no-PG env that raises
         # OperationalError (dead 127.0.0.1:59999) on every post. Patch the
@@ -94,7 +94,7 @@ class OwnerMenuImportViewTests(SimpleTestCase):
         # propagates through the mocked atomic's __exit__ into the view's
         # except. True DB rollback is Django-atomic semantics, not observable
         # with mocked models.
-        data = {}
+        data = dict(extra or {})
         if file is not None:
             data["file"] = file
         req = self.factory.post("/api/owner/menu/import/", data, format="multipart")
@@ -290,6 +290,49 @@ class OwnerMenuImportViewTests(SimpleTestCase):
         # R13-G4 (L-14): the server-side exception text must not leak to clients.
         self.assertNotIn("boom", resp.data["detail"])
         mock_bust.assert_not_called()
+
+
+
+    # Menu Pro S2: draft=1 lands rows unpublished for review; absent
+    # field keeps builder publish-immediately behaviour.
+    def _post_one_dish(self, extra=None):
+        f = _csv_file("category_name,dish_name,price\nPlats,Tajine,45\n")
+        with patch("menu.views.SuperCategory") as mock_sc:
+            mock_sc.objects.order_by.return_value.first.return_value = MagicMock(id=1)
+            with patch("menu.views.Category") as mock_cat:
+                mock_cat.objects.filter.return_value.first.return_value = None
+                mock_cat.objects.filter.return_value.exists.return_value = False
+                mock_cat.objects.count.return_value = 0
+                mock_cat.objects.create.return_value = MagicMock()
+                with patch("menu.views.Dish") as mock_dish:
+                    mock_dish.objects.filter.return_value.exists.return_value = False
+                    mock_dish.objects.create.return_value = MagicMock()
+                    resp = self._post(file=f, extra=extra)
+                    create_kwargs = mock_dish.objects.create.call_args.kwargs
+        return resp, create_kwargs
+
+    def test_post_draft_flag_creates_unpublished_dish(self):
+        resp, kwargs = self._post_one_dish(extra={"draft": "1"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["created_dishes"], 1)
+        self.assertIs(kwargs["is_published"], False)
+
+    def test_post_without_draft_flag_still_publishes(self):
+        resp, kwargs = self._post_one_dish()
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIs(kwargs["is_published"], True)
+
+    def test_post_missing_name_row_reports_owner_error_blank_line_ignored(self):
+        csv_content = "category_name,dish_name,price\nPlats,,45\n\n"
+        f = _csv_file(csv_content)
+        with patch("menu.views.SuperCategory") as mock_sc:
+            mock_sc.objects.order_by.return_value.first.return_value = MagicMock(id=1)
+            with patch("menu.views.Category"):
+                with patch("menu.views.Dish"):
+                    resp = self._post(file=f, extra={"draft": "1"})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["skipped"], 1)
+        self.assertTrue(any("missing name or category" in e for e in resp.data["errors"]))
 
 
 # ── OwnerCustomerListView auth check ─────────────────────────────────────────

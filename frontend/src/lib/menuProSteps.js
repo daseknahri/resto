@@ -6,8 +6,8 @@
  * real menu goes live. This module owns ONLY the order + deep links; every
  * step lands on an existing surface (no new editor, no backend, no wallet):
  *
- *   products       OwnerMenuBuilder dishes tab (StepDishes: price/photo/
- *                  options/availability; photo + CSV import live there too)
+ *   products       Menu Pro import doors + review (template pack, CSV
+ *                  draft import, manual rapide; full editor one tap away)
  *   design         OwnerProfile theme tab (StepTheme: logo, hero/cover,
  *                  colours, presets)
  *   aboutWhatsapp  OwnerProfile profile tab (StepBrand: tagline,
@@ -22,7 +22,7 @@
  * pins that contract.
  */
 export const MENU_PRO_STEPS = [
-  { key: "products", to: "/owner/menu-builder?tab=dishes", external: false },
+  { key: "products", to: "/owner/menu-pro/import", external: false },
   { key: "design", to: "/owner/profile?tab=theme", external: false },
   { key: "aboutWhatsapp", to: "/owner/profile", external: false },
   { key: "publish", to: "/owner/profile?tab=publish", external: false },

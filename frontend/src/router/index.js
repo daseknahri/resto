@@ -54,6 +54,7 @@ const OwnerHelp = () => import("../pages/OwnerHelp.vue");
 const OwnerLaunchSuccess = () => import("../pages/OwnerLaunchSuccess.vue");
 const OwnerMenuBuilder = () => import("../pages/OwnerMenuBuilder.vue");
 const OwnerMenuPro = () => import("../pages/OwnerMenuPro.vue");
+const OwnerMenuProImport = () => import("../pages/OwnerMenuProImport.vue");
 const OwnerOrders = () => import("../pages/OwnerOrders.vue");
 const OwnerNotifications = () => import("../pages/OwnerNotifications.vue");
 const OwnerProfile = () => import("../pages/OwnerProfile.vue");
@@ -218,6 +219,14 @@ const routes = [
         path: "menu-pro",
         name: "owner-menu-pro",
         component: OwnerMenuPro,
+        meta: { requiresAuth: true, tenantEditorOnly: true, interface: "owner" },
+      },
+      {
+        // Menu Pro S2: template pack + CSV + manual rapide doors with
+        // one review screen. NOT menu-only blocked, same as the hub.
+        path: "menu-pro/import",
+        name: "owner-menu-pro-import",
+        component: OwnerMenuProImport,
         meta: { requiresAuth: true, tenantEditorOnly: true, interface: "owner" },
       },
       {

@@ -1,0 +1,140 @@
+/**
+ * Mount test for OwnerMenuProImport.vue (Menu Pro S2 doors + review).
+ * Pins: three doors render, review groups/counts come from fetched
+ * catalogue, manual rapide creates an unpublished draft and stays on
+ * screen (add-and-continue), CSV import sends draft=1.
+ */
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { flushPromises, shallowMount } from "@vue/test-utils";
+
+vi.mock("../../composables/useI18n", () => ({
+  useI18n: () => ({ t: (k, p) => (p ? `${k}:${JSON.stringify(p)}` : k) }),
+}));
+vi.mock("../../composables/useConfirmModal", () => ({
+  useConfirmModal: () => ({ confirm: vi.fn(async () => true) }),
+}));
+
+const apiGet = vi.fn();
+const apiPost = vi.fn();
+const apiPatch = vi.fn();
+vi.mock("../../lib/api", () => ({
+  default: {
+    get: (...a) => apiGet(...a),
+    post: (...a) => apiPost(...a),
+    patch: (...a) => apiPatch(...a),
+    delete: vi.fn(async () => ({})),
+  },
+}));
+
+const dishUpsert = vi.fn(async (d) => ({ id: 99, ...d }));
+const categoryUpsert = vi.fn(async (c) => ({ id: 7, ...c }));
+const superList = vi.fn(async () => [{ id: 3, name: "Menu", position: 0 }]);
+vi.mock("../../lib/onboardingApi", () => ({
+  dishApi: { upsert: (...a) => dishUpsert(...a), remove: vi.fn(async () => {}) },
+  categoryApi: { upsert: (...a) => categoryUpsert(...a) },
+  superCategoryApi: { list: (...a) => superList(...a), upsert: vi.fn(async (g) => ({ id: 3, ...g })) },
+}));
+
+import OwnerMenuProImport from "../OwnerMenuProImport.vue";
+
+let wrapper;
+afterEach(() => wrapper?.unmount());
+beforeEach(() => {
+  vi.clearAllMocks();
+  apiGet.mockImplementation(async (url) =>
+    url === "/categories/"
+      ? { data: [{ id: 1, name: "Plats", is_published: true }] }
+      : {
+          data: [
+            { id: 1, category: 1, name: "Tajine", price: "45.00", is_published: true, is_available: true, is_demo: false },
+            { id: 2, category: 1, name: "Exemple soupe", price: "20.00", is_published: false, is_available: true, is_demo: false },
+          ],
+        }
+  );
+});
+
+const mount = async () => {
+  wrapper = shallowMount(OwnerMenuProImport, {
+    global: {
+      stubs: {
+        RouterLink: { props: ["to"], template: '<a :href="to"><slot /></a>' },
+        TemplateGallery: { template: '<div data-testid="gallery-stub" />' },
+      },
+    },
+  });
+  await flushPromises();
+  return wrapper;
+};
+
+describe("OwnerMenuProImport", () => {
+  it("renders three doors and a truthful review counter", async () => {
+    await mount();
+    // One door at a time (gallery must not bury the other doors).
+    expect(wrapper.find('[data-testid="menu-pro-door-template"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="menu-pro-door-csv"]').exists()).toBe(false);
+    await wrapper.find('[data-testid="menu-pro-door-tab-csv"]').trigger("click");
+    expect(wrapper.find('[data-testid="menu-pro-door-csv"]').exists()).toBe(true);
+    await wrapper.find('[data-testid="menu-pro-door-tab-manual"]').trigger("click");
+    expect(wrapper.find('[data-testid="menu-pro-door-manual"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="menu-pro-review-counts"]').text()).toContain('"ready":1');
+    expect(wrapper.find('[data-testid="menu-pro-review-counts"]').text()).toContain('"total":2');
+    expect(wrapper.find('[data-testid="menu-pro-review-row-2"]').exists()).toBe(true);
+  });
+
+  it("manual rapide creates an unpublished draft and clears for the next item", async () => {
+    await mount();
+    await wrapper.find('[data-testid="menu-pro-door-tab-manual"]').trigger("click");
+    await wrapper.find('[data-testid="menu-pro-manual-name"]').setValue("Couscous");
+    await wrapper.find('[data-testid="menu-pro-manual-price"]').setValue("40,50");
+    await wrapper.find('[data-testid="menu-pro-manual-category"]').setValue("1");
+    await wrapper.find('[data-testid="menu-pro-door-manual"] form').trigger("submit");
+    await flushPromises();
+    expect(dishUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "Couscous", price: 40.5, category: 1, is_published: false })
+    );
+    expect(wrapper.find('[data-testid="menu-pro-manual-name"]').element.value).toBe("");
+  });
+
+  it("manual rapide new category attaches to the first section (super_category NOT NULL)", async () => {
+    await mount();
+    await wrapper.find('[data-testid="menu-pro-door-tab-manual"]').trigger("click");
+    await wrapper.find('[data-testid="menu-pro-manual-name"]').setValue("Soupe");
+    await wrapper.find('[data-testid="menu-pro-manual-price"]').setValue("20");
+    await wrapper.find('[data-testid="menu-pro-manual-new-category"]').setValue("Entrees");
+    await wrapper.find('[data-testid="menu-pro-door-manual"] form').trigger("submit");
+    await flushPromises();
+    expect(categoryUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "Entrees", super_category: 3 })
+    );
+    expect(dishUpsert).toHaveBeenCalledWith(expect.objectContaining({ category: 7, is_published: false }));
+  });
+
+  it("manual rapide refuses a blank price instead of inventing one", async () => {
+    await mount();
+    await wrapper.find('[data-testid="menu-pro-door-tab-manual"]').trigger("click");
+    await wrapper.find('[data-testid="menu-pro-manual-name"]').setValue("Couscous");
+    await wrapper.find('[data-testid="menu-pro-manual-category"]').setValue("1");
+    await wrapper.find('[data-testid="menu-pro-door-manual"] form').trigger("submit");
+    await flushPromises();
+    expect(dishUpsert).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("menuProImport.valPriceRequired");
+  });
+
+  it("CSV import sends draft=1 so rows land in review unpublished", async () => {
+    apiPost.mockResolvedValue({
+      data: { created_dishes: 1, created_categories: 0, skipped: 1, errors: ["Row 3: invalid price '' for 'Soupe' — skipped."] },
+    });
+    await mount();
+    await wrapper.find('[data-testid="menu-pro-door-tab-csv"]').trigger("click");
+    const input = wrapper.find('[data-testid="menu-pro-csv-file"]');
+    const file = new File(["category_name,dish_name,price\nPlats,Soupe,\n"], "menu.csv", { type: "text/csv" });
+    Object.defineProperty(input.element, "files", { value: [file] });
+    await input.trigger("change");
+    await wrapper.find('[data-testid="menu-pro-csv-import"]').trigger("click");
+    await flushPromises();
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    const formData = apiPost.mock.calls[0][1];
+    expect(formData.get("draft")).toBe("1");
+    expect(wrapper.find('[data-testid="menu-pro-csv-result"]').text()).toContain("menuProImport.errInvalidPrice");
+  });
+});

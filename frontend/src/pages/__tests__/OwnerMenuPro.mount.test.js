@@ -36,7 +36,7 @@ describe("OwnerMenuPro hub", () => {
       .findAll("li a")
       .map((a) => a.attributes("href"));
     expect(hrefs).toEqual([
-      "/owner/menu-builder?tab=dishes",
+      "/owner/menu-pro/import",
       "/owner/profile?tab=theme",
       "/owner/profile",
       "/owner/profile?tab=publish",

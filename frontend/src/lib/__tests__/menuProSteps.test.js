@@ -33,7 +33,7 @@ describe("MENU_PRO_STEPS", () => {
 
   it("deep-links only to existing owner editors / public preview", () => {
     expect(MENU_PRO_STEPS.map((s) => s.to)).toEqual([
-      "/owner/menu-builder?tab=dishes",
+      "/owner/menu-pro/import",
       "/owner/profile?tab=theme",
       "/owner/profile",
       "/owner/profile?tab=publish",

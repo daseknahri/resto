@@ -22784,8 +22784,11 @@ def _import_menu_rows(reader, default_super_cat, published=True):
         dish_name = str(row.get("dish_name") or "").strip()[:200]
         price_raw = str(row.get("price") or "").strip()
 
+        if not cat_name and not dish_name and not price_raw:
+            continue  # blank line: not an error, not a skip
         if not cat_name or not dish_name:
             skipped += 1
+            errors.append(f"Row {row_num}: missing name or category \u2014 skipped.")
             continue
 
         try:
@@ -22932,8 +22935,14 @@ class OwnerMenuImportView(APIView):
         # handled inside the loop and do NOT raise.
         try:
             with transaction.atomic():
+                # Menu Pro import door sends draft=1: rows land unpublished
+                # for the review screen. Absent field keeps the builder
+                # CSV door's existing publish-immediately behaviour.
+                draft = str(request.data.get("draft") or "").strip().lower() in (
+                    "1", "true", "yes",
+                )
                 created_categories, created_dishes, skipped, errors = _import_menu_rows(
-                    reader, default_super_cat
+                    reader, default_super_cat, published=not draft
                 )
         except Exception:
             # R13-G4 (L-14): never echo exception text to clients — log it
