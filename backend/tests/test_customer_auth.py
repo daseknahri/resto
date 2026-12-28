@@ -734,11 +734,14 @@ class CustomerProfileUpdateViewTests(SimpleTestCase):
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         customer.save.assert_not_called()
 
-    def test_truncates_name_to_80_chars(self):
+    def test_overlong_name_refused_not_truncated(self):
+        # Next104 B: refuse overlong rather than truncate to a
+        # name never typed (profile email precedent, next78 B).
         customer = _real_customer(name="Old")
         resp = self._patch({"name": "A" * 120}, customer=customer)
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(customer.name), 80)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(customer.name, "Old")
+        customer.save.assert_not_called()
 
     def test_returns_serialized_customer_after_update(self):
         customer = _real_customer(name="Old")
