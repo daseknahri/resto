@@ -489,9 +489,14 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         # silently rewritten to the fallback/truncated slug. Export
         # carries slugify output; anything else refuses pre-wipe.
         value = row.get(field)
-        if value is None or not value.strip():
+        if value is None or value == "":
             return
-        slug = value.strip()
+        # Next104 A residual: a padded slug strip-canonicalised
+        # into a URL never typed in plain form; export slugs
+        # are exact. Padded (incl. blank-space) refuses.
+        if value != value.strip():
+            raise ValueError(f"{where}.{field} must be a valid slug.")
+        slug = value
         if len(slug) > max_length or not re.fullmatch(
                 r"[a-z0-9]+(?:[-_][a-z0-9]+)*", slug):
             raise ValueError(f"{where}.{field} must be a valid slug.")
@@ -522,11 +527,16 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         if field not in row or row[field] in (None, ""):
             return
         value = row[field]
+        # Next104 A residual: a padded digit string (" 1 ")
+        # strip-canonicalised; export ints are exact (real ints
+        # or exact digit strings). Padded refuses pre-wipe.
+        if isinstance(value, str) and value != value.strip():
+            raise ValueError(f"{where}.{field} must be an integer.")
         if isinstance(value, bool) or not (
                 isinstance(value, int)
                 or (isinstance(value, str)
-                    and value.strip().lstrip("-").isascii()
-                    and value.strip().lstrip("-").isdigit())):
+                    and value.lstrip("-").isascii()
+                    and value.lstrip("-").isdigit())):
             raise ValueError(f"{where}.{field} must be an integer.")
         # Next41 A carried: position/max_select bounds were not
         # swept -- a negative silently clamped at create and a
@@ -549,7 +559,13 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         # an amount never typed in plain form. Plain decimal text
         # only for string money; JSON numbers unchanged.
         if isinstance(value, str):
-            _text = value.strip()
+            # Next104 A residual: padded money text (" 45.00 ")
+            # strip-canonicalised; export money strings are
+            # exact. Padded refuses pre-wipe.
+            if value != value.strip():
+                raise ValueError(
+                    f"{where}.{field} must be a number.")
+            _text = value
             _body = _text[1:] if _text[:1] in "+-" else _text
             if not _text.isascii() or _body.count(".") > 1 \
                     or not _body.replace(".", "", 1).isdigit():
