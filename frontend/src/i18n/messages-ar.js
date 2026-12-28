@@ -928,6 +928,7 @@ const arabicMessages = {
     "setupActionFirstOrderOrders": "عرض الطلبات",
     "setupStepsLeft_one": "{count} خطوة متبقية",
     "setupStepsLeft_other": "{count} خطوات متبقية",
+    "setupNextStep": "الخطوة التالية",
     "exportCsv": "تصدير CSV",
     "exportingCsv": "جارٍ تصدير CSV...",
     "exportFailed": "فشل تصدير التحليلات. يرجى المحاولة مجدداً.",

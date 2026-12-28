@@ -588,6 +588,9 @@ ownerLayout: {
   ordersBadgeLabel: "الكوموندات: {count} كيتسناو",
   reservationsBadgeLabel: "الريزيرفاسيونات: {count} جداد",
 },
+ownerHome: {
+  setupNextStep: "الخطوة الجاية",
+},
 ownerSections: {
   kicker: "تنظيم الصالة",
   title: "أقسام الصالة",

@@ -4767,6 +4767,7 @@ ownerHome: {
   setupActionFirstOrderOrders: "Voir les commandes",
   setupStepsLeft_one: "{count} etape restante",
   setupStepsLeft_other: "{count} etapes restantes",
+  setupNextStep: "Etape suivante",
   analyticsLoadError: "Impossible de charger les donnees analytiques. Verifiez votre connexion et reessayez.",
   lowStockTitle: "{count} article(s) en stock faible",
   lowStockLeft: "{n} restant(s)",

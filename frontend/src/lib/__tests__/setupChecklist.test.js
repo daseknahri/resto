@@ -9,6 +9,7 @@ import { describe, it, expect } from "vitest";
 import {
   buildSetupChecklist,
   isSetupSettled,
+  nextSetupStep,
   SETUP_STEP_KEYS,
 } from "../setupChecklist";
 
@@ -170,5 +171,92 @@ describe("buildSetupChecklist — complete vs coreComplete", () => {
       ...over,
     });
     expect(c.coreComplete).toBe(false);
+  });
+});
+
+describe("nextSetupStep — deterministic assistant next step", () => {
+  it.each([
+    ["product", {}],
+    ["logo", { visibleDishes: 1 }],
+    ["design", { visibleDishes: 1, profile: { logo_url: "l.png" } }],
+    ["about", { visibleDishes: 1, profile: { logo_url: "l.png", hero_url: "h.jpg" } }],
+    [
+      "whatsapp",
+      {
+        visibleDishes: 1,
+        profile: { logo_url: "l.png", hero_url: "h.jpg", tagline: "T", description: "D" },
+      },
+    ],
+    [
+      "firstOrder",
+      {
+        visibleDishes: 1,
+        hasOrder: false,
+        profile: {
+          logo_url: "l.png",
+          hero_url: "h.jpg",
+          tagline: "T",
+          description: "D",
+          whatsapp: "0612345678",
+        },
+      },
+    ],
+  ])("first incomplete step %s is the next step, deep-linked", (key, input) => {
+    const next = nextSetupStep(buildSetupChecklist(input));
+    expect(next.key).toBe(key);
+    expect(next.ready).toBe(false);
+    expect(next.to.startsWith("/owner/")).toBe(true);
+  });
+
+  it("all six done → null (even unpublished, nothing left to do)", () => {
+    const c = buildSetupChecklist({
+      profile: fullProfile({ is_menu_published: false }),
+      visibleDishes: 1,
+      hasOrder: true,
+    });
+    expect(c.complete).toBe(true);
+    expect(nextSetupStep(c)).toBeNull();
+  });
+
+  it("coreComplete with polish steps open → null (no nag)", () => {
+    const c = buildSetupChecklist({
+      profile: fullProfile({ logo_url: "", hero_url: "", tagline: "", description: "" }),
+      visibleDishes: 1,
+      isMenuOnly: true,
+      ordersStarted30d: 1,
+    });
+    expect(c.coreComplete).toBe(true);
+    expect(c.stepsLeft).toBe(3);
+    expect(nextSetupStep(c)).toBeNull();
+  });
+
+  it("demo-only menu (caller excludes demo rows) → product is next", () => {
+    // visibleDishes counts non-demo rows only; a seeded demo menu passes 0.
+    expect(nextSetupStep(buildSetupChecklist({ visibleDishes: 0 })).key).toBe("product");
+  });
+
+  it("first-order signal passes through: P1 30d window vs P2/P3 existence", () => {
+    const done = {
+      visibleDishes: 1,
+      profile: fullProfile({ is_menu_published: false }),
+    };
+    const p1 = nextSetupStep(
+      buildSetupChecklist({ ...done, isMenuOnly: true, ordersStarted30d: 0, hasOrder: true })
+    );
+    expect(p1.key).toBe("firstOrder");
+    expect(p1.to).toBe("/owner/launch");
+    const p2 = nextSetupStep(
+      buildSetupChecklist({ ...done, isMenuOnly: false, ordersStarted30d: 9, hasOrder: false })
+    );
+    expect(p2.key).toBe("firstOrder");
+    expect(p2.to).toBe("/owner/orders");
+  });
+
+  it("tolerates null/garbage checklist state", () => {
+    expect(nextSetupStep(null)).toBeNull();
+    expect(nextSetupStep(undefined)).toBeNull();
+    expect(nextSetupStep({})).toBeNull();
+    expect(nextSetupStep({ steps: "nope" })).toBeNull();
+    expect(nextSetupStep({ steps: [] })).toBeNull();
   });
 });

@@ -277,3 +277,111 @@ describe("OwnerDashboardReadiness — amin 6-step fitting", () => {
     expect(wrapper.text()).toContain("33%");
   });
 });
+
+describe("OwnerDashboardReadiness — deterministic next step (no duplicate banner)", () => {
+  let wrapper;
+
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    api.get.mockImplementation(() => Promise.resolve({ data: [] }));
+  });
+
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+  });
+
+  const routes = (extra = {}) => (url) =>
+    url.includes("/super-categories/")
+      ? Promise.resolve({ data: [{ id: 1, is_published: true }] })
+      : url.includes("/categories/")
+        ? Promise.resolve({ data: [{ id: 1, super_category: 1, slug: "starters", name: "Starters", is_published: true }] })
+        : url.includes("/dishes/")
+          ? Promise.resolve({ data: [{ category: 1, slug: "soup", name: "Soup", is_published: true, is_available: true }] })
+          : extra[Object.keys(extra).find((frag) => url.includes(frag))] ||
+            Promise.resolve({ data: [] });
+
+  // Product done, everything else missing → exactly ONE card is the next
+  // step (logo, first incomplete in amin order), marked + deep-linked,
+  // loaded emit preserved. No second banner repeating steps-left/action.
+  it("marks exactly one next-step card with its deep link", async () => {
+    api.get.mockImplementation(routes());
+
+    wrapper = mountReadiness();
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.emitted("loaded")).toBeTruthy();
+    const nextCards = wrapper.findAll('[data-next-step="true"]');
+    expect(nextCards).toHaveLength(1);
+    expect(nextCards[0].attributes("aria-current")).toBe("step");
+    expect(nextCards[0].text()).toContain("ownerHome.setupNextStep");
+    expect(nextCards[0].text()).toContain("ownerHome.setupStepLogo");
+    const links = nextCards[0].findAllComponents({ name: "RouterLink" });
+    expect(links).toHaveLength(1);
+    expect(links[0].props("to")).toBe("/owner/profile?tab=theme");
+    // Steps-left copy appears once (header), not duplicated by a banner.
+    expect(wrapper.text().match(/setupStepsLeft/g)).toHaveLength(1);
+  });
+
+  // Core-complete hides the whole card, so no next-step marker either.
+  it("core-complete shows no next step", async () => {
+    useTenantStore().$patch({
+      meta: {
+        profile: {
+          menu_only_mode: true,
+          is_menu_published: true,
+          whatsapp: "0612345678",
+        },
+      },
+    });
+    api.get.mockImplementation(
+      routes({
+        "/analytics/summary/": Promise.resolve({
+          data: { days: 30, counts: { order_handoff_click: 3 } },
+        }),
+      })
+    );
+
+    wrapper = mountReadiness();
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.findAll('[data-next-step="true"]')).toHaveLength(0);
+    expect(wrapper.text()).not.toContain("ownerHome.setupNextStep");
+  });
+
+  // All six done but unpublished: card still shows (menu invisible) yet
+  // there is no next step to mark.
+  it("all six done (unpublished) shows card with no next step", async () => {
+    useTenantStore().$patch({
+      meta: {
+        profile: {
+          is_menu_published: false,
+          logo_url: "https://cdn.example/logo.png",
+          hero_url: "https://cdn.example/hero.jpg",
+          tagline: "Wood-fired since 1998",
+          description: "Family restaurant in the medina.",
+          whatsapp: "0612345678",
+        },
+      },
+    });
+    api.get.mockImplementation(
+      routes({
+        "/owner/orders/": Promise.resolve({
+          data: { results: [{ id: 1 }], total: 1 },
+        }),
+      })
+    );
+
+    wrapper = mountReadiness();
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("100%");
+    expect(wrapper.findAll('[data-next-step="true"]')).toHaveLength(0);
+    expect(wrapper.text()).not.toContain("ownerHome.setupNextStep");
+  });
+});

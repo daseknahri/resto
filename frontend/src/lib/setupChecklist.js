@@ -121,6 +121,22 @@ export function buildSetupChecklist({
   };
 }
 
+/**
+ * Deterministic assistant next step (28 Dec 2026): the single next action
+ * is the first incomplete step in amin order. Consumes checklist state
+ * only — it never re-derives a step signal, stores nothing, and returns
+ * null once all six are done or coreComplete hides the nag (polish steps
+ * left open on an established tenant are not a "next step").
+ *
+ * @param {ReturnType<typeof buildSetupChecklist>} checklist
+ * @returns {{key: string, ready: boolean, to: string} | null}
+ */
+export function nextSetupStep(checklist) {
+  if (!checklist || !Array.isArray(checklist.steps)) return null;
+  if (checklist.complete || checklist.coreComplete) return null;
+  return checklist.steps.find((step) => step && step.ready !== true) || null;
+}
+
 /** True when the checklist card should stop showing (published + done/core done). */
 export function isSetupSettled(checklist) {
   // Published is required on both paths: all six steps done on an

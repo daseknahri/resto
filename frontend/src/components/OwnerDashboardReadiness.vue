@@ -78,19 +78,35 @@
         v-for="(item, index) in readinessItems"
         :key="item.key"
         class="ui-readiness-item ui-reveal flex items-start justify-between gap-3"
+        :class="item.isNext ? 'ring-1 ring-[var(--color-secondary)]' : ''"
         :data-complete="item.ready"
         :data-warning="!item.ready"
+        :data-next-step="item.isNext ? 'true' : undefined"
+        :aria-current="item.isNext ? 'step' : undefined"
         :style="{ '--ui-delay': `${Math.min(index, 9) * 28}ms` }"
       >
         <div class="flex min-w-0 items-start gap-3">
           <span class="ui-readiness-dot mt-1 shrink-0" aria-hidden="true" />
           <div class="min-w-0">
+            <!-- Deterministic next step: exactly one card is marked and its
+                 action is the primary CTA. No separate banner — the header
+                 already shows steps-left and every card already deep-links,
+                 so a banner would only repeat this card. -->
+            <p
+              v-if="item.isNext"
+              class="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-secondary)]"
+            >
+              {{ t("ownerHome.setupNextStep") }}
+            </p>
             <p class="text-[13px] font-medium text-slate-100 sm:text-sm">{{ item.label }}</p>
             <RouterLink
               v-if="item.to"
               :to="item.to"
-              :aria-label="`${item.actionLabel} — ${item.label}`"
-              class="mt-1.5 inline-flex min-h-[44px] items-center text-[11px] text-brand-secondary hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)] sm:text-xs"
+              :aria-label="item.isNext ? `${t('ownerHome.setupNextStep')}: ${item.actionLabel} — ${item.label}` : `${item.actionLabel} — ${item.label}`"
+              class="mt-1.5 inline-flex min-h-[44px] items-center text-[11px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)] sm:text-xs"
+              :class="item.isNext
+                ? 'rounded-full bg-[var(--color-secondary)] px-3 font-semibold text-black hover:opacity-90'
+                : 'text-brand-secondary hover:underline'"
             >
               {{ item.actionLabel }}
             </RouterLink>
@@ -114,7 +130,7 @@ import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
 import { deriveMenuAnalytics } from "../lib/menuAnalytics";
 import { countCustomerVisible } from "../lib/menuVisibility";
-import { buildSetupChecklist, isSetupSettled } from "../lib/setupChecklist";
+import { buildSetupChecklist, isSetupSettled, nextSetupStep } from "../lib/setupChecklist";
 import { useOrderStore } from "../stores/order";
 import { useTenantStore } from "../stores/tenant";
 
@@ -188,11 +204,14 @@ const stepCopy = computed(() => ({
   },
 }));
 
+const nextStepKey = computed(() => nextSetupStep(checklist.value)?.key || null);
+
 const readinessItems = computed(() =>
   checklist.value.steps.map((step) => ({
     key: step.key,
     label: stepCopy.value[step.key].label,
     ready: step.ready,
+    isNext: step.key === nextStepKey.value,
     // Deep-link every step (done steps too — the owner may still want to
     // revisit the exact place, e.g. swap the logo).
     to: step.to,
