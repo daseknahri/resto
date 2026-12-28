@@ -885,6 +885,33 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                           or (client_id
                               and data["azp"] != client_id)):
         return None
+    # Next109 B residual: present hd/at_hash claims were never
+    # judged -- a garbage hd (scheme/port/path/underscore/
+    # non-text/single-label) or at_hash (non-text, padded or
+    # standard-base64 respelling, wrong length) verified.
+    # Present claims judge exact shape: hd is the dotted
+    # Google Workspace hostname, at_hash is unpadded
+    # base64url of a left-half hash digest (22/32/43 chars
+    # for SHA-256/384/512). Absent hd/at_hash keep the
+    # pinned minimal-payload lane.
+    if "hd" in data:
+        import re as _re
+
+        _hd = data["hd"]
+        if not isinstance(_hd, str) or len(_hd) > 253 \
+                or "." not in _hd or not _re.fullmatch(
+                    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                    r"(?:\.[A-Za-z0-9]"
+                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+", _hd):
+            return None
+    if "at_hash" in data:
+        _at_hash = data["at_hash"]
+        if not isinstance(_at_hash, str) \
+                or len(_at_hash) not in (22, 32, 43) \
+                or any(not (_c.isascii()
+                            and (_c.isalnum() or _c in "-_"))
+                       for _c in _at_hash):
+            return None
     return data
 
 
