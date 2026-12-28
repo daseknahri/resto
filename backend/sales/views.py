@@ -587,6 +587,20 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
             if not _text.isascii() or _body.count(".") > 1 \
                     or not _body.replace(".", "", 1).isdigit():
                 raise ValueError(f"{where}.{field} must be a number.")
+            # Next106 A residual: leading-zero money text
+            # ("007.00", "-0.00") canonicalised to an amount
+            # never typed in plain form; _int refuses the same
+            # respelling (next105 A) and export money strings
+            # are exact. Refuse pre-wipe; the carried plain
+            # forms (.5 / 5. / +99) stay.
+            _int_part = _body.split(".", 1)[0]
+            if len(_int_part) > 1 and _int_part.startswith("0"):
+                raise ValueError(
+                    f"{where}.{field} must be a number.")
+            if _text[:1] == "-" and not _body.replace(
+                    ".", "", 1).strip("0"):
+                raise ValueError(
+                    f"{where}.{field} must be a number.")
         try:
             amount = Decimal(str(value).strip())
         except (InvalidOperation, ValueError):
@@ -807,12 +821,22 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
     if "exported_at" in payload:
         _exported_at = payload["exported_at"]
         _parsed_exported_at = None
-        if isinstance(_exported_at, str) and _exported_at.strip():
+        # Next106 A residual: a padded exported_at strip-
+        # canonicalised and fromisoformat accepted respellings
+        # no export writes (date-only, space separator, naive
+        # no-offset, lowercase z, colon-less offset, short
+        # fractional) before the wipe. Export stamps are
+        # timezone.now().isoformat() exact (the Z shape pinned
+        # next46 stays); anything else refuses pre-wipe.
+        if isinstance(_exported_at, str) and re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+                r"(?:\.\d{6})?(?:Z|[+-]\d{2}:\d{2})",
+                _exported_at):
             from datetime import datetime as _datetime
 
             try:
                 _parsed_exported_at = _datetime.fromisoformat(
-                    _exported_at.strip().replace("Z", "+00:00"))
+                    _exported_at.replace("Z", "+00:00"))
             except ValueError:
                 _parsed_exported_at = None
         if _parsed_exported_at is None:
