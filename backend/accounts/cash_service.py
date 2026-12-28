@@ -1031,6 +1031,29 @@ def resolve_handin(handin_id, *, action, driver_id=None, tenant_id=None):
 
     if action not in ("reject", "cancel"):
         raise CashHandInError("Unknown action.", code="bad_action")
+    # Next112 C fresh: confirm_handin (next59) and
+    # initiate_handin (next60) got strict bounded ids, but
+    # resolve_handin filtered handin_id/driver_id/tenant_id
+    # raw -- a float/True truncated onto another hand-in, a
+    # garbage/huge id crashed instead of reading not_found.
+    # Strict bounded ids refuse not_found before any lookup
+    # (tenant is an IntegerField, the initiate bound).
+    from .delivery_service import _strict_entry_id
+
+    handin_id = _strict_entry_id(handin_id)
+    if handin_id is None:
+        raise CashHandInError(
+            "Hand-in not found.", code="not_found")
+    if driver_id is not None:
+        driver_id = _strict_entry_id(driver_id)
+        if driver_id is None:
+            raise CashHandInError(
+                "Hand-in not found.", code="not_found")
+    if tenant_id is not None:
+        tenant_id = _strict_entry_id(tenant_id)
+        if tenant_id is None or tenant_id > 2 ** 31 - 1:
+            raise CashHandInError(
+                "Hand-in not found.", code="not_found")
     # Next28 C carried: a stale/future pending row reserves nothing
     # and confirm expires+refuses it (next24/25), but reject/cancel
     # still stamped it rejected/cancelled. Expire it in its own
