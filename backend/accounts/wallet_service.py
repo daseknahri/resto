@@ -2222,7 +2222,7 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
         # Heavy30 B: the stored reference is truncated at 120;
         # comparing the full reference made an exact long-reference
         # retry mismatch. The fingerprint binds the full payload.
-        if str(existing.reference or "").strip() not in (
+        if str(getattr(existing, "reference", "") or "").strip() not in (
                 "", f"settlement:{reference}"[:120]):
             raise _idempotency_mismatch("commission settle")
         wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
@@ -2399,7 +2399,7 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
         _assert_replay_payload(
             existing, _fp, "commission settle reversal",
             amount=amount, allow_clamped=True)
-        if str(existing.reference or "").strip() not in (
+        if str(getattr(existing, "reference", "") or "").strip() not in (
                 "", f"settlement-rev:{reference}"[:120]):
             raise _idempotency_mismatch("commission settle reversal")
         wallet_tx = WalletTransaction.objects.filter(idempotency_key=wallet_key).first()
