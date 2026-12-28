@@ -198,6 +198,25 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
                 "Name must be plain text.")
         return value
 
+    def validate_source(self, value):
+        # Next105 A residual: source/phone stored control
+        # characters verbatim (the name lane got this belt in
+        # next104 A) -- an internal newline lands in the
+        # customer-facing source/phone and a NUL byte crashes
+        # Lead creation on Postgres. Plain text only; the
+        # edge-trim house shape stays. (OwnerReservation
+        # Serializer is read-only on every field: no write lane.)
+        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+            raise serializers.ValidationError(
+                "Source must be plain text.")
+        return value
+
+    def validate_phone(self, value):
+        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+            raise serializers.ValidationError(
+                "Phone must be plain text.")
+        return value
+
     def validate(self, attrs):
         if attrs.get("hp"):
             raise serializers.ValidationError("Invalid submission")

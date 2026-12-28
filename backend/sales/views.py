@@ -507,9 +507,15 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         # and rendered as an <img> src. Blank, a local /media/ path,
         # or an absolute http(s) URL only.
         value = row.get("image_url")
-        if value is None or not value.strip():
+        if value is None or value == "":
             return
-        url = value.strip()
+        # Next105 A residual: a padded image_url strip-
+        # canonicalised into a URL never typed in plain form;
+        # export URLs are exact. Padded (incl. blank-space)
+        # refuses pre-wipe.
+        if value != value.strip():
+            raise ValueError(f"{where}.image_url must be a valid URL.")
+        url = value
         if len(url) > 2000 or any(
                 ch.isspace() or ord(ch) < 32 for ch in url):
             raise ValueError(f"{where}.image_url must be a valid URL.")
@@ -532,6 +538,17 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         # or exact digit strings). Padded refuses pre-wipe.
         if isinstance(value, str) and value != value.strip():
             raise ValueError(f"{where}.{field} must be an integer.")
+        # Next105 A residual: a leading-zero digit string
+        # ("007", "-0") canonicalised to an int never typed in
+        # plain form; export ints are exact. Refuse pre-wipe.
+        if isinstance(value, str):
+            _digits = value[1:] if value[:1] == "-" else value
+            if len(_digits) > 1 and _digits.startswith("0"):
+                raise ValueError(
+                    f"{where}.{field} must be an integer.")
+            if value == "-0":
+                raise ValueError(
+                    f"{where}.{field} must be an integer.")
         if isinstance(value, bool) or not (
                 isinstance(value, int)
                 or (isinstance(value, str)
@@ -698,7 +715,16 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
             # Next41 A fresh: a garbage currency ("MAD!"/"M") was
             # stored truncated to 8 chars; export carries a
             # 3-letter code (blank keeps the USD default).
-            _currency = (raw_dish.get("currency") or "").strip()
+            # Next105 A fresh: a padded currency (" MAD ")
+            # strip-canonicalised like the padded slug/int/
+            # money lanes (next104 A); export codes are exact.
+            # Padded (incl. blank-space) refuses; the lowercase
+            # respelling house shape stays.
+            _raw_currency = raw_dish.get("currency") or ""
+            if _raw_currency != _raw_currency.strip():
+                raise ValueError(
+                    f"{dwhere}.currency must be a 3-letter code.")
+            _currency = _raw_currency.strip()
             if _currency and not (
                     len(_currency) == 3 and _currency.isascii()
                     and _currency.isalpha()):
