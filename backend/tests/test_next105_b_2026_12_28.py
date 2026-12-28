@@ -29,12 +29,18 @@ from accounts.views import CustomerGoogleAuthView, CustomerProfileUpdateView
 
 
 _customer_seq = itertools.count(105001)
+_ip_seq = itertools.count(1)
+
+
+def _unique_ip():
+    # The profile/google throttles are IP-keyed (30/hour);
+    # ~30 same-IP proof requests exhaust the bucket for
+    # later tests in the chunk (429, integrate chunk2).
+    n = next(_ip_seq)
+    return f"10.105.{n // 250}.{n % 250 + 1}"
 
 
 def _customer():
-    # Unique id per patch: the profile throttle keys on
-    # customer+IP, and ~30 same-id patches exhaust it for
-    # later tests in the chunk (429 transient, chunk2).
     c = Customer(id=next(_customer_seq), name="Alice",
                  email="alice@example.com",
                  email_verified=True, locale="en")
@@ -49,7 +55,8 @@ class Next105BProfileStrictTests(SimpleTestCase):
 
     def _patch(self, data, customer):
         req = self.factory.patch(
-            "/api/customer/profile/", data, format="json")
+            "/api/customer/profile/", data, format="json",
+            REMOTE_ADDR=_unique_ip())
         req.session = {"customer_id": customer.id}
         force_authenticate(req, user=customer)
         with patch("accounts.models.Customer.objects") as mock_objs:
@@ -136,7 +143,8 @@ class Next105BGoogleNameTests(SimpleTestCase):
     def _post_new(self, name):
         req = self.factory.post(
             "/api/customer/auth/google/",
-            {"credential": "valid-token"}, format="json")
+            {"credential": "valid-token"}, format="json",
+            REMOTE_ADDR=_unique_ip())
         _sess_data = {}
         req.session = MagicMock()
         req.session.get = lambda k, d=None: _sess_data.get(k, d)
