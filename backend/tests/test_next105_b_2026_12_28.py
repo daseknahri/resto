@@ -17,6 +17,7 @@ invalid locale/driver_locale/birthday is now a hard 400 before
 any field mutation; exact values, padded exact (strip house
 shape), blank/absent keep today's shape. Wallet OFF.
 """
+import itertools
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
@@ -27,8 +28,15 @@ from accounts.models import Customer
 from accounts.views import CustomerGoogleAuthView, CustomerProfileUpdateView
 
 
+_customer_seq = itertools.count(105001)
+
+
 def _customer():
-    c = Customer(id=1, name="Alice", email="alice@example.com",
+    # Unique id per patch: the profile throttle keys on
+    # customer+IP, and ~30 same-id patches exhaust it for
+    # later tests in the chunk (429 transient, chunk2).
+    c = Customer(id=next(_customer_seq), name="Alice",
+                 email="alice@example.com",
                  email_verified=True, locale="en")
     c.save = MagicMock()
     return c
