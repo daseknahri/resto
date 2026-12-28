@@ -124,6 +124,19 @@ class SharedWalletLicenceGateTests(TransactionTestCase):
             ents = plan_entitlements(Plan(code="starter"))
             self.assertFalse(ents["shared_wallet_enabled"])
 
+    @override_settings(SHARED_WALLET_ENABLED=False, WALLET_REAL_MONEY_ENABLED=False)
+    def test_shared_get_exposes_real_money_flag_for_ui_gating(self):
+        from accounts.models import User
+        from menu.views import OwnerSharedWalletView
+        admin = User.objects.create(username="p0getflag", is_superuser=True)
+        req = APIRequestFactory().get("/api/owner/wallet/shared/")
+        force_authenticate(req, user=admin)
+        req.tenant = SimpleNamespace(id=self.tenant.id, schema_name="p0gate")
+        resp = OwnerSharedWalletView.as_view()(req)
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.data["enabled"])
+        self.assertFalse(resp.data["wallet_real_money_enabled"])
+
     @override_settings(SHARED_WALLET_ENABLED=True, WALLET_REAL_MONEY_ENABLED=False)
     def test_admin_payout_view_403_wallet_real_money_disabled(self):
         from accounts.models import User

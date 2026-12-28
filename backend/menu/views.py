@@ -27338,8 +27338,13 @@ class OwnerSharedWalletView(APIView):
         tenant = getattr(request, "tenant", None)
         if tenant is None:
             return Response({"detail": "Tenant context missing."}, status=400)
+        from accounts.wallet_service import wallet_real_money_enabled
         return Response({
             "enabled": sw.enabled(),
+            # Legacy float/topup sections gate on the licence flag alone;
+            # the owner UI needs it to hide dead wallet money surfaces
+            # while real money is OFF (shared flag is a separate switch).
+            "wallet_real_money_enabled": wallet_real_money_enabled(),
             "settlement_balance_owed_to_owner": str(sw.owner_settlement_balance(tenant.id)),
         })
 

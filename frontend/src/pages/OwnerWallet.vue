@@ -13,8 +13,20 @@
       </div>
     </header>
 
+    <!-- Wallet licence OFF: no dead top-up/scan/search money surfaces.
+         Cash operations below (driver hand-in, commission) stay live. -->
+    <section
+      v-if="sharedLoaded && !walletRealMoneyEnabled && !sharedError"
+      class="ui-panel ui-reveal space-y-1 p-4 md:p-5"
+      role="status"
+      data-testid="wallet-unavailable"
+    >
+      <p class="text-sm font-semibold text-sky-200">{{ t('customerAccount.walletUnavailableTitle') }}</p>
+      <p class="text-xs text-sky-200/70">{{ t('customerAccount.walletUnavailableBody') }}</p>
+    </section>
+
     <!-- Restaurant float card — how much the owner can still hand out -->
-    <div class="ui-glass ui-reveal flex items-center justify-between gap-4 p-4 md:p-5" style="--ui-delay:40ms">
+    <div v-if="walletRealMoneyEnabled" class="ui-glass ui-reveal flex items-center justify-between gap-4 p-4 md:p-5" style="--ui-delay:40ms">
       <div class="min-w-0">
         <p class="ui-kicker mb-0.5">{{ t('ownerWallet.floatTitle') }}</p>
         <p class="mt-1 text-3xl font-bold tabular-nums tracking-tight text-emerald-400">
@@ -57,7 +69,7 @@
     </section>
 
     <!-- Driver cash-out — confirm you handed a driver cash; it credits your float -->
-    <section class="ui-panel ui-reveal space-y-3 p-4 md:p-5" style="--ui-delay:80ms">
+    <section v-if="walletRealMoneyEnabled" class="ui-panel ui-reveal space-y-3 p-4 md:p-5" style="--ui-delay:80ms">
       <div class="space-y-0.5">
         <p class="ui-kicker">{{ t('ownerWallet.driverCashoutTitle') }}</p>
         <p class="ui-subtle text-xs">{{ t('ownerWallet.driverCashoutHint') }}</p>
@@ -102,7 +114,7 @@
     </section>
 
     <!-- Scan pay code card -->
-    <section class="ui-panel ui-reveal space-y-3 p-4 md:p-5" style="--ui-delay:120ms">
+    <section v-if="walletRealMoneyEnabled" class="ui-panel ui-reveal space-y-3 p-4 md:p-5" style="--ui-delay:120ms">
       <div class="flex items-center justify-between gap-2">
         <div class="space-y-0.5">
           <p class="ui-kicker">{{ t('ownerWallet.scanTitle') }}</p>
@@ -149,14 +161,14 @@
     </section>
 
     <!-- The two methods below are alternatives — scan the customer's code OR search by name -->
-    <div class="flex items-center gap-3 px-2" aria-hidden="true">
+    <div v-if="walletRealMoneyEnabled" class="flex items-center gap-3 px-2" aria-hidden="true">
       <div class="ui-divider flex-1" />
       <span class="text-[11px] font-semibold uppercase tracking-widest text-slate-500">{{ t('ownerWallet.orSearch') }}</span>
       <div class="ui-divider flex-1" />
     </div>
 
     <!-- Customer search card -->
-    <section class="ui-panel ui-reveal space-y-4 p-4 md:p-5" style="--ui-delay:160ms">
+    <section v-if="walletRealMoneyEnabled" class="ui-panel ui-reveal space-y-4 p-4 md:p-5" style="--ui-delay:160ms">
       <div class="space-y-0.5">
         <p class="ui-kicker">{{ t('ownerWallet.searchTitle') }}</p>
       </div>
@@ -243,7 +255,7 @@
       leave-active-class="transition-all duration-150"
       leave-to-class="opacity-0 translate-y-2"
     >
-      <section v-if="selected" class="ui-panel space-y-4 p-4 md:p-5">
+      <section v-if="selected && walletRealMoneyEnabled" class="ui-panel space-y-4 p-4 md:p-5">
         <!-- Selected customer summary -->
         <div class="flex items-center justify-between gap-3">
           <div class="min-w-0 space-y-0.5">
@@ -425,6 +437,10 @@ const loadingFloat = ref(true);
 // which could make an owner think they can't hand out any cash.
 const floatError = ref(false);
 const sharedEnabled = ref(false);
+const sharedLoaded = ref(false);
+// Fail-closed: legacy wallet money sections render only when the licence
+// flag is positively on; until the probe lands they stay hidden.
+const walletRealMoneyEnabled = ref(false);
 const sharedSettlement = ref('0.00');
 // A failed shared-settlement load used to hide the settlement AND the
 // counter top-up button with no trace — a transient error read as
@@ -435,9 +451,13 @@ const fetchShared = async () => {
   try {
     const res = await api.get('/owner/wallet/shared/');
     sharedEnabled.value = res.data?.enabled === true;
+    walletRealMoneyEnabled.value = res.data?.wallet_real_money_enabled === true;
+    sharedLoaded.value = true;
     sharedSettlement.value = res.data?.settlement_balance_owed_to_owner ?? '0.00';
   } catch {
     sharedEnabled.value = false;
+    walletRealMoneyEnabled.value = false;
+    sharedLoaded.value = true;
     sharedError.value = true;
   }
 };

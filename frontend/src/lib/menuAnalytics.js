@@ -31,15 +31,31 @@ export function deriveMenuAnalytics(summary) {
     categoryViews: num("category_view"),
     whatsappHandoffs,
     ordersStarted: whatsappHandoffs,
+    // Repeat handoff taps can outnumber counted views; a >100% "share of
+    // views" is impossible, so render null (UI shows an em dash) instead
+    // of a fabricated rate. 0 views + 0 handoffs stays an honest 0.
     handoffRatePct:
-      menuViews > 0 ? Math.round((whatsappHandoffs / menuViews) * 1000) / 10 : 0,
+      whatsappHandoffs > menuViews
+        ? null
+        : menuViews > 0
+          ? Math.round((whatsappHandoffs / menuViews) * 1000) / 10
+          : 0,
     joinPromptViews: num("join_prompt_view"),
     joinPromptClicks: num("join_prompt_click"),
     joinPromptDismissals: num("join_prompt_dismiss"),
     joinCompletes: num("join_complete"),
-    topDishes: Array.isArray(summary?.top_dishes) ? summary.top_dishes : [],
+    // Slugs are URL text (couscous-royal); owners read words, not slugs.
+    topDishes: (Array.isArray(summary?.top_dishes) ? summary.top_dishes : []).map(
+      (d) => ({ ...d, label: String(d?.dish_slug || "").replace(/[-_]+/g, " ") })
+    ),
     topCategories: Array.isArray(summary?.top_categories) ? summary.top_categories : [],
-    hasActivity: menuViews > 0 || whatsappHandoffs > 0,
+    hasActivity:
+      menuViews > 0 ||
+      whatsappHandoffs > 0 ||
+      num("dish_view") > 0 ||
+      num("category_view") > 0 ||
+      num("join_prompt_view") > 0 ||
+      (Array.isArray(summary?.top_dishes) && summary.top_dishes.length > 0),
   };
 }
 
