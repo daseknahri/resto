@@ -996,6 +996,36 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                               for _c in _m)
                        for _m in _amr):
             return None
+    # Next113 B residual: present picture/locale profile
+    # claims were never judged -- a garbage picture (http/
+    # javascript/data URL, userinfo, padded, non-text,
+    # overlong) or a respelled locale (en_US, EN, en-us)
+    # verified. Present claims judge exact shape: picture
+    # is a plain https URL on a dotted host (no userinfo,
+    # port or fragment), locale is a plain BCP47
+    # language[-script][-region] tag. Absent claims keep
+    # the pinned minimal-payload lane.
+    if "picture" in data:
+        import re as _re_pic
+
+        _picture = data["picture"]
+        if not isinstance(_picture, str) \
+                or not 1 <= len(_picture) <= 512 \
+                or not _re_pic.fullmatch(
+                    r"https://[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}"
+                    r"[A-Za-z0-9])?(?:\.[A-Za-z0-9]"
+                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"
+                    r"(?:/[^\s#\\]*)?", _picture):
+            return None
+    if "locale" in data:
+        import re as _re_loc
+
+        _locale = data["locale"]
+        if not isinstance(_locale, str) \
+                or not _re_loc.fullmatch(
+                    r"[a-z]{2,3}(?:-[A-Z][a-z]{3})?"
+                    r"(?:-(?:[A-Z]{2}|[0-9]{3}))?", _locale):
+            return None
     return data
 
 
