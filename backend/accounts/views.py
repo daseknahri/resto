@@ -929,6 +929,42 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                             and (_c.isalnum() or _c in "-_"))
                        for _c in _kid):
             return None
+    # Next111 B residual: present nbf/auth_time/jti/c_hash
+    # claims were never judged -- a future or respelled
+    # nbf/auth_time, a garbage jti, or a padded/wrong-length
+    # c_hash verified. Present claims judge exact shape:
+    # nbf/auth_time are plain canonical timestamps (the
+    # exp/iat shape) not in the future and not past exp,
+    # jti is a plain token id (the kid shape), c_hash is
+    # unpadded base64url of a left-half hash digest (the
+    # at_hash shape). Absent claims keep the pinned
+    # minimal-payload lane.
+    for _k in ("nbf", "auth_time"):
+        if _k in data:
+            _v = data[_k]
+            if isinstance(_v, bool) or not (
+                    isinstance(_v, int)
+                    or (isinstance(_v, str) and _v.isascii()
+                        and _v.isdigit()
+                        and str(int(_v)) == _v)) \
+                    or int(_v) < 0 or int(_v) > _now + 300 \
+                    or ("exp" in _ts and int(_v) > _ts["exp"]):
+                return None
+    if "jti" in data:
+        _jti = data["jti"]
+        if not isinstance(_jti, str) or not 1 <= len(_jti) <= 128 \
+                or any(not (_c.isascii()
+                            and (_c.isalnum() or _c in "-_"))
+                       for _c in _jti):
+            return None
+    if "c_hash" in data:
+        _c_hash = data["c_hash"]
+        if not isinstance(_c_hash, str) \
+                or len(_c_hash) not in (22, 32, 43) \
+                or any(not (_c.isascii()
+                            and (_c.isalnum() or _c in "-_"))
+                       for _c in _c_hash):
+            return None
     return data
 
 
