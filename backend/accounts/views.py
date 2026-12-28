@@ -912,6 +912,23 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                             and (_c.isalnum() or _c in "-_"))
                        for _c in _at_hash):
             return None
+    # Next110 B residual: present alg/kid/typ header claims
+    # were never judged -- alg "none"/HS256, a respelled typ,
+    # or a garbage kid verified. Present claims judge exact
+    # shape: Google signs ID tokens RS256, typ is JWT, kid
+    # is a plain token id. Absent header claims keep the
+    # pinned minimal-payload lane.
+    if "alg" in data and data["alg"] != "RS256":
+        return None
+    if "typ" in data and data["typ"] != "JWT":
+        return None
+    if "kid" in data:
+        _kid = data["kid"]
+        if not isinstance(_kid, str) or not 1 <= len(_kid) <= 128 \
+                or any(not (_c.isascii()
+                            and (_c.isalnum() or _c in "-_"))
+                       for _c in _kid):
+            return None
     return data
 
 
