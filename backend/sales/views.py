@@ -999,6 +999,32 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 for label in domain.split(".")):
             raise ValueError(
                 "Import payload 'tenant.domains' must be a list of text.")
+        # Next113 A residual: xn-- label shape judged above
+        # (next112), but a shape-valid label that is not real
+        # punycode (xn--a, xn--abc, example.xn--a1 --
+        # undecodable or non-round-trip) still imported
+        # pre-wipe; no export writes an xn-- label that does
+        # not IDNA-decode to non-ASCII text and round-trip.
+        # Refuse those; sound punycode and the localhost pin
+        # stay.
+        def _punycode_label_ok(label):
+            try:
+                decoded = label.casefold().encode(
+                    "ascii").decode("idna")
+            except (UnicodeError, ValueError):
+                return False
+            return bool(decoded) and any(
+                ord(_c) > 127 for _c in decoded) and \
+                decoded.encode("idna").decode("ascii") \
+                == label.casefold()
+
+        if "domains" in _tenant_block and any(
+                label.casefold().startswith("xn--")
+                and not _punycode_label_ok(label)
+                for domain in _tenant_block["domains"]
+                for label in domain.split(".")):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
         # Next109 A residual: slug/schema start-char judged
         # above; a reserved slug/schema (provisioning's
         # RESERVED_SLUGS + the pg_ system namespace -- never a
