@@ -855,9 +855,18 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
             raise ValueError(
                 "Import payload 'tenant' has unknown keys: "
                 + ", ".join(_unknown_tenant_keys) + ".")
+        # Next107 A residual: header values beyond shape
+        # imported silently pre-wipe -- negative/zero/huge
+        # tenant.id, control text in name/slug/schema_name/
+        # plan fields, a garbage lifecycle_status, whitespace
+        # in slug-like fields, empty/duplicate domains. The
+        # header is never applied (clone lane: sound foreign
+        # values still import), but a header no export could
+        # write is a mis-import and refuses pre-wipe.
         if "id" in _tenant_block and (
                 isinstance(_tenant_block["id"], bool)
-                or not isinstance(_tenant_block["id"], int)):
+                or not isinstance(_tenant_block["id"], int)
+                or not 1 <= _tenant_block["id"] <= 2 ** 63 - 1):
             raise ValueError("Import payload 'tenant.id' must be an integer.")
         for _field in ("name", "slug", "schema_name", "lifecycle_status",
                        "plan_code", "plan_name"):
@@ -865,6 +874,22 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                     _tenant_block[_field], str):
                 raise ValueError(
                     f"Import payload 'tenant.{_field}' must be text.")
+            if _field in _tenant_block and any(
+                    ord(_c) < 32 or ord(_c) == 127
+                    for _c in _tenant_block[_field]):
+                raise ValueError(
+                    f"Import payload 'tenant.{_field}' must be plain text.")
+        for _field in ("slug", "schema_name", "plan_code"):
+            if _field in _tenant_block and any(
+                    _c.isspace() for _c in _tenant_block[_field]):
+                raise ValueError(
+                    f"Import payload 'tenant.{_field}' must be plain text.")
+        if "lifecycle_status" in _tenant_block and \
+                _tenant_block["lifecycle_status"] not in (
+                    "", "active", "suspended", "canceled"):
+            raise ValueError(
+                "Import payload 'tenant.lifecycle_status' must be "
+                "a lifecycle status.")
         if "is_active" in _tenant_block and not isinstance(
                 _tenant_block["is_active"], bool):
             raise ValueError(
@@ -873,6 +898,15 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 not isinstance(_tenant_block["domains"], list)
                 or any(not isinstance(domain, str)
                        for domain in _tenant_block["domains"])):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
+        if "domains" in _tenant_block and (
+                any(not domain or any(
+                    _c.isspace() or ord(_c) < 32 or ord(_c) == 127
+                    for _c in domain)
+                    for domain in _tenant_block["domains"])
+                or len(set(_tenant_block["domains"]))
+                != len(_tenant_block["domains"])):
             raise ValueError(
                 "Import payload 'tenant.domains' must be a list of text.")
 
