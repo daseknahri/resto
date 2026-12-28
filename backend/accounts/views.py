@@ -1026,6 +1026,23 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     r"[a-z]{2,3}(?:-[A-Z][a-z]{3})?"
                     r"(?:-(?:[A-Z]{2}|[0-9]{3}))?", _locale):
             return None
+    # Next114 B residual: present given_name/family_name
+    # profile claims were never judged -- a garbage given/
+    # family name (non-text, empty, padded, control
+    # characters, overlong) verified. Present claims judge
+    # exact shape: plain text, unpadded, no control
+    # characters, 1-80 chars (the stored-name cap). Absent
+    # claims keep the pinned minimal-payload lane; the name
+    # absent-lane (read absent downstream) is unchanged.
+    for _k in ("given_name", "family_name"):
+        if _k in data:
+            _v = data[_k]
+            if not isinstance(_v, str) \
+                    or not 1 <= len(_v) <= 80 \
+                    or _v != _v.strip() \
+                    or any(ord(_c) < 32 or ord(_c) == 127
+                           for _c in _v):
+                return None
     return data
 
 
