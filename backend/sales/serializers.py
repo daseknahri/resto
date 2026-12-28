@@ -3,7 +3,6 @@ from rest_framework import serializers
 
 from config.drf_fields import (
     QuantizedMoneyField,
-    StrictBooleanField,
     StrictCharField,
     StrictDateTimeField,
     StrictModelSerializer,

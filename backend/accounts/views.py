@@ -20136,7 +20136,7 @@ class CustomerTopUpIntentView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        from decimal import Decimal as _D, InvalidOperation as _IO
+        from decimal import Decimal as _D
         # Next92 C fresh: Decimal(str(...)).quantize respelled
         # and rounded -- "1_0"/"1e2"/Arabic-Indic digits and
         # sub-cent "10.005" silently became a Stripe session
