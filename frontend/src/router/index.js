@@ -53,6 +53,7 @@ const OwnerMenuAnalytics = () => import("../pages/OwnerMenuAnalytics.vue");
 const OwnerHelp = () => import("../pages/OwnerHelp.vue");
 const OwnerLaunchSuccess = () => import("../pages/OwnerLaunchSuccess.vue");
 const OwnerMenuBuilder = () => import("../pages/OwnerMenuBuilder.vue");
+const OwnerMenuPro = () => import("../pages/OwnerMenuPro.vue");
 const OwnerOrders = () => import("../pages/OwnerOrders.vue");
 const OwnerNotifications = () => import("../pages/OwnerNotifications.vue");
 const OwnerProfile = () => import("../pages/OwnerProfile.vue");
@@ -208,6 +209,15 @@ const routes = [
         path: "menu-builder",
         name: "owner-menu-builder",
         component: OwnerMenuBuilder,
+        meta: { requiresAuth: true, tenantEditorOnly: true, interface: "owner" },
+      },
+      {
+        // Menu Pro hub: P1 guided step flow over existing editors.
+        // Deliberately NOT in MENU_ONLY_BLOCKED_ROUTES below — menu-only
+        // owners are its whole audience.
+        path: "menu-pro",
+        name: "owner-menu-pro",
+        component: OwnerMenuPro,
         meta: { requiresAuth: true, tenantEditorOnly: true, interface: "owner" },
       },
       {

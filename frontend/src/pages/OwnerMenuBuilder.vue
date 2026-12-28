@@ -6,6 +6,14 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="ui-display min-w-0 truncate text-base font-semibold text-white sm:text-lg">{{ activeTabTitle }}</h2>
         <div class="flex flex-wrap items-center gap-2">
+          <RouterLink
+            :to="{ name: 'owner-menu-pro' }"
+            class="ui-btn-outline ui-press ui-touch-target inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            data-testid="menu-pro-open"
+          >
+            <AppIcon name="check-circle" class="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{{ t("menuPro.openHub") }}</span>
+          </RouterLink>
           <a
             href="/browse"
             target="_blank"
