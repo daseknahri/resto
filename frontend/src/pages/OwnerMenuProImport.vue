@@ -151,6 +151,7 @@
           <p class="mt-0.5 text-[13px] text-slate-400" data-testid="menu-pro-review-counts">
             {{ t("menuProImport.reviewReady", { ready: counts.ready, total: counts.total }) }}
             <span v-if="counts.drafts"> · {{ t("menuProImport.reviewDrafts", { n: counts.drafts }) }}</span>
+            <span v-if="counts.missingPhotos"> · {{ t("menuProImport.reviewMissingPhotos", { n: counts.missingPhotos }) }}</span>
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -168,6 +169,44 @@
             {{ t("menuProImport.publishAll") }}
           </button>
         </div>
+      </div>
+
+      <!-- Bulk photos: one picker, files matched to items by name
+           ("Tajine poulet.jpg" -> item "Tajine poulet"). Anything that
+           cannot be matched safely is named back, never guessed; the
+           per-row photo button below is the manual fallback. -->
+      <div
+        v-if="counts.total"
+        class="flex flex-col gap-2 rounded-2xl border border-slate-700/60 bg-slate-900/40 p-3 sm:flex-row sm:items-center"
+        data-testid="menu-pro-photo-bulk"
+      >
+        <div class="min-w-0 flex-1">
+          <h4 class="text-xs font-semibold text-white">{{ t("menuProImport.photoBulkTitle") }}</h4>
+          <p class="mt-0.5 text-[13px] leading-relaxed text-slate-400">{{ t("menuProImport.photoBulkBody") }}</p>
+          <div v-if="photoResult" class="mt-1 space-y-0.5" role="status" data-testid="menu-pro-photo-result">
+            <p class="text-xs font-semibold text-emerald-300">
+              {{ t("menuProImport.photoBulkResult", { attached: photoResult.attached, unmatched: photoResult.unmatched.length }) }}
+            </p>
+            <p v-for="(u, i) in photoResult.unmatched" :key="i" class="text-xs text-amber-200">
+              {{ photoUnmatchedText(u) }}
+            </p>
+          </div>
+        </div>
+        <label
+          class="ui-btn-outline ui-touch-target ui-press inline-flex shrink-0 cursor-pointer items-center justify-center px-4 text-xs font-semibold"
+          :class="photoBusy ? 'pointer-events-none opacity-50' : ''"
+        >
+          {{ photoBusy ? t("menuProImport.photoBulkUploading", { done: photoProgress.done, total: photoProgress.total }) : t("menuProImport.photoBulkChoose") }}
+          <input
+            type="file"
+            accept="image/*"
+            multiple
+            class="sr-only"
+            :disabled="photoBusy"
+            data-testid="menu-pro-photo-bulk-file"
+            @change="onBulkPhotos"
+          />
+        </label>
       </div>
 
       <p v-if="loading" class="text-sm text-slate-400" aria-busy="true">{{ t("menuProImport.loading") }}</p>
@@ -244,6 +283,21 @@
               </p>
             </div>
             <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+              <label
+                v-if="dish.is_demo !== true"
+                class="ui-btn-outline ui-touch-target ui-press inline-flex cursor-pointer items-center px-3 text-xs font-semibold"
+                :class="photoUploadingId === dish.id ? 'pointer-events-none opacity-50' : ''"
+              >
+                {{ photoUploadingId === dish.id ? t("menuProImport.rowPhotoUploading") : dish.image_url ? t("menuProImport.rowReplacePhoto") : t("menuProImport.rowAddPhoto") }}
+                <input
+                  type="file"
+                  accept="image/*"
+                  class="sr-only"
+                  :disabled="photoUploadingId === dish.id"
+                  :data-testid="`menu-pro-row-photo-${dish.id}`"
+                  @change="onRowPhoto(dish, $event)"
+                />
+              </label>
               <button
                 type="button"
                 class="ui-btn-outline ui-touch-target ui-press px-3 text-xs font-semibold"
@@ -282,12 +336,13 @@ import TemplateGallery from "../components/TemplateGallery.vue";
 import { useConfirmModal } from "../composables/useConfirmModal";
 import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
-import { categoryApi, dishApi, superCategoryApi } from "../lib/onboardingApi";
+import { categoryApi, dishApi, superCategoryApi, uploadApi } from "../lib/onboardingApi";
 import {
   buildCsvExample,
   groupReview,
   isReadyDish,
   mapCsvError,
+  planBulkPhotos,
   reviewCounts,
   validateManual,
 } from "../lib/menuProImport";
@@ -519,6 +574,72 @@ const publishAllDrafts = async () => {
   } finally {
     publishingAll.value = false;
   }
+};
+
+// ── Photos: bulk by filename + per-row fallback ─────────────────────
+// Reuses the builder's upload path (uploadApi.image, variant "dish")
+// and a plain dish PATCH for image_url — no new endpoint, no fork.
+// Sequential so progress and failures stay attributable; one failed
+// file never blocks the rest, and unmatched files are named back.
+const photoBusy = ref(false);
+const photoProgress = ref({ done: 0, total: 0 });
+const photoUploadingId = ref(null);
+const photoResult = ref(null);
+
+const photoUnmatchedText = (u) => {
+  if (u.reason === "ambiguous") return t("menuProImport.photoUnmatchedAmbiguous", { file: u.fileName });
+  if (u.reason === "duplicate") return t("menuProImport.photoUnmatchedDuplicate", { file: u.fileName });
+  if (u.reason === "failed") return t("menuProImport.photoFailed", { file: u.fileName });
+  return t("menuProImport.photoUnmatchedNoMatch", { file: u.fileName });
+};
+
+const attachPhoto = async (dish, file) => {
+  const result = await uploadApi.image(file, { variant: "dish" });
+  const url = result?.url || "";
+  if (!url) throw new Error("upload returned no url");
+  const { data } = await api.patch(`/dishes/${dish.id}/`, { image_url: url });
+  const i = dishes.value.findIndex((d) => d.id === dish.id);
+  if (i >= 0) dishes.value[i] = { ...dishes.value[i], ...data, image_url: data?.image_url || url };
+};
+
+const onRowPhoto = async (dish, event) => {
+  const file = event.target.files?.[0] || null;
+  event.target.value = "";
+  if (!file || photoUploadingId.value) return;
+  photoUploadingId.value = dish.id;
+  reviewError.value = "";
+  try {
+    await attachPhoto(dish, file);
+  } catch {
+    reviewError.value = t("menuProImport.photoFailed", { file: file.name });
+  } finally {
+    photoUploadingId.value = null;
+  }
+};
+
+const onBulkPhotos = async (event) => {
+  const files = Array.from(event.target.files || []);
+  event.target.value = "";
+  if (!files.length || photoBusy.value) return;
+  const plan = planBulkPhotos(dishes.value, files.map((f) => f.name));
+  photoBusy.value = true;
+  photoResult.value = null;
+  reviewError.value = "";
+  photoProgress.value = { done: 0, total: plan.assignments.length };
+  let attached = 0;
+  const unmatched = [...plan.unmatched];
+  for (const a of plan.assignments) {
+    const dish = dishes.value.find((d) => d.id === a.dishId);
+    try {
+      await attachPhoto(dish, files[a.fileIndex]);
+      attached += 1;
+    } catch {
+      unmatched.push({ fileIndex: a.fileIndex, fileName: a.fileName, reason: "failed" });
+    }
+    photoProgress.value = { done: photoProgress.value.done + 1, total: plan.assignments.length };
+  }
+  photoResult.value = { attached, unmatched };
+  photoBusy.value = false;
 };
 
 const deleteDish = async (dish) => {

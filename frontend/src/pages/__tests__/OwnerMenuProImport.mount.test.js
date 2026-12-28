@@ -27,12 +27,14 @@ vi.mock("../../lib/api", () => ({
 }));
 
 const dishUpsert = vi.fn(async (d) => ({ id: 99, ...d }));
+const uploadImage = vi.fn(async (file) => ({ url: `/media/${file.name}` }));
 const categoryUpsert = vi.fn(async (c) => ({ id: 7, ...c }));
 const superList = vi.fn(async () => [{ id: 3, name: "Menu", position: 0 }]);
 vi.mock("../../lib/onboardingApi", () => ({
   dishApi: { upsert: (...a) => dishUpsert(...a), remove: vi.fn(async () => {}) },
   categoryApi: { upsert: (...a) => categoryUpsert(...a) },
   superCategoryApi: { list: (...a) => superList(...a), upsert: vi.fn(async (g) => ({ id: 3, ...g })) },
+  uploadApi: { image: (...a) => uploadImage(...a) },
 }));
 
 import OwnerMenuProImport from "../OwnerMenuProImport.vue";
@@ -136,5 +138,39 @@ describe("OwnerMenuProImport", () => {
     const formData = apiPost.mock.calls[0][1];
     expect(formData.get("draft")).toBe("1");
     expect(wrapper.find('[data-testid="menu-pro-csv-result"]').text()).toContain("menuProImport.errInvalidPrice");
+  });
+  it("bulk photos match by filename, patch image_url, and name unmatched files", async () => {
+    apiPatch.mockImplementation(async (url, patch) => ({ data: { id: 1, ...patch } }));
+    await mount();
+    expect(wrapper.find('[data-testid="menu-pro-photo-bulk"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="menu-pro-row-photo-1"]').exists()).toBe(true);
+    const input = wrapper.find('[data-testid="menu-pro-photo-bulk-file"]');
+    const files = [
+      new File(["x"], "tajine.jpg", { type: "image/jpeg" }),
+      new File(["x"], "inconnu.jpg", { type: "image/jpeg" }),
+    ];
+    Object.defineProperty(input.element, "files", { value: files });
+    await input.trigger("change");
+    await flushPromises();
+    expect(uploadImage).toHaveBeenCalledTimes(1);
+    expect(uploadImage.mock.calls[0][0].name).toBe("tajine.jpg");
+    expect(apiPatch).toHaveBeenCalledWith("/dishes/1/", { image_url: "/media/tajine.jpg" });
+    const result = wrapper.find('[data-testid="menu-pro-photo-result"]');
+    expect(result.exists()).toBe(true);
+    expect(result.text()).toContain('"attached":1');
+    expect(result.text()).toContain("menuProImport.photoUnmatchedNoMatch");
+    expect(result.text()).toContain("inconnu.jpg");
+  });
+
+  it("per-row photo uploads and patches that row only", async () => {
+    apiPatch.mockImplementation(async (url, patch) => ({ data: { id: 2, ...patch } }));
+    await mount();
+    const input = wrapper.find('[data-testid="menu-pro-row-photo-2"]');
+    const file = new File(["x"], "soupe.png", { type: "image/png" });
+    Object.defineProperty(input.element, "files", { value: [file] });
+    await input.trigger("change");
+    await flushPromises();
+    expect(uploadImage).toHaveBeenCalledTimes(1);
+    expect(apiPatch).toHaveBeenCalledWith("/dishes/2/", { image_url: "/media/soupe.png" });
   });
 });

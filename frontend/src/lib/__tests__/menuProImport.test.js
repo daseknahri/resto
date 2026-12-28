@@ -6,6 +6,9 @@ import {
   mapCsvError,
   validateManual,
   buildCsvExample,
+  photoKey,
+  dishesMissingPhoto,
+  planBulkPhotos,
 } from "../menuProImport";
 
 const cat = (id, extra = {}) => ({ id, name: `Cat${id}`, is_published: true, ...extra });
@@ -29,7 +32,7 @@ describe("isReadyDish / reviewCounts", () => {
       [cat(1), cat(2, { is_published: false })],
       [dish(1, 1), dish(2, 1, { is_published: false }), dish(3, 2), dish(4, 1, { is_demo: true })],
     );
-    expect(counts).toEqual({ total: 4, ready: 1, drafts: 1 });
+    expect(counts).toEqual({ total: 4, ready: 1, drafts: 1, missingPhotos: 3 });
   });
 });
 
@@ -47,7 +50,7 @@ describe("groupReview", () => {
 
   it("empty catalogue groups to nothing", () => {
     expect(groupReview([], [])).toEqual([]);
-    expect(reviewCounts([], [])).toEqual({ total: 0, ready: 0, drafts: 0 });
+    expect(reviewCounts([], [])).toEqual({ total: 0, ready: 0, drafts: 0, missingPhotos: 0 });
   });
 });
 
@@ -89,5 +92,53 @@ describe("buildCsvExample", () => {
     const csv = buildCsvExample();
     expect(csv.split("\n")[0]).toBe("category_name,dish_name,price");
     expect(csv).toContain("Exemple -");
+  });
+});
+
+describe("bulk photos", () => {
+  it("photoKey forgives case, accents, punctuation and copy suffixes", () => {
+    expect(photoKey("Jus d'orange.JPG")).toBe(photoKey("jus-d-orange"));
+    expect(photoKey("Tajine poulet (1).png")).toBe(photoKey("tajine  poulet"));
+    expect(photoKey("Café crème.webp")).toBe("cafe creme");
+  });
+
+  it("missing-photo count excludes demo rows and rows with a photo", () => {
+    const rows = [
+      dish(1, 1),
+      dish(2, 1, { image_url: "/media/x.jpg" }),
+      dish(3, 1, { is_demo: true }),
+      dish(4, 1, { image_url: "  " }),
+    ];
+    expect(dishesMissingPhoto(rows).map((d) => d.id)).toEqual([1, 4]);
+  });
+
+  it("matches files to items by name and reports every unsafe file", () => {
+    const rows = [
+      dish(1, 1, { name: "Tajine poulet" }),
+      dish(2, 1, { name: "Jus d'orange" }),
+      dish(3, 1, { name: "Soupe" }),
+      dish(4, 1, { name: "Soupe" }),
+      dish(5, 1, { name: "Exemple demo", is_demo: true }),
+    ];
+    const plan = planBulkPhotos(rows, [
+      "tajine-poulet.jpg",
+      "Jus d'orange (1).png",
+      "soupe.jpg",
+      "tajine poulet.webp",
+      "inconnu.jpg",
+      "exemple demo.jpg",
+    ]);
+    expect(plan.assignments.map((a) => [a.dishId, a.fileIndex])).toEqual([[1, 0], [2, 1]]);
+    expect(plan.unmatched.map((u) => [u.fileName, u.reason])).toEqual([
+      ["soupe.jpg", "ambiguous"],
+      ["tajine poulet.webp", "duplicate"],
+      ["inconnu.jpg", "noMatch"],
+      ["exemple demo.jpg", "noMatch"],
+    ]);
+  });
+
+  it("empty inputs plan nothing", () => {
+    expect(planBulkPhotos([], [])).toEqual({ assignments: [], unmatched: [] });
+    expect(planBulkPhotos([dish(1, 1)], []).assignments).toEqual([]);
   });
 });

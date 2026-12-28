@@ -54,6 +54,7 @@ export const reviewCounts = (categories = [], dishes = []) => {
     total: (dishes || []).length,
     ready: groups.reduce((n, g) => n + g.ready, 0),
     drafts: (dishes || []).filter((d) => d.is_published !== true).length,
+    missingPhotos: dishesMissingPhoto(dishes).length,
   };
 };
 
@@ -109,4 +110,61 @@ export const buildCsvExample = () =>
     "",
   ].join("\n");
 
-export default { isReadyDish, groupReview, reviewCounts, mapCsvError, validateManual, buildCsvExample };
+/**
+ * Bulk photo attach (Menu Pro review, 28 Dec 2026). Rows from every door
+ * land without photos; the owner picks many photos in one pass and each
+ * file is matched to an item by name: a file called "Tajine poulet.jpg"
+ * attaches to the item "Tajine poulet". Matching is forgiving about
+ * case, accents and punctuation ("jus-d-orange.png" = "Jus d'orange")
+ * and a trailing copy suffix ("tajine (1).jpg"), but never guesses:
+ * a file matching no item, two items with the same name, or a second
+ * file for an item already matched in the same pass is reported back
+ * unmatched with a reason, so the owner attaches it by hand on the row.
+ * Demo/example rows never receive photos here.
+ */
+export const photoKey = (value) =>
+  String(value || "")
+    .replace(/\.[a-z0-9]{2,5}$/i, "")
+    .replace(/\s*\(\d+\)\s*$/, "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+
+export const dishesMissingPhoto = (dishes = []) =>
+  (dishes || []).filter((d) => d?.is_demo !== true && !String(d?.image_url || "").trim());
+
+export const planBulkPhotos = (dishes = [], fileNames = []) => {
+  const byKey = new Map();
+  for (const dish of dishes || []) {
+    if (dish?.is_demo === true) continue;
+    const key = photoKey(dish?.name);
+    if (!key) continue;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(dish);
+  }
+  const assignments = [];
+  const unmatched = [];
+  const claimed = new Set();
+  (fileNames || []).forEach((fileName, fileIndex) => {
+    const matches = byKey.get(photoKey(fileName)) || [];
+    if (!matches.length) {
+      unmatched.push({ fileIndex, fileName, reason: "noMatch" });
+    } else if (matches.length > 1) {
+      unmatched.push({ fileIndex, fileName, reason: "ambiguous" });
+    } else if (claimed.has(matches[0].id)) {
+      unmatched.push({ fileIndex, fileName, reason: "duplicate" });
+    } else {
+      claimed.add(matches[0].id);
+      assignments.push({ dishId: matches[0].id, dishName: matches[0].name, fileIndex, fileName });
+    }
+  });
+  return { assignments, unmatched };
+};
+
+export default {
+  isReadyDish, groupReview, reviewCounts, mapCsvError, validateManual,
+  buildCsvExample, photoKey, dishesMissingPhoto, planBulkPhotos,
+};
