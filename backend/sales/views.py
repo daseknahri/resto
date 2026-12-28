@@ -909,6 +909,50 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 != len(_tenant_block["domains"])):
             raise ValueError(
                 "Import payload 'tenant.domains' must be a list of text.")
+        # Next108 A residual: header shape beyond next107 --
+        # overlong text (name/slug/schema_name/plan fields past
+        # their columns), slug/schema charset beyond whitespace
+        # (export writes slugify output), empty name/slug/
+        # schema_name, plan_code respelling (export writes the
+        # external lowercase code; an unknown lowercase code
+        # keeps the clone/future lane), and domain shape beyond
+        # whitespace/duplicate (scheme/port/path/underscore/
+        # empty or hyphen-edged labels, case-duplicate hosts).
+        if "name" in _tenant_block and (
+                not _tenant_block["name"].strip()
+                or len(_tenant_block["name"]) > 200):
+            raise ValueError(
+                "Import payload 'tenant.name' must be plain text.")
+        for _field, _limit in (("slug", 50), ("schema_name", 63)):
+            if _field in _tenant_block and (
+                    len(_tenant_block[_field]) > _limit
+                    or not re.fullmatch(
+                        r"[a-z0-9_-]+", _tenant_block[_field])):
+                raise ValueError(
+                    f"Import payload 'tenant.{_field}' "
+                    "must be plain text.")
+        if "plan_code" in _tenant_block and _tenant_block["plan_code"] \
+                and (len(_tenant_block["plan_code"]) > 50
+                     or not re.fullmatch(
+                         r"[a-z0-9_-]+",
+                         _tenant_block["plan_code"])):
+            raise ValueError(
+                "Import payload 'tenant.plan_code' must be plain text.")
+        if "plan_name" in _tenant_block and \
+                len(_tenant_block["plan_name"]) > 100:
+            raise ValueError(
+                "Import payload 'tenant.plan_name' must be plain text.")
+        if "domains" in _tenant_block and (
+                any(len(domain) > 253 or not re.fullmatch(
+                    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                    r"(?:\.[A-Za-z0-9]"
+                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*", domain)
+                    for domain in _tenant_block["domains"])
+                or len({domain.casefold()
+                        for domain in _tenant_block["domains"]})
+                != len(_tenant_block["domains"])):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
 
     profile_payload = payload.get("profile")
     categories_payload = _coerce_payload_list(payload.get("categories"), field_name="categories")
