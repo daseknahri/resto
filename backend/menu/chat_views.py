@@ -50,9 +50,20 @@ class StaffChatView(APIView):
         # staff message. Real text within cap only, refused
         # before any create/broadcast; empty unchanged.
         _raw_body = request.data.get("body")
+        # Next123 C fresh: chat body type/length belted
+        # (next91) but control/invisible text was stored and
+        # broadcast verbatim. Plain text only; multiline
+        # newline/tab and ZWNJ/ZWJ + LRM/RLM/ALM stay.
         if _raw_body is not None and (
                 not isinstance(_raw_body, str)
-                or len(_raw_body) > 1000):
+                or len(_raw_body) > 1000
+                or any((ord(_c) < 32 and _c not in "\n\t")
+                       or 127 <= ord(_c) <= 159
+                       or ord(_c) == 0x200b
+                       or 0x2028 <= ord(_c) <= 0x202e
+                       or 0x2060 <= ord(_c) <= 0x2069
+                       or ord(_c) == 0xfeff
+                       for _c in _raw_body)):
             return Response(
                 {"detail": "body must be text of 1000 "
                            "characters or fewer.",
@@ -76,10 +87,21 @@ class StaffChatView(APIView):
             _email.split("@")[0]
             if isinstance(_email, str) else "",
         )
+        # Next123 C fresh: a control/invisible profile name
+        # was stored as the message author verbatim; it now
+        # falls to the next candidate like an overlong name
+        # (next93 pin: never truncated, never refuses).
         author_name = next(
             (c.strip() for c in _candidates
              if isinstance(c, str) and c.strip()
-             and len(c.strip()) <= 80),
+             and len(c.strip()) <= 80
+             and not any(ord(_c) < 32
+                         or 127 <= ord(_c) <= 159
+                         or ord(_c) == 0x200b
+                         or 0x2028 <= ord(_c) <= 0x202e
+                         or 0x2060 <= ord(_c) <= 0x2069
+                         or ord(_c) == 0xfeff
+                         for _c in c.strip())),
             "Staff")
         msg = StaffMessage.objects.create(author=user, author_name=author_name, body=body)
         broadcast(_schema(), "owner", "chat.message", _serialize(msg))
