@@ -61,6 +61,20 @@ from django.conf import settings as _settings
 from sales.permissions import IsPlatformAdmin
 
 
+# Next122 B fresh (next121 residual): the accounts/views
+# identity belts refuse C0/DEL/C1 + invisible bidi/format
+# controls, but this lane never had that belt. Bad text
+# refuses/reads absent like the sibling belts, before any
+# lookup/count/row/audit. ZWNJ/ZWJ + LRM/RLM/ALM script
+# marks stay allowed; password lanes untouched.
+def _bad_text(value):
+    return isinstance(value, str) and any(
+        ord(_c) < 32 or 127 <= ord(_c) <= 159
+        or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e
+        or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
+        for _c in value)
+
+
 # ── Vertical gate ─────────────────────────────────────────────────────────────────
 
 def _vertical_gate(kind=None):
@@ -486,7 +500,8 @@ class RideCreateView(APIView):
                 _raw_field = request.data.get(_field)
                 if _raw_field is not None and (
                         not isinstance(_raw_field, str)
-                        or len(_raw_field) > _cap):
+                        or len(_raw_field) > _cap
+                        or _bad_text(_raw_field)):
                     return Response(
                         {"detail": f"{_field} must be text of "
                                    f"{_cap} characters or fewer.",
@@ -578,7 +593,8 @@ class RideCreateView(APIView):
             # driver got a cut address. Column cap only.
             if _raw_addr is not None and (
                     not isinstance(_raw_addr, str)
-                    or len(_raw_addr) > 255):
+                    or len(_raw_addr) > 255
+                    or _bad_text(_raw_addr)):
                 return Response(
                     {"detail": f"{_addr_field} must be text of "
                                f"255 characters or fewer.",
@@ -1368,7 +1384,8 @@ class DriverRideStatusView(APIView):
             _raw_override = request.data.get(_override_key)
             if _raw_override is not None and (
                     not isinstance(_raw_override, str)
-                    or len(_raw_override) > 300):
+                    or len(_raw_override) > 300
+                    or _bad_text(_raw_override)):
                 return Response(
                     {"detail": f"{_override_key} must be text "
                                "of 300 characters or fewer.",
@@ -2498,14 +2515,17 @@ class AdminRideForceResolveView(APIView):
         # Next35 C fresh: a list reason str()-coerced to "['x']"
         # and passed the required-reason gate below.
         _reason_raw = request.data.get("reason")
-        if _reason_raw is not None and not isinstance(
-                _reason_raw, str):
+        if _reason_raw is not None and (
+                not isinstance(_reason_raw, str)
+                or len(_reason_raw) > 300
+                or _bad_text(_reason_raw)):
             return Response(
-                {"detail": "reason must be a string.",
+                {"detail": "reason must be plain text of "
+                           "300 characters or fewer.",
                  "code": "bad_reason"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        reason = (_reason_raw or "").strip()[:300]
+        reason = (_reason_raw or "").strip()
         # Next7-C: a money-affecting override needs a recorded why.
         if len(reason) < 3:
             return Response(

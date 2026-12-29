@@ -136,6 +136,14 @@ def validate_push_subscription(endpoint, p256dh, auth):
     endpoint, p256dh, auth = endpoint.strip(), p256dh.strip(), auth.strip()
     if not (endpoint and p256dh and auth):
         return None
+    # Next122 B fresh: control/invisible text in the endpoint
+    # path or keys stored a distinct subscription no sender
+    # recognises. Plain text only, like the sibling belts.
+    if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+           or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e
+           or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
+           for _v in (endpoint, p256dh, auth) for _c in _v):
+        return None
     if len(p256dh) > MAX_PUSH_P256DH_LEN or len(auth) > MAX_PUSH_AUTH_LEN:
         return None
     if not is_safe_push_endpoint(endpoint):
