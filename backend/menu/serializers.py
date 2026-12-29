@@ -12,6 +12,29 @@ from .models import Category, ComboComponent, Dish, DishOption, HappyHour, Ingre
 _LOCALE_RE = re.compile(r"^[a-z]{2}(?:-[a-z]{2})?$")
 
 
+# Next122 C fresh (next121 residual): the driver/payout
+# text belts refuse C0/DEL/C1 + invisible bidi/format
+# controls, but the P1 menu serializer text lanes never
+# had that belt -- names/descriptions/notes/labels/
+# station/image URLs/i18n/tags/attributes stored them
+# verbatim, spoofing the public menu identity. They
+# refuse like the payout belts; multiline descriptions
+# keep newline/tab, ZWNJ/ZWJ + LRM/RLM/ALM stay allowed.
+def _bad_text(value, multiline=False):
+    if not isinstance(value, str):
+        return False
+    for _c in value:
+        if multiline and _c in "\n\t":
+            continue
+        if (ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or ord(_c) == 0x200b
+                or 0x2028 <= ord(_c) <= 0x202e
+                or 0x2060 <= ord(_c) <= 0x2069
+                or ord(_c) == 0xfeff):
+            return True
+    return False
+
+
 def _normalize_local_media_url(value: str, request) -> str:
     raw = str(value or "").strip()
     if not raw or request is None:
@@ -57,6 +80,19 @@ class _StrictBoolFieldsMixin:
     Real booleans only; absent (partial PATCH) unchanged."""
 
     _STRICT_BOOL_FIELDS = ()
+    _TEXT_FIELDS = ()
+    _MULTILINE_TEXT_FIELDS = ()
+
+    def _refuse_bad_text(self, data):
+        if isinstance(data, dict):
+            for _field in self._TEXT_FIELDS:
+                if _bad_text(data.get(_field)):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be plain text."})
+            for _field in self._MULTILINE_TEXT_FIELDS:
+                if _bad_text(data.get(_field), multiline=True):
+                    raise serializers.ValidationError(
+                        {_field: f"{_field} must be plain text."})
 
     def _refuse_respelled_bools(self, data):
         if isinstance(data, dict):
@@ -68,6 +104,7 @@ class _StrictBoolFieldsMixin:
 
     def to_internal_value(self, data):
         self._refuse_respelled_bools(data)
+        self._refuse_bad_text(data)
         return super().to_internal_value(data)
 
 
@@ -90,7 +127,8 @@ class LocalizedContentMixin:
 
         return max(1, plan_limit(getattr(plan, "max_languages", 1), 1))
 
-    def _validate_i18n_map(self, value, *, field_label: str, max_length: int):
+    def _validate_i18n_map(self, value, *, field_label: str, max_length: int,
+                           multiline=False):
         if value in (None, ""):
             return {}
         if not isinstance(value, dict):
@@ -109,6 +147,10 @@ class LocalizedContentMixin:
             if raw_text is not None and not isinstance(raw_text, str):
                 raise serializers.ValidationError(
                     f"{field_label} translation for '{locale}' must be text."
+                )
+            if _bad_text(raw_text, multiline=multiline):
+                raise serializers.ValidationError(
+                    f"{field_label} translation for '{locale}' must be plain text."
                 )
             text = (raw_text or "").strip()
             if not text:
@@ -183,6 +225,8 @@ class LocalizedContentMixin:
 
 class SuperCategorySerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.ModelSerializer):
     _STRICT_BOOL_FIELDS = ("is_published", "is_temporarily_disabled")
+    _TEXT_FIELDS = ("name", "slug", "image_url", "disabled_note")
+    _MULTILINE_TEXT_FIELDS = ("description",)
     category_count = serializers.IntegerField(read_only=True)
 
     class Meta:
@@ -227,6 +271,7 @@ class SuperCategorySerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, ser
 
 class DishOptionSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.ModelSerializer):
     _STRICT_BOOL_FIELDS = ("is_required",)
+    _TEXT_FIELDS = ("name",)
     # Next96 A (next95 residual): price_delta went through
     # stock DRF DecimalField, so respelled text (1_0, 1e1,
     # Arabic-Indic digits) stored a delta never typed plain.
@@ -269,7 +314,8 @@ class DishOptionSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serial
         return data
 
 
-class OptionInGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class OptionInGroupSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.ModelSerializer):
+    _TEXT_FIELDS = ("name",)
     # Next96 A: same plain lane as DishOptionSerializer.
     price_delta = QuantizedMoneyField(
         max_digits=7, decimal_places=2, required=False,
@@ -285,7 +331,8 @@ class OptionInGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer
         return data
 
 
-class OptionGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer):
+class OptionGroupSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.ModelSerializer):
+    _TEXT_FIELDS = ("name",)
     options = OptionInGroupSerializer(many=True, read_only=True)
     dish = serializers.PrimaryKeyRelatedField(queryset=Dish.objects.all(), write_only=True)
 
@@ -312,6 +359,8 @@ class OptionGroupSerializer(LocalizedContentMixin, serializers.ModelSerializer):
 
 class DishSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.ModelSerializer):
     _STRICT_BOOL_FIELDS = ("is_published", "is_available")
+    _TEXT_FIELDS = ("name", "slug", "currency", "image_url")
+    _MULTILINE_TEXT_FIELDS = ("description",)
     options = serializers.SerializerMethodField()
     option_groups = OptionGroupSerializer(many=True, read_only=True)
     category_slug = serializers.CharField(source="category.slug", read_only=True)
@@ -618,7 +667,8 @@ class DishSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.
         return text
 
     def validate_description_i18n(self, value):
-        return self._validate_i18n_map(value, field_label="Dish description", max_length=1500)
+        return self._validate_i18n_map(value, field_label="Dish description", max_length=1500,
+                                       multiline=True)
 
     def validate_price(self, value):
         if value is None or value < 0:
@@ -635,6 +685,9 @@ class DishSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.
         seen = set()
         cleaned = []
         for item in value:
+            if _bad_text(item):
+                raise serializers.ValidationError(
+                    "Tags must be plain text.")
             tag = str(item).strip().lower()[:32]
             if tag and tag not in seen:
                 seen.add(tag)
@@ -681,6 +734,10 @@ class DishSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.
             if isinstance(raw, (list, dict)):
                 raise serializers.ValidationError(
                     f"attributes['{key}'] must be a string, not a list or object."
+                )
+            if _bad_text(raw):
+                raise serializers.ValidationError(
+                    f"attributes['{key}'] must be plain text."
                 )
             text = str(raw).strip() if raw is not None else ""
             if not text:
@@ -818,6 +875,8 @@ class DishSerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.
 
 class CategorySerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializers.ModelSerializer):
     _STRICT_BOOL_FIELDS = ("is_published", "is_temporarily_disabled")
+    _TEXT_FIELDS = ("name", "slug", "image_url", "station")
+    _MULTILINE_TEXT_FIELDS = ("description",)
     dishes = DishSerializer(many=True, read_only=True)
     super_category_slug = serializers.CharField(source="super_category.slug", read_only=True)
     super_category_name = serializers.SerializerMethodField()
@@ -879,7 +938,8 @@ class CategorySerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializ
         return text
 
     def validate_description_i18n(self, value):
-        return self._validate_i18n_map(value, field_label="Category description", max_length=1000)
+        return self._validate_i18n_map(value, field_label="Category description", max_length=1000,
+                                       multiline=True)
 
     def get_super_category_name(self, instance):
         super_category = getattr(instance, "super_category", None)
@@ -910,6 +970,7 @@ class CategorySerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializ
 
 class TableLinkSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
     _STRICT_BOOL_FIELDS = ("is_active",)
+    _TEXT_FIELDS = ("label", "slug")
     # POS-UX-42/47: open-order count per table, annotated by
     # TableLinkViewSet.get_queryset. Read-only; default 0 so a fresh
     # (unannotated) instance — e.g. a create response — still serializes.
@@ -984,7 +1045,8 @@ class TableLinkSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
 
-class HappyHourSerializer(serializers.ModelSerializer):
+class HappyHourSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
+    _TEXT_FIELDS = ("name",)
     """Owner-facing serializer for HappyHour CRUD.
 
     Validation rules (enforced here, not in the model):
@@ -1191,6 +1253,7 @@ class _PlainDecimalField(serializers.DecimalField):
 
 class IngredientSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
     _STRICT_BOOL_FIELDS = ("is_active",)
+    _TEXT_FIELDS = ("name", "unit")
     is_low_stock = serializers.SerializerMethodField()
     # Next95 A: explicit plain lanes (see _PlainDecimalField);
     # required/allow_null mirror the model defaults/nulls.
