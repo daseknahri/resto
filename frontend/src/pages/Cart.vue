@@ -42,7 +42,7 @@
     >
 
       <!-- ── Left: item list ─────────────────────────────────────────────── -->
-      <div class="space-y-2">
+      <div class="min-w-0 space-y-2">
         <CartLineItem
           v-for="(item, index) in cart.items"
           :key="item.key"
@@ -74,7 +74,7 @@
       <!-- ── Right: order panel ──────────────────────────────────────────── -->
       <aside
         v-if="!isBrowseOnlyPlan"
-        class="ui-reveal xl:sticky xl:top-[calc(var(--safe-top)+5.75rem)] xl:self-start"
+        class="ui-reveal min-w-0 xl:sticky xl:top-[calc(var(--safe-top)+5.75rem)] xl:self-start"
         :style="{ '--ui-delay': '84ms' }"
       >
         <section class="ui-glass p-4 sm:p-5 space-y-4">
