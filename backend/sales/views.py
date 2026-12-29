@@ -516,8 +516,15 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         if value != value.strip():
             raise ValueError(f"{where}.image_url must be a valid URL.")
         url = value
+        # Next117 A fresh: literal C0/space and encoded/
+        # literal traversal refused, but a literal DEL/C1
+        # control character (\x7f, \x80-\x9f) stored
+        # verbatim pre-wipe. DEL/C1 controls refuse like
+        # C0; non-ASCII letters, /media/ and blank lanes
+        # keep their pinned shapes.
         if len(url) > 2000 or any(
-                ch.isspace() or ord(ch) < 32 for ch in url):
+                ch.isspace() or ord(ch) < 32
+                or 127 <= ord(ch) <= 159 for ch in url):
             raise ValueError(f"{where}.image_url must be a valid URL.")
         # Next114 A fresh: the image_url authority was never
         # judged -- a userinfo URL (example.com@evil.com
@@ -545,7 +552,11 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                 raise ValueError(
                     f"{where}.image_url must be a valid URL.")
             _decoded = _unquote(url)
-            if any(ord(_c) < 32 or ord(_c) == 127
+            # Next117 A fresh: an encoded C1 control
+            # (%c2%80/%c2%85/%c2%9f) decoded past the
+            # C0/DEL check above; decoded DEL/C1 refuse
+            # too, sound escapes keep their pinned shape.
+            if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                    for _c in _decoded) or any(
                     _seg in (".", "..") for _seg in
                     _decoded.split("?", 1)[0].split("/")):
