@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import api, { extractApiErrorMessage } from "../lib/api";
 import { translate } from "../i18n/translate";
-import { clearPrivateCaches } from "../lib/staleCache";
+import { bustMetaCaches, clearPrivateCaches } from "../lib/staleCache";
 
 const extractErrorMessage = extractApiErrorMessage;  // shared canonical extractor (lib/api)
 
@@ -68,6 +68,7 @@ export const useSessionStore = defineStore("session", {
           // caches from a previous user must not linger on a shared
           // device until the next sign-in. A live session keeps them.
           clearPrivateCaches();
+          bustMetaCaches();
         }
         this.user = resolvedUser;
         this.loaded = true;
@@ -100,6 +101,7 @@ export const useSessionStore = defineStore("session", {
         // caches. Purge on completed authentication only -- the
         // MFA-required 202 above and failures keep caches.
         clearPrivateCaches();
+        bustMetaCaches();
         this.user = data?.user || null;
         this.loaded = true;
         return this.user;
@@ -121,6 +123,7 @@ export const useSessionStore = defineStore("session", {
         // Heavy32-D: MFA completion is the sign-in -- purge the
         // previous user's owner.* caches (see signIn).
         clearPrivateCaches();
+        bustMetaCaches();
         this.user = data?.user || null;
         this.loaded = true;
         return this.user;
@@ -142,6 +145,7 @@ export const useSessionStore = defineStore("session", {
         // Heavy30-D: owner PII in localStorage must not survive
         // sign-out on a shared device.
         clearPrivateCaches();
+        bustMetaCaches();
         this.clear();
       }
     },

@@ -108,6 +108,34 @@ export const bustCache = (name) => {
 }
 
 /**
+ * Integrator 29 Dec: the meta payload is tiered by caller (public
+ * callers get a redacted profile without owner fields such as
+ * is_menu_published; owner/staff get the full profile), but the cache
+ * key is only host+locale. A public-tier meta cached before sign-in
+ * therefore survived login and owner surfaces (MenuPro hub checklist,
+ * QR card) read publish state as unknown/unpublished while the home
+ * checklist -- fed by a post-login locale bucket -- read it correctly.
+ * Bust every locale bucket for meta at the auth boundary (sign-in,
+ * MFA completion, sign-out, expired session) so the next fetchMeta
+ * re-reads the tier that matches the caller. Owner-tier meta likewise
+ * must not survive sign-out on a shared device.
+ */
+export const bustMetaCaches = () => {
+  try {
+    const doomed = []
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (!key || !key.startsWith(`${PREFIX}:`)) continue
+      const name = key.split(":").slice(3).join(":")
+      if (name === "meta") doomed.push(key)
+    }
+    doomed.forEach((key) => localStorage.removeItem(key))
+  } catch {
+    // ignore
+  }
+}
+
+/**
  * Heavy30-D: purge every private (owner.*) cache entry across all
  * hosts/locales. Owner payloads carry guest phone/email
  * (reservations), staff contacts, customer ratings, table QR links
