@@ -343,7 +343,7 @@
     </div>
 
     <!-- Visually-hidden live region: announces pending-order count changes to screen readers -->
-    <span class="sr-only" aria-live="polite" aria-atomic="true">{{ pendingOrdersCount > 0 ? t('ownerLayout.ordersBadgeLabel', { count: pendingOrdersCount }) : '' }}</span>
+    <span class="sr-only" aria-live="polite" aria-atomic="true">{{ pendingOrdersCount > 0 ? t('confirmCentre.badgeLabel', { count: pendingOrdersCount }) : '' }}</span>
     <span class="sr-only" aria-live="polite" aria-atomic="true">{{ newReservationsCount > 0 ? t('ownerLayout.reservationsBadgeLabel', { count: newReservationsCount }) : '' }}</span>
 
     <main id="main-content" tabindex="-1" class="mx-auto w-full max-w-7xl px-3 py-3 pb-24 sm:px-4 md:py-5 md:pb-10">
@@ -534,7 +534,28 @@ const showTables = computed(() => !isMenuOnly.value && tenant.capabilities.table
 const showReservations = computed(() => !isMenuOnly.value && tenant.capabilities.reservations !== false);
 const showWaiter = computed(() => !isMenuOnly.value && tenant.capabilities.waiter !== false && !tenant.isOnlineOrdering);
 const showKitchen = computed(() => !isMenuOnly.value && tenant.capabilities.kitchen !== false && !tenant.isOnlineOrdering);
-const pendingOrdersCount = computed(() => order.orders.filter((o) => o.status === "pending").length);
+// Confirm centre: the orders badge counts DUE confirmations only
+// (snoozed callbacks do not badge). Falls back to the pending count
+// until the first queue-header fetch succeeds.
+const confirmDueCount = ref(null);
+const pendingOrdersCount = computed(() => (
+  confirmDueCount.value !== null
+    ? confirmDueCount.value
+    : order.orders.filter((o) => o.status === "pending").length
+));
+const fetchConfirmDue = async () => {
+  if (isMenuOnly.value || session.isTenantStaff) return;
+  try {
+    const { data } = await api.get("/owner/orders/confirmation-queue/", {
+      params: { state: "due", page_size: 1 },
+      timeout: 5000,
+    });
+    const next = Number(data?.header?.waiting_due);
+    if (Number.isFinite(next) && next >= 0) confirmDueCount.value = next;
+  } catch {
+    // Silent fail: keep the last known count.
+  }
+};
 // New-reservation badge (auto-surface): counts.new lifted from OwnerHome's
 // tile fetch into the layout so a fresh reservation is visible from every
 // owner page, not only the dashboard. Reservations already sit in the top
@@ -701,6 +722,7 @@ let orderPollTimer = null;
 
 const layoutDoSilentPoll = async () => {
   fetchNewReservations();
+  fetchConfirmDue();
   const fresh = await order.fetchOrders("", { silent: true });
   layoutCheckNewOrders(Array.isArray(fresh) ? fresh : order.orders);
 };
@@ -853,6 +875,7 @@ onMounted(async () => {
   // Background order poll — keeps the nav badge live on every page.
   // Always silent so we never trigger the loading spinner shown in OwnerOrders.
   fetchNewReservations();
+  fetchConfirmDue();
   const initial = await order.fetchOrders("", { silent: true });
   layoutCheckNewOrders(Array.isArray(initial) ? initial : order.orders);
   orderPollTimer = setInterval(() => {

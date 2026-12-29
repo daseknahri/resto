@@ -244,6 +244,39 @@
       </div>
     </header>
 
+    <!-- Confirm centre v1 (P2/P3 only; P1 never sees the segment) -->
+    <template v-if="tenant.productCode !== 'menu_whatsapp'">
+      <div class="flex gap-2" role="group" :aria-label="t('confirmCentre.title')">
+        <button
+          type="button"
+          class="ui-touch-target rounded-full border px-4 py-2 text-sm font-bold"
+          :class="ordersSegment === 'confirm'
+            ? 'border-amber-400/60 bg-amber-500/15 text-amber-100'
+            : 'border-slate-700 text-slate-300'"
+          :aria-pressed="ordersSegment === 'confirm'"
+          @click="ordersSegment = 'confirm'; segmentTouched = true"
+        >
+          {{ t("confirmCentre.segment") }}<span v-if="confirmDueCount"> ({{ confirmDueCount }})</span>
+        </button>
+        <button
+          type="button"
+          class="ui-touch-target rounded-full border px-4 py-2 text-sm font-bold"
+          :class="ordersSegment === 'all'
+            ? 'border-amber-400/60 bg-amber-500/15 text-amber-100'
+            : 'border-slate-700 text-slate-300'"
+          :aria-pressed="ordersSegment === 'all'"
+          @click="ordersSegment = 'all'; segmentTouched = true"
+        >
+          {{ t("confirmCentre.segmentAll") }}
+        </button>
+      </div>
+      <ConfirmCentre
+        v-show="ordersSegment === 'confirm'"
+        @due-count="onConfirmDueCount"
+        @changed="refresh"
+      />
+    </template>
+
     <!-- ── UPCOMING / DUE-SOON STRIP: scheduled + near-due advance orders ──── -->
     <section
       v-if="activeTab === 'active' && upcoming.length"
@@ -1514,6 +1547,7 @@ import DriverAssignPicker from '../components/DriverAssignPicker.vue';
 import DeliveryExceptionPanel from '../components/DeliveryExceptionPanel.vue';
 import OwnerOrdersTrackModal from "../components/OwnerOrdersTrackModal.vue";
 import OwnerOrders86Board from "../components/OwnerOrders86Board.vue";
+import ConfirmCentre from "../components/ConfirmCentre.vue";
 import OwnerOrdersFilterSheet from "../components/OwnerOrdersFilterSheet.vue";
 import OwnerOrdersCashierModal from "../components/OwnerOrdersCashierModal.vue";
 import FiscalReceiptDialog from "../components/FiscalReceiptDialog.vue";
@@ -1547,6 +1581,17 @@ const { t, itemCountLabel, formatNumber, formatDateTime, currentLocale } = useI1
 const order = useOrderStore();
 const toast = useToastStore();
 const tenant = useTenantStore();
+// Confirm centre segment: default to "to confirm" once a due count
+// is known, unless the owner already picked a segment.
+const ordersSegment = ref("all");
+const segmentTouched = ref(false);
+const confirmDueCount = ref(0);
+const onConfirmDueCount = (n) => {
+  confirmDueCount.value = Number(n) || 0;
+  if (!segmentTouched.value && confirmDueCount.value > 0) {
+    ordersSegment.value = "confirm";
+  }
+};
 const { confirm } = useConfirmModal();
 const route = useRoute();
 

@@ -20,6 +20,11 @@ from accounts.views import (
 )
 from config.shared_api_urls import build_v1_urlpatterns, shared_api_urlpatterns
 from menu.chat_views import StaffChatView
+from menu.confirm_centre import (
+    ConfirmationAttemptsView,
+    ConfirmationMetricsView,
+    ConfirmationQueueView,
+)
 from menu.waiter_views import (
     OwnerWaiterCallAcknowledgeView,
     OwnerWaiterCallListView,
@@ -251,6 +256,11 @@ urlpatterns = [
     path("api/owner/z-report.csv", OwnerZReportView.as_view(), name="owner-z-report-csv"),
     path("api/owner/orders/", OwnerOrderListView.as_view(), name="owner-orders"),
     path("api/owner/orders/bulk-status/", OwnerOrderBulkStatusView.as_view(), name="owner-orders-bulk-status"),
+    # Confirm centre v1: p2 bucket via /api/owner/orders/ prefix
+    # (P1 gets 403 menu_only_mode from the product gate).
+    path("api/owner/orders/confirmation-queue/", ConfirmationQueueView.as_view(), name="owner-orders-confirmation-queue"),
+    path("api/owner/orders/confirmation-metrics/", ConfirmationMetricsView.as_view(), name="owner-orders-confirmation-metrics"),
+    path("api/owner/orders/<int:order_id>/confirmation-attempts/", ConfirmationAttemptsView.as_view(), name="owner-order-confirmation-attempts"),
     path("api/owner/orders/export/", OwnerOrderExportView.as_view(), name="owner-orders-export"),
     path("api/owner/notifications/", OwnerNotificationsView.as_view(), name="owner-notifications"),
     path("api/owner/driver-cashout/", OwnerDriverCashoutLookupView.as_view(), name="owner-driver-cashout-lookup"),

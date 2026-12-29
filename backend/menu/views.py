@@ -15994,6 +15994,7 @@ class OwnerOrderStatusUpdateView(APIView):
             order = Order.objects.select_for_update(of=("self",)).select_related("customer").filter(id=order_id).first()
             if order is None:
                 return Response({"detail": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+            _cc_old_status = order.status
 
             # M-05 anchor baseline: the mirror's answer BEFORE this PATCH mutates
             # the order, so a status-only tap / note edit (same answer) doesn't
@@ -16328,6 +16329,13 @@ class OwnerOrderStatusUpdateView(APIView):
                     _reverse_comm(order, tenant_id=_ct.id, amount=order.commission_captured, reason="cancel", reference_suffix="cancel")
             else:
                 order.save(update_fields=update_fields)
+            # Confirm centre v1: decision attempt row in the same
+            # transaction as the status change (rolls back with it).
+            if new_status:
+                from menu.confirm_centre import record_decision as _cc_record
+                _cc_record(order, old_status=_cc_old_status,
+                           new_status=new_status, user=request.user,
+                           data=request.data)
 
         # Stand down any assigned delivery driver (public-schema job; best-effort,
         # outside the lock so a hiccup doesn't roll back the status change).
@@ -16723,6 +16731,13 @@ class OwnerOrderBulkStatusView(APIView):
             if confirmed:
                 update_fields = ["status", "status_updated_at", "handled_by_user_id", "updated_at"]
                 Order.objects.bulk_update(confirmed, update_fields)
+                # Confirm centre v1: one decision attempt per order,
+                # same transaction; clears any callback snooze.
+                from menu.confirm_centre import record_decision as _cc_bulk
+                for _cc_order in confirmed:
+                    _cc_bulk(_cc_order, old_status=Order.Status.PENDING,
+                             new_status=Order.Status.CONFIRMED,
+                             user=request.user, data=request.data)
 
         # Fire realtime + email for each confirmed order (best-effort, outside
         # the lock so slow broadcast never holds the row locks).

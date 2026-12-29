@@ -921,6 +921,15 @@ class Order(models.Model):
     # then lane-checks customer/phone/fulfillment only.
     idempotency_fingerprint = models.CharField(
         max_length=64, blank=True, default="")
+    # Confirm centre v1 (29 Dec 2026): denormalised queue fields,
+    # maintained only by menu.confirm_centre.record_attempt in the
+    # same transaction as the attempt row. next_callback_at is
+    # non-null only while PENDING; first_confirmed_at is stamped
+    # once on the first PENDING -> CONFIRMED exit, never rewritten.
+    next_callback_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    attempt_count = models.PositiveIntegerField(default=0)
+    first_confirmed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ("-created_at",)
@@ -939,6 +948,8 @@ class Order(models.Model):
             models.Index(fields=("customer_phone_digits",), name="order_phone_digits_idx"),
             # OPS-4 C: Z-report / digest paid_at range queries filter on (status, paid_at).
             models.Index(fields=("status", "paid_at"), name="order_status_paid_at_idx"),
+            models.Index(fields=("status", "next_callback_at"),
+                         name="order_status_callback_idx"),
         ]
         constraints = [
             models.UniqueConstraint(
@@ -985,6 +996,62 @@ class Order(models.Model):
             self.paid_at = _tz.now()
             if save:
                 self.save(update_fields=["payment_status", "paid_at", "updated_at"])
+
+
+
+class ConfirmationAttempt(models.Model):
+    """Confirm centre v1 (29 Dec 2026): append-only owner action log
+    on a pending order. Rows are never edited/deleted by the UI; a
+    correction is a new row. Recording an outcome never moves the
+    order status by itself -- only the existing confirm/cancel paths
+    do, and they write their decision row in the same transaction.
+    Actor is a loose user id + label snapshot (public-schema user,
+    tenant-schema order), matching handled_by_user_id."""
+
+    class Outcome(models.TextChoices):
+        NO_ANSWER = "no_answer", "No answer"
+        CALLBACK_LATER = "callback_later", "Call back later"
+        CONFIRMED = "confirmed", "Confirmed"
+        CANCELLED = "cancelled", "Cancelled"
+        UNREACHABLE = "unreachable", "Unreachable"
+        SNOOZE_CLEARED = "snooze_cleared", "Snooze cleared"
+
+    class Channel(models.TextChoices):
+        CALL = "call", "Call"
+        WHATSAPP = "whatsapp", "WhatsApp"
+        MANUAL = "manual", "Manual"
+
+    order = models.ForeignKey(
+        Order, on_delete=models.CASCADE, related_name="confirmation_attempts")
+    actor_user_id = models.IntegerField(null=True, blank=True)
+    actor_label = models.CharField(max_length=150, blank=True, default="")
+    outcome = models.CharField(max_length=20, choices=Outcome.choices,
+                               db_index=True)
+    channel = models.CharField(max_length=12, choices=Channel.choices,
+                               default=Channel.MANUAL)
+    snooze_until = models.DateTimeField(null=True, blank=True)
+    note = models.CharField(max_length=500, blank=True, default="")
+    idempotency_key = models.UUIDField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        indexes = [
+            models.Index(fields=("order", "created_at"),
+                         name="conf_attempt_order_time_idx"),
+            models.Index(fields=("outcome", "created_at"),
+                         name="conf_attempt_outcome_time_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["order", "idempotency_key"],
+                condition=models.Q(idempotency_key__isnull=False),
+                name="uniq_conf_attempt_order_idem",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"attempt {self.outcome} order={self.order_id}"
 
 
 class GuestCodPhoneFlag(models.Model):
