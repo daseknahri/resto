@@ -600,7 +600,7 @@ const quickCategory = reactive({
 });
 
 const maxTranslationLocales = computed(() => Math.max(0, Number(tenant.entitlements?.max_languages || 1) - 1));
-const defaultLocale = computed(() => normalizeLocale(tenant.resolvedMeta?.profile?.language || "en"));
+const defaultLocale = computed(() => normalizeLocale(tenant.resolvedMeta?.profile?.language || "fr"));
 const availableContentLocales = computed(() => {
   const primary = LOCALE_OPTIONS.find((option) => option.code === defaultLocale.value) || LOCALE_OPTIONS[0];
   const secondary = LOCALE_OPTIONS.filter((option) => option.code !== primary.code).slice(0, maxTranslationLocales.value);

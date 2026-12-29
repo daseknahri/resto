@@ -155,7 +155,7 @@ class Profile(models.Model):
     tiktok_url = models.URLField(blank=True)
     primary_color = models.CharField(max_length=7, default="#0F766E")
     secondary_color = models.CharField(max_length=7, default="#F59E0B")
-    language = models.CharField(max_length=5, default="en")
+    language = models.CharField(max_length=5, default="fr")
     logo_url = models.URLField(blank=True)
     hero_url = models.URLField(blank=True)
     delivery_enabled = models.BooleanField(
