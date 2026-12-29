@@ -166,6 +166,16 @@ def _strict_text_value(data, key, limit):
 
 
 def _name_control_error(name):
+    # Next121 B fresh: C0/DEL/C1 controls refuse at the
+    # typed-name, admin-search, tokeninfo picture/given/
+    # family and provider sub/email/name lanes (next118-
+    # 120) but invisible format / bidi controls (U+202A-
+    # 202E, U+2066-2069, U+2060-2064, U+200B, U+2028/2029,
+    # U+FEFF) stored/searched/verified verbatim, spoofing
+    # the displayed identity. They refuse like C0/DEL/C1
+    # at all 8 identity/search sites (provider name reads
+    # absent). ZWNJ/ZWJ and LRM/RLM/ALM script marks keep
+    # their pinned lanes.
     # Next120 B fresh (next119 residual): the typed-name
     # lane and the admin customer search belt judged
     # C0/DEL only, so a C1 control (\x80-\x9f) stored /
@@ -180,7 +190,7 @@ def _name_control_error(name):
     # control (next104 A); the Google provider name reads
     # absent instead (next105 B, sign-in never refused over a
     # provider field). A name the customer typed hard-400s.
-    if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 for _c in name):
+    if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff for _c in name):
         return Response(
             {"detail": "Name must be plain text.",
              "code": "invalid_name"},
@@ -1062,14 +1072,14 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         # settings-import image_url rule next117) verified.
         # Decoded DEL/C1 refuse too; sound escapes keep
         # their pinned shape.
-        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                for _c in _picture) or _re_pic.search(
                 r"%(?![0-9A-Fa-f]{2})", _picture):
             return None
         from urllib.parse import unquote as _unquote_pic
 
         _decoded_pic = _unquote_pic(_picture)
-        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                for _c in _decoded_pic) or any(
                 _seg in (".", "..") for _seg in
                 _decoded_pic.split("?", 1)[0].split("/")):
@@ -1101,7 +1111,7 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     or not 1 <= len(_v) <= 80 \
                     or _v != _v.strip() \
                     or any(ord(_c) < 32
-                           or 127 <= ord(_c) <= 159
+                           or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                            for _c in _v):
                 # Next118 B fresh: given/family C0/DEL
                 # controls refused, but a C1 control
@@ -2009,10 +2019,10 @@ class CustomerGoogleAuthView(APIView):
         if not isinstance(google_sub, str) \
                 or not google_sub or google_sub != google_sub.strip() \
                 or len(google_sub) > 200 \
-                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                        for _c in google_sub) \
                 or not _email_shape_ok(email) \
-                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                        for _c in email):
             return Response(
                 {"detail": "Invalid or expired Google credential. Please try again.", "code": "invalid_credential"},
@@ -2039,7 +2049,7 @@ class CustomerGoogleAuthView(APIView):
         # Next119 B residual: a C1 provider name stored
         # verbatim; it reads absent like C0/DEL (next105).
         if len(name) > 80 or any(
-                ord(_c) < 32 or 127 <= ord(_c) <= 159
+                ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                 for _c in name):
             name = ""
 
@@ -5549,7 +5559,7 @@ class AdminCustomerListView(APIView):
         if search and (
                 search != search.strip()
                 or len(search) > 120
-                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                        for _c in search)):
             return Response(
                 {"detail": "Invalid search filter."},
