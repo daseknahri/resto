@@ -1032,6 +1032,10 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             data = json.loads(resp.read().decode())
     except (urllib.error.URLError, json.JSONDecodeError, Exception):
         return None
+    # Next108 B residual: a non-dict JSON body crashed data.get()
+    # below instead of reading as an invalid credential.
+    if not isinstance(data, dict):
+        return None
     # Validate audience when client_id is configured
     if client_id and data.get("aud") != client_id:
         return None
@@ -1043,23 +1047,227 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # would return a real bool), so we must accept both forms. Without this an
     # unverified-email Google account could be linked to an existing customer by
     # email and take it over.
-    if str(data.get("email_verified")).lower() != "true":
+    # Next108 B residual: respelled email_verified ("True"/1/
+    # padded) verified via str().lower(); tokeninfo writes the
+    # string "true", the library path a real bool -- exact only.
+    _email_verified = data.get("email_verified")
+    if _email_verified is not True and _email_verified != "true":
         return None
-    # Heavy45-D: defence in depth beside tokeninfo -- a payload
-    # naming another issuer or already expired is not a Google
-    # login, whatever endpoint produced it. Absent claims keep
-    # the tokeninfo behaviour (it only mints for Google tokens).
-    iss = data.get("iss")
-    if iss and iss not in ("accounts.google.com",
-                           "https://accounts.google.com"):
-        return None
-    exp = data.get("exp")
-    if exp is not None:
-        try:
-            if float(exp) <= time.time():
+    # Next108 B residual: present iss/exp/iat/azp claims were
+    # never judged -- an expired/garbage/far-future exp, a
+    # future iat, a non-Google iss or a mismatched azp all
+    # verified. Present claims judge exact shape (tokeninfo
+    # sends digit strings; plain canonical digits or int only,
+    # never float/bool/respelled); absent iss/exp/iat keep the
+    # pinned minimal-payload lane.
+    import time as _time
+
+    _now = int(_time.time())
+    _ts = {}
+    for _k in ("exp", "iat"):
+        if _k in data:
+            _v = data[_k]
+            if isinstance(_v, bool) or not (
+                    isinstance(_v, int)
+                    or (isinstance(_v, str) and _v.isascii()
+                        and _v.isdigit()
+                        and str(int(_v)) == _v)):
                 return None
-        except (TypeError, ValueError):
+            _ts[_k] = int(_v)
+            if _ts[_k] < 0:
+                return None
+    if "exp" in _ts and not _now < _ts["exp"] <= _now + 86400:
+        return None
+    if "iat" in _ts and (_ts["iat"] > _now + 300
+                         or ("exp" in _ts
+                             and _ts["iat"] > _ts["exp"])):
+        return None
+    if "iss" in data and data["iss"] not in (
+            "accounts.google.com",
+            "https://accounts.google.com"):
+        return None
+    if "azp" in data and (not isinstance(data["azp"], str)
+                          or (client_id
+                              and data["azp"] != client_id)):
+        return None
+    # Next109 B residual: present hd/at_hash claims were never
+    # judged -- a garbage hd (scheme/port/path/underscore/
+    # non-text/single-label) or at_hash (non-text, padded or
+    # standard-base64 respelling, wrong length) verified.
+    # Present claims judge exact shape: hd is the dotted
+    # Google Workspace hostname, at_hash is unpadded
+    # base64url of a left-half hash digest (22/32/43 chars
+    # for SHA-256/384/512). Absent hd/at_hash keep the
+    # pinned minimal-payload lane.
+    if "hd" in data:
+        import re as _re
+
+        _hd = data["hd"]
+        if not isinstance(_hd, str) or len(_hd) > 253 \
+                or "." not in _hd or not _re.fullmatch(
+                    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                    r"(?:\.[A-Za-z0-9]"
+                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+", _hd):
             return None
+    if "at_hash" in data:
+        _at_hash = data["at_hash"]
+        if not isinstance(_at_hash, str) \
+                or len(_at_hash) not in (22, 32, 43) \
+                or any(not (_c.isascii()
+                            and (_c.isalnum() or _c in "-_"))
+                       for _c in _at_hash):
+            return None
+    # Next110 B residual: present alg/kid/typ header claims
+    # were never judged -- alg "none"/HS256, a respelled typ,
+    # or a garbage kid verified. Present claims judge exact
+    # shape: Google signs ID tokens RS256, typ is JWT, kid
+    # is a plain token id. Absent header claims keep the
+    # pinned minimal-payload lane.
+    if "alg" in data and data["alg"] != "RS256":
+        return None
+    if "typ" in data and data["typ"] != "JWT":
+        return None
+    if "kid" in data:
+        _kid = data["kid"]
+        if not isinstance(_kid, str) or not 1 <= len(_kid) <= 128 \
+                or any(not (_c.isascii()
+                            and (_c.isalnum() or _c in "-_"))
+                       for _c in _kid):
+            return None
+    # Next111 B residual: present nbf/auth_time/jti/c_hash
+    # claims were never judged -- a future or respelled
+    # nbf/auth_time, a garbage jti, or a padded/wrong-length
+    # c_hash verified. Present claims judge exact shape:
+    # nbf/auth_time are plain canonical timestamps (the
+    # exp/iat shape) not in the future and not past exp,
+    # jti is a plain token id (the kid shape), c_hash is
+    # unpadded base64url of a left-half hash digest (the
+    # at_hash shape). Absent claims keep the pinned
+    # minimal-payload lane.
+    for _k in ("nbf", "auth_time"):
+        if _k in data:
+            _v = data[_k]
+            if isinstance(_v, bool) or not (
+                    isinstance(_v, int)
+                    or (isinstance(_v, str) and _v.isascii()
+                        and _v.isdigit()
+                        and str(int(_v)) == _v)) \
+                    or int(_v) < 0 or int(_v) > _now + 300 \
+                    or ("exp" in _ts and int(_v) > _ts["exp"]):
+                return None
+    if "jti" in data:
+        _jti = data["jti"]
+        if not isinstance(_jti, str) or not 1 <= len(_jti) <= 128 \
+                or any(not (_c.isascii()
+                            and (_c.isalnum() or _c in "-_"))
+                       for _c in _jti):
+            return None
+    if "c_hash" in data:
+        _c_hash = data["c_hash"]
+        if not isinstance(_c_hash, str) \
+                or len(_c_hash) not in (22, 32, 43) \
+                or any(not (_c.isascii()
+                            and (_c.isalnum() or _c in "-_"))
+                       for _c in _c_hash):
+            return None
+    # Next112 B residual: present nonce/sid/acr/amr auth
+    # claims were never judged -- a garbage nonce or sid
+    # (padded, slash/plus/equals, overlong, non-text), a
+    # respelled acr, or a garbage amr (non-list, empty,
+    # non-text entries) verified. Present claims judge
+    # exact shape: nonce/sid are plain token ids (the kid
+    # shape, nonce <=255), acr is a plain token <=32, amr
+    # is a list of 1-8 plain tokens <=32. Absent claims
+    # keep the pinned minimal-payload lane.
+    for _k, _limit in (("nonce", 255), ("sid", 128),
+                       ("acr", 32)):
+        if _k in data:
+            _v = data[_k]
+            if not isinstance(_v, str) \
+                    or not 1 <= len(_v) <= _limit \
+                    or any(not (_c.isascii()
+                                and (_c.isalnum() or _c in "-_"))
+                           for _c in _v):
+                return None
+    if "amr" in data:
+        _amr = data["amr"]
+        if not isinstance(_amr, list) \
+                or not 1 <= len(_amr) <= 8 \
+                or any(not isinstance(_m, str)
+                       or not 1 <= len(_m) <= 32
+                       or any(not (_c.isascii()
+                                   and (_c.isalnum()
+                                        or _c in "-_"))
+                              for _c in _m)
+                       for _m in _amr):
+            return None
+    # Next113 B residual: present picture/locale profile
+    # claims were never judged -- a garbage picture (http/
+    # javascript/data URL, userinfo, padded, non-text,
+    # overlong) or a respelled locale (en_US, EN, en-us)
+    # verified. Present claims judge exact shape: picture
+    # is a plain https URL on a dotted host (no userinfo,
+    # port or fragment), locale is a plain BCP47
+    # language[-script][-region] tag. Absent claims keep
+    # the pinned minimal-payload lane.
+    if "picture" in data:
+        import re as _re_pic
+
+        _picture = data["picture"]
+        if not isinstance(_picture, str) \
+                or not 1 <= len(_picture) <= 512 \
+                or not _re_pic.fullmatch(
+                    r"https://[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}"
+                    r"[A-Za-z0-9])?(?:\.[A-Za-z0-9]"
+                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"
+                    r"(?:/[^\s#\\]*)?", _picture):
+            return None
+        # Next116 B fresh: picture scheme/host judged above,
+        # but the path/query shape was never judged -- a
+        # garbage percent escape ("%zz"), an encoded or
+        # literal traversal ("../", "%2e%2e"), or a literal/
+        # encoded control character verified. Every "%" is a
+        # hex escape, no decoded control character, no
+        # "." / ".." path segment; sound escapes and query
+        # strings keep their pinned shapes.
+        if any(ord(_c) < 32 or ord(_c) == 127
+               for _c in _picture) or _re_pic.search(
+                r"%(?![0-9A-Fa-f]{2})", _picture):
+            return None
+        from urllib.parse import unquote as _unquote_pic
+
+        _decoded_pic = _unquote_pic(_picture)
+        if any(ord(_c) < 32 or ord(_c) == 127
+               for _c in _decoded_pic) or any(
+                _seg in (".", "..") for _seg in
+                _decoded_pic.split("?", 1)[0].split("/")):
+            return None
+    if "locale" in data:
+        import re as _re_loc
+
+        _locale = data["locale"]
+        if not isinstance(_locale, str) \
+                or not _re_loc.fullmatch(
+                    r"[a-z]{2,3}(?:-[A-Z][a-z]{3})?"
+                    r"(?:-(?:[A-Z]{2}|[0-9]{3}))?", _locale):
+            return None
+    # Next114 B residual: present given_name/family_name
+    # profile claims were never judged -- a garbage given/
+    # family name (non-text, empty, padded, control
+    # characters, overlong) verified. Present claims judge
+    # exact shape: plain text, unpadded, no control
+    # characters, 1-80 chars (the stored-name cap). Absent
+    # claims keep the pinned minimal-payload lane; the name
+    # absent-lane (read absent downstream) is unchanged.
+    for _k in ("given_name", "family_name"):
+        if _k in data:
+            _v = data[_k]
+            if not isinstance(_v, str) \
+                    or not 1 <= len(_v) <= 80 \
+                    or _v != _v.strip() \
+                    or any(ord(_c) < 32 or ord(_c) == 127
+                           for _c in _v):
+                return None
     return data
 
 
@@ -2032,7 +2240,30 @@ class CustomerGoogleAuthView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        google_sub = payload["sub"]
+        # Next107 B residual: provider identity shape beyond
+        # case -- a garbage/control/overlong/non-string email
+        # stored verbatim (or crashed .strip()) and minted an
+        # identity no sibling door recognises (_email_shape_ok,
+        # next79 B), and a padded/control/overlong/non-string
+        # sub stored a distinct identity. Identity fields
+        # refuse as an invalid credential before any lookup or
+        # create; the name lane below still reads absent.
+        google_sub = payload.get("sub")
+        _raw_email = payload.get("email", "")
+        email = (_raw_email.strip().lower()
+                 if isinstance(_raw_email, str) else "")
+        if not isinstance(google_sub, str) \
+                or not google_sub or google_sub != google_sub.strip() \
+                or len(google_sub) > 200 \
+                or any(ord(_c) < 32 or ord(_c) == 127
+                       for _c in google_sub) \
+                or not _email_shape_ok(email) \
+                or any(ord(_c) < 32 or ord(_c) == 127
+                       for _c in email):
+            return Response(
+                {"detail": "Invalid or expired Google credential. Please try again.", "code": "invalid_credential"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         # Next106 B residual: the provider email was strip()-
         # only, so a mixed-case email stored verbatim and broke
         # the stored-emails-are-lowercase invariant every
@@ -2041,15 +2272,16 @@ class CustomerGoogleAuthView(APIView):
         # and could mint a duplicate identity. Lowercase like
         # the siblings; the iexact link lane below stays for
         # legacy mixed-case rows.
-        email = payload.get("email", "").strip().lower()
         # Next105 B residual: the provider name was silently
         # truncated strip()[:80] to a name never typed (the
         # profile name lane refuses overlong, next104 B).
         # Refusing sign-in would lock the customer out over a
         # provider field they do not control, so an overlong
         # or control-character provider name is treated as
-        # absent -- never truncated, never stored.
-        name = payload.get("name", "").strip()
+        # absent -- never truncated, never stored. A
+        # non-string provider name reads absent too (next107).
+        _raw_name = payload.get("name", "")
+        name = _raw_name.strip() if isinstance(_raw_name, str) else ""
         if len(name) > 80 or any(
                 ord(_c) < 32 or ord(_c) == 127 for _c in name):
             name = ""

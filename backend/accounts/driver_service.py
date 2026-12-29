@@ -196,7 +196,30 @@ def driver_earnings_summary(driver_id, *, now=None) -> dict:
     service_day_window's now_local); defaults to timezone.now().
     """
     from django.utils import timezone as _tz
+    from .delivery_service import _strict_entry_id
     from .models import Customer, DeliveryJob, DriverPayout, RideRequest, WalletTransaction
+
+    # Next114 C fresh: the cash READ doors got strict bounded
+    # ids (next113 C), but this summary filtered driver_id raw
+    # -- a float truncated onto another driver's earned/owed/
+    # wallet balance, a garbage/huge id crashed instead of
+    # reading empty. Garbage reads the zero summary before
+    # any lookup; clean ids read as before.
+    driver_id = _strict_entry_id(driver_id)
+    if driver_id is None:
+        _zero = _summary_money(Decimal("0"))
+        return {
+            "earned": _zero, "paid": _zero, "owed": _zero,
+            "wallet_balance": _zero, "ledger_owed": _zero,
+            "held_earnings": _zero, "cashout_total": _zero,
+            "ride_earned": _zero, "rides_completed": 0,
+            "earned_today": _zero, "deliveries_today": 0,
+            "delivered_earned": _zero,
+            "return_no_show_earned": _zero,
+            "tips_earned": _zero,
+            "return_no_show_today": _zero,
+            "tips_today": _zero,
+        }
 
     delivered_earned = (
         DeliveryJob.objects
@@ -585,6 +608,28 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
         _leg = WalletTransaction.objects.filter(
             idempotency_key=f"driverpayout:{existing.id}").first()
         if _leg is None:
+            # Next109 C residual: completion MOVES money (the
+            # debit below), but the next108 fresh-settlement
+            # belt sits after the replay return -- a suspended
+            # (flag or status), non-driver, or garbage-status
+            # driver's deleted-leg completion still debited.
+            # Judge the fresh belt here; pending/rejected
+            # completion keeps the money-owed shape.
+            if not getattr(_locked, "is_driver", False):
+                raise WalletError("driver not found")
+            if getattr(_locked, "is_suspended", False) is True or \
+                    getattr(
+                        _locked, "driver_verification_status", "") \
+                    == "suspended":
+                raise WalletError("driver account suspended")
+            _vstatus = getattr(
+                _locked, "driver_verification_status", "")
+            if isinstance(_vstatus, str) and _vstatus \
+                    and _vstatus not in (
+                        "none", "pending", "approved",
+                        "rejected", "suspended"):
+                raise WalletError(
+                    "driver verification status invalid")
             from .wallet_service import debit_wallet
             from .verticals import DRIVER
             debit_wallet(
@@ -651,6 +696,29 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
         existing = DriverPayout.objects.filter(idempotency_key=idempotency_key).first()
         if existing is not None:
             return _replay_or_reject(existing)
+
+    # Next108 C residual: a fresh admin settlement had no
+    # suspension belt -- a suspended driver (flag or
+    # verification-status mirror) could still be handed cash,
+    # and a non-driver row could settle delivery owed. The
+    # replay above already returned any settled row, so this
+    # judges fresh money only; unapproved-but-owed settlement
+    # keeps the money-owed shape (admin offboarding).
+    if not getattr(_locked, "is_driver", False):
+        raise WalletError("driver not found")
+    if getattr(_locked, "is_suspended", False) is True or \
+            getattr(_locked, "driver_verification_status", "") \
+            == "suspended":
+        raise WalletError("driver account suspended")
+    # Next109 C fresh: a garbage verification status (no such
+    # state in the choices) settled fresh money. Pending/
+    # rejected keep the money-owed shape (admin offboarding,
+    # pinned); empty is the legacy absent shape.
+    _vstatus = getattr(_locked, "driver_verification_status", "")
+    if isinstance(_vstatus, str) and _vstatus and _vstatus not in (
+            "none", "pending", "approved", "rejected",
+            "suspended"):
+        raise WalletError("driver verification status invalid")
 
     owed = _owed(driver_id)
     if amount > owed:
@@ -787,7 +855,16 @@ def cashout_net_available(driver_id, balance=None):
     1,000 MAD of restaurant cash cannot also extract earnings and walk
     with both; hand in first). Returns (net, held) Decimals."""
     from .cash_service import driver_cash_summary
+    from .delivery_service import _strict_entry_id
     from .models import Customer
+
+    # Next114 C fresh: pk=driver_id filtered raw -- a float
+    # truncated onto another driver's wallet balance, a
+    # garbage/huge id crashed. Garbage reads zero net/held
+    # before any lookup; clean ids read as before.
+    driver_id = _strict_entry_id(driver_id)
+    if driver_id is None:
+        return _money(Decimal("0")), _money(Decimal("0"))
 
     if balance is None:
         balance = (
@@ -874,8 +951,32 @@ def create_cashout_request(driver_id, amount, *, ttl_seconds=CASHOUT_TTL_SECONDS
             if _prior is not None:
                 return _cashout_replay(_prior)
         # Only approved drivers may extract cash (defense-in-depth; earning already requires approval).
-        if not getattr(cust, "driver_approved", False):
+        # Next110 C fresh: is_driver was never judged here (fresh
+        # admin payout refuses a non-driver, next108) -- an
+        # approved-flagged non-driver row minted a live code.
+        if getattr(cust, "is_driver", True) is False or not getattr(cust, "driver_approved", False):
             raise CashoutError("Your driver account isn't approved yet", code="not_approved")
+        # Next107 C residual: a suspended driver (H-6 guards
+        # wallet entry points) could still mint a cash-out
+        # code; confirm re-checks both flags below.
+        if getattr(cust, "is_suspended", False) is True:
+            raise CashoutError("Account suspended.", code="account_suspended")
+        # Next108 C residual: driver_verification_status mirror
+        # desync -- status pending/rejected/suspended while the
+        # flags read approved still minted a code.
+        # driver_can_work treats the status as authority
+        # (approved/none only); cash-out judges the same.
+        _vstatus = getattr(
+            cust, "driver_verification_status", "")
+        if not isinstance(_vstatus, str) or not _vstatus:
+            _vstatus = "none"
+        if _vstatus == "suspended":
+            raise CashoutError(
+                "Account suspended.", code="account_suspended")
+        if _vstatus not in ("approved", "none"):
+            raise CashoutError(
+                "Your driver account isn't approved yet",
+                code="not_approved")
         balance = _money(cust.wallet_balance)
         if balance < CASHOUT_MIN:
             raise CashoutError(f"You need at least {CASHOUT_MIN} to cash out", code="below_min")
@@ -1072,6 +1173,37 @@ def confirm_cashout(code, *, tenant_id, actor_user_id=None):
             # currency normalisation pinned on payout replay.)
             if str(req.currency or "MAD").strip().upper() != "MAD" \
                     or _money(req.amount) < CASHOUT_MIN:
+                raise CashoutError(
+                    "That cash-out request is invalid",
+                    code="invalid_request")
+            # Next107 C residual: confirm never re-checked
+            # driver approval/suspension -- a driver approved
+            # at create but unapproved/suspended inside the
+            # code TTL still extracted cash at a restaurant.
+            # Refuse before any debit; the request stays
+            # pending and a well-formed code is not a
+            # wrong-code guess, so no lockout count. (Stored
+            # amount above balance is already judged by the
+            # net-of-COD re-check below: net <= balance.)
+            from .models import Customer as _CustFlags
+
+            _driver = (
+                _CustFlags.objects.select_for_update()
+                .filter(pk=req.driver_id).first())
+            if _driver is not None and (
+                    # Next110 C fresh: demoted (is_driver False)
+                    # inside the code TTL still confirmed.
+                    getattr(_driver, "is_driver", True) is False
+                    or not getattr(_driver, "driver_approved", False)
+                    or getattr(_driver, "is_suspended", False)
+                    is True
+                    # Next108 C residual: verification-status
+                    # mirror desync at confirm (see create).
+                    or (isinstance(getattr(
+                        _driver, "driver_verification_status", ""),
+                        str) and (getattr(
+                        _driver, "driver_verification_status", "")
+                        or "none") not in ("approved", "none"))):
                 raise CashoutError(
                     "That cash-out request is invalid",
                     code="invalid_request")

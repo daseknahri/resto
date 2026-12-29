@@ -46,7 +46,15 @@ def server_idempotency_fingerprint(prefix: str, *parts) -> str:
     operation the caller MUST supply a distinct idempotency_key.
     """
     import hashlib
-    src = "|".join(str(p) for p in parts)
+    # Next115 B fresh: parts joined with "|" -- a part carrying
+    # the separator (a raw amount / method / reference from
+    # the request) collapsed two distinct money operations
+    # onto one replay lane, so the second silently replayed
+    # the first settlement. Length-prefix each part so
+    # garbage lanes stay distinct; the canonical lanes (same
+    # parts, int/str spelling of one id) still replay.
+    src = "|".join(
+        f"{len(str(p))}:{p}" for p in parts)
     return f"{prefix}:fp:{hashlib.sha256(src.encode('utf-8')).hexdigest()[:32]}"
 
 

@@ -875,10 +875,68 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         if len(url) > 2000 or any(
                 ch.isspace() or ord(ch) < 32 for ch in url):
             raise ValueError(f"{where}.image_url must be a valid URL.")
+        # Next114 A fresh: the image_url authority was never
+        # judged -- a userinfo URL (example.com@evil.com
+        # renders the evil host), a garbage/out-of-range
+        # port, a backslash authority, a fragment, or a
+        # garbage host (underscore / hyphen-edged / empty
+        # label) stored verbatim pre-wipe. Exact authority
+        # shape: http(s) on a plain dotted host or localhost,
+        # optional valid port, no userinfo/backslash/
+        # fragment; /media/ and blank lanes stay pinned.
+        if "\\" in url or "#" in url:
+            raise ValueError(f"{where}.image_url must be a valid URL.")
+        # Next115 A fresh: the authority judged above, but the
+        # path/query percent shape was never judged -- a
+        # garbage escape ("%zz"), an encoded traversal
+        # ("/media/%2e%2e/secret") or an encoded control
+        # character ("%0a") stored verbatim pre-wipe. Every
+        # "%" is a hex escape, no decoded control character,
+        # no decoded "." / ".." path segment; sound escapes
+        # and query strings keep their pinned shapes.
+        if "%" in url:
+            from urllib.parse import unquote as _unquote
+
+            if re.search(r"%(?![0-9A-Fa-f]{2})", url):
+                raise ValueError(
+                    f"{where}.image_url must be a valid URL.")
+            _decoded = _unquote(url)
+            if any(ord(_c) < 32 or ord(_c) == 127
+                   for _c in _decoded) or any(
+                    _seg in (".", "..") for _seg in
+                    _decoded.split("?", 1)[0].split("/")):
+                raise ValueError(
+                    f"{where}.image_url must be a valid URL.")
+        # Next116 A fresh: encoded traversal refused above,
+        # but a literal unencoded "." / ".." path segment in
+        # an absolute image_url without "%" (or "/media/./x")
+        # stored verbatim pre-wipe. Literal dot segments in
+        # the path refuse; dotted filenames, query strings,
+        # /media/ and blank lanes keep their pinned shapes.
+        if any(_seg in (".", "..") for _seg in
+               url.split("?", 1)[0].split("/")):
+            raise ValueError(
+                f"{where}.image_url must be a valid URL.")
         if url.startswith("/media/") and ".." not in url.split("/"):
             return
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"{where}.image_url must be a valid URL.")
+        try:
+            _port = parsed.port
+        except ValueError:
+            _port = -1
+        _host = parsed.hostname or ""
+        if parsed.username or parsed.password or "@" in parsed.netloc \
+                or _port is not None and not 1 <= _port <= 65535 \
+                or ":" in parsed.netloc and _port is None \
+                or not re.fullmatch(
+                    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                    r"(?:\.[A-Za-z0-9]"
+                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*",
+                    _host) \
+                or ("." not in _host
+                    and _host.casefold() != "localhost"):
             raise ValueError(f"{where}.image_url must be a valid URL.")
 
     def _bool(row, field, where):
@@ -1219,6 +1277,12 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                     _exported_at.replace("Z", "+00:00"))
             except ValueError:
                 _parsed_exported_at = None
+        if _parsed_exported_at is not None:
+            from datetime import timedelta as _timedelta
+
+            if _parsed_exported_at > timezone.now() + _timedelta(
+                    days=1):
+                _parsed_exported_at = None
         if _parsed_exported_at is None:
             raise ValueError(
                 "Import payload 'exported_at' must be an ISO datetime.")
@@ -1235,9 +1299,18 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
             raise ValueError(
                 "Import payload 'tenant' has unknown keys: "
                 + ", ".join(_unknown_tenant_keys) + ".")
+        # Next107 A residual: header values beyond shape
+        # imported silently pre-wipe -- negative/zero/huge
+        # tenant.id, control text in name/slug/schema_name/
+        # plan fields, a garbage lifecycle_status, whitespace
+        # in slug-like fields, empty/duplicate domains. The
+        # header is never applied (clone lane: sound foreign
+        # values still import), but a header no export could
+        # write is a mis-import and refuses pre-wipe.
         if "id" in _tenant_block and (
                 isinstance(_tenant_block["id"], bool)
-                or not isinstance(_tenant_block["id"], int)):
+                or not isinstance(_tenant_block["id"], int)
+                or not 1 <= _tenant_block["id"] <= 2 ** 63 - 1):
             raise ValueError("Import payload 'tenant.id' must be an integer.")
         for _field in ("name", "slug", "schema_name", "lifecycle_status",
                        "plan_code", "plan_name"):
@@ -1245,6 +1318,22 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                     _tenant_block[_field], str):
                 raise ValueError(
                     f"Import payload 'tenant.{_field}' must be text.")
+            if _field in _tenant_block and any(
+                    ord(_c) < 32 or ord(_c) == 127
+                    for _c in _tenant_block[_field]):
+                raise ValueError(
+                    f"Import payload 'tenant.{_field}' must be plain text.")
+        for _field in ("slug", "schema_name", "plan_code"):
+            if _field in _tenant_block and any(
+                    _c.isspace() for _c in _tenant_block[_field]):
+                raise ValueError(
+                    f"Import payload 'tenant.{_field}' must be plain text.")
+        if "lifecycle_status" in _tenant_block and \
+                _tenant_block["lifecycle_status"] not in (
+                    "", "active", "suspended", "canceled"):
+            raise ValueError(
+                "Import payload 'tenant.lifecycle_status' must be "
+                "a lifecycle status.")
         if "is_active" in _tenant_block and not isinstance(
                 _tenant_block["is_active"], bool):
             raise ValueError(
@@ -1253,6 +1342,150 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 not isinstance(_tenant_block["domains"], list)
                 or any(not isinstance(domain, str)
                        for domain in _tenant_block["domains"])):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
+        if "domains" in _tenant_block and (
+                any(not domain or any(
+                    _c.isspace() or ord(_c) < 32 or ord(_c) == 127
+                    for _c in domain)
+                    for domain in _tenant_block["domains"])
+                or len(set(_tenant_block["domains"]))
+                != len(_tenant_block["domains"])):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
+        # Next108 A residual: header shape beyond next107 --
+        # overlong text (name/slug/schema_name/plan fields past
+        # their columns), slug/schema charset beyond whitespace
+        # (export writes slugify output), empty name/slug/
+        # schema_name, plan_code respelling (export writes the
+        # external lowercase code; an unknown lowercase code
+        # keeps the clone/future lane), and domain shape beyond
+        # whitespace/duplicate (scheme/port/path/underscore/
+        # empty or hyphen-edged labels, case-duplicate hosts).
+        if "name" in _tenant_block and (
+                not _tenant_block["name"].strip()
+                or _tenant_block["name"]
+                != _tenant_block["name"].strip()
+                or len(_tenant_block["name"]) > 200):
+            raise ValueError(
+                "Import payload 'tenant.name' must be plain text.")
+        for _field, _limit in (("slug", 50), ("schema_name", 63)):
+            if _field in _tenant_block and (
+                    len(_tenant_block[_field]) > _limit
+                    or not re.fullmatch(
+                        r"[a-z0-9][a-z0-9_-]*",
+                        _tenant_block[_field])):
+                raise ValueError(
+                    f"Import payload 'tenant.{_field}' "
+                    "must be plain text.")
+        if "plan_code" in _tenant_block and _tenant_block["plan_code"] \
+                and (len(_tenant_block["plan_code"]) > 50
+                     or not re.fullmatch(
+                         r"[a-z0-9][a-z0-9_-]*",
+                         _tenant_block["plan_code"])):
+            raise ValueError(
+                "Import payload 'tenant.plan_code' must be plain text.")
+        if "plan_name" in _tenant_block and (
+                len(_tenant_block["plan_name"]) > 100
+                or _tenant_block["plan_name"]
+                != _tenant_block["plan_name"].strip()):
+            raise ValueError(
+                "Import payload 'tenant.plan_name' must be plain text.")
+        if "domains" in _tenant_block and (
+                any(len(domain) > 253 or not re.fullmatch(
+                    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                    r"(?:\.[A-Za-z0-9]"
+                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*", domain)
+                    or domain.rsplit(".", 1)[-1].isdigit()
+                    for domain in _tenant_block["domains"])
+                or len({domain.casefold()
+                        for domain in _tenant_block["domains"]})
+                != len(_tenant_block["domains"])):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
+        # Next111 A residual: IP/numeric-TLD domains judged
+        # above (next110), but a single-label domain other
+        # than the pinned localhost dev domain, and a dotted
+        # domain whose TLD is one letter or alphanumeric
+        # (example.c, example.a1 -- no such TLD; provisioning
+        # writes slug.<suffix>, real TLDs are alpha >=2 or
+        # xn-- punycode), still imported pre-wipe. Refuse
+        # both; localhost/chez.localhost stay pinned.
+        if "domains" in _tenant_block and any(
+                ("." not in domain
+                 and domain.casefold() != "localhost")
+                or ("." in domain and not re.fullmatch(
+                    r"[A-Za-z]{2,}|xn--[A-Za-z0-9-]{2,}",
+                    domain.rsplit(".", 1)[-1], re.IGNORECASE))
+                for domain in _tenant_block["domains"]):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
+        # Next112 A residual: punycode TLD judged above
+        # (next111), but a garbage xn-- label anywhere else
+        # (xn--.example.com, xn--a-.example.com) and a
+        # hyphen-edged punycode TLD (example.xn--a-) still
+        # imported pre-wipe; no export writes an xn-- label
+        # that is not real punycode (xn-- plus alnum groups
+        # joined by single hyphens). Refuse both; sound
+        # punycode labels and the localhost pin stay.
+        if "domains" in _tenant_block and any(
+                label.casefold().startswith("xn--")
+                and not re.fullmatch(
+                    r"xn--[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*",
+                    label, re.IGNORECASE)
+                for domain in _tenant_block["domains"]
+                for label in domain.split(".")):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
+        # Next113 A residual: xn-- label shape judged above
+        # (next112), but a shape-valid label that is not real
+        # punycode (xn--a, xn--abc, example.xn--a1 --
+        # undecodable or non-round-trip) still imported
+        # pre-wipe; no export writes an xn-- label that does
+        # not IDNA-decode to non-ASCII text and round-trip.
+        # Refuse those; sound punycode and the localhost pin
+        # stay.
+        def _punycode_label_ok(label):
+            try:
+                decoded = label.casefold().encode(
+                    "ascii").decode("idna")
+            except (UnicodeError, ValueError):
+                return False
+            return bool(decoded) and any(
+                ord(_c) > 127 for _c in decoded) and \
+                decoded.encode("idna").decode("ascii") \
+                == label.casefold()
+
+        if "domains" in _tenant_block and any(
+                label.casefold().startswith("xn--")
+                and not _punycode_label_ok(label)
+                for domain in _tenant_block["domains"]
+                for label in domain.split(".")):
+            raise ValueError(
+                "Import payload 'tenant.domains' must be a list of text.")
+        # Next109 A residual: slug/schema start-char judged
+        # above; a reserved slug/schema (provisioning's
+        # RESERVED_SLUGS + the pg_ system namespace -- never a
+        # real tenant, public/admin/menu would shadow platform
+        # hosts/schemas) and an unbounded domains list
+        # (provisioning creates exactly one primary domain)
+        # still imported pre-wipe. Refuse both; near-reserved
+        # names and 20 domains pass.
+        _reserved_tenant_names = {
+            "public", "www", "admin", "api", "app", "menu",
+            "static", "media", "mail", "information_schema",
+            "pg_catalog", "pg_toast",
+        }
+        for _field in ("slug", "schema_name"):
+            if _field in _tenant_block and (
+                    _tenant_block[_field]
+                    in _reserved_tenant_names
+                    or _tenant_block[_field].startswith("pg_")):
+                raise ValueError(
+                    f"Import payload 'tenant.{_field}' "
+                    "must be plain text.")
+        if "domains" in _tenant_block and \
+                len(_tenant_block["domains"]) > 20:
             raise ValueError(
                 "Import payload 'tenant.domains' must be a list of text.")
 

@@ -307,6 +307,29 @@ def _oldest_outstanding(driver_id, confirmed_by_tenant, now=None):
     return None
 
 
+def _clean_cash_driver_id(value):
+    # Next113 C fresh: the cash READ doors filtered driver_id
+    # raw (see driver_cash_summary below).
+    from .delivery_service import _strict_entry_id
+
+    return _strict_entry_id(value)
+
+
+def _clean_cash_driver_ids(values):
+    if values is None or isinstance(values, (str, bytes)):
+        return []
+    try:
+        items = list(values)
+    except TypeError:
+        return []
+    out = []
+    for value in items:
+        clean = _clean_cash_driver_id(value)
+        if clean is not None and clean not in out:
+            out.append(clean)
+    return out
+
+
 def driver_cash_summary(driver_id, *, now=None) -> dict:
     """Cash-held picture for one driver (driver payload + cap checks).
 
@@ -316,6 +339,27 @@ def driver_cash_summary(driver_id, *, now=None) -> dict:
     """
     from .models import DriverCashHandIn
 
+    # Next113 C fresh: initiate/confirm/resolve hand-in got
+    # strict bounded ids, but this read filtered driver_id
+    # raw -- a float truncated onto another driver's held
+    # cash / COD block, a garbage/huge id crashed instead
+    # of reading empty. Garbage reads the empty summary
+    # before any lookup; clean ids read as before.
+    driver_id = _clean_cash_driver_id(driver_id)
+    if driver_id is None:
+        return {
+            "cash_held": _ZERO,
+            "cash_cap": driver_cash_cap(),
+            "at_cap": False,
+            "cod_blocked": False,
+            "cod_block_reason": "",
+            "pending_handin_total": _ZERO,
+            "by_tenant": [],
+            "oldest_outstanding_at": None,
+            "oldest_age_hours": None,
+            "overdue": False,
+            "deadline": "end_of_day",
+        }
     now = now or timezone.now()
     collected = _collected_by_tenant(driver_id)
     confirmed = _handed_in_by_tenant(driver_id, DriverCashHandIn.Status.CONFIRMED)
@@ -400,7 +444,9 @@ def cod_blocked_map(driver_ids, *, now=None):
 
     from .models import DeliveryJob
 
-    ids = list(driver_ids or [])
+    # Next113 C fresh: garbage ids read empty (see
+    # driver_cash_summary); clean ids canonicalise.
+    ids = _clean_cash_driver_ids(driver_ids)
     if not ids:
         return {}
     now = now or timezone.now()
@@ -442,7 +488,9 @@ def cash_held_map(driver_ids):
     for the dispatch ranking hot path."""
     from .models import DeliveryJob, DriverCashHandIn
 
-    ids = list(driver_ids or [])
+    # Next113 C fresh: garbage ids read empty (see
+    # driver_cash_summary); clean ids canonicalise.
+    ids = _clean_cash_driver_ids(driver_ids)
     if not ids:
         return {}
     # Per-(driver, tenant) floor BEFORE summing (daily-readiness P2-10):
@@ -840,6 +888,18 @@ def confirm_handin(handin_id=None, *, code=None, tenant_id=None,
             "actor_role must be text of 12 characters or fewer.",
             code="bad_actor_role")
     actor_role = actor_role.strip()
+    # Next111 C fresh: the stripped role value was never
+    # judged -- a respelled "Owner"/"ADMIN" or garbage
+    # "staff" missed the == "owner" owner-kept-cash check
+    # below, so the partner wallet topped up on cash the
+    # restaurant already kept (the double-pay shape next59
+    # closed for padding). The only prod callers pass exact
+    # "admin"/"owner"; any other non-empty role refuses
+    # before any lookup. Empty/None keep the pinned lane.
+    if actor_role not in ("", "admin", "owner"):
+        raise CashHandInError(
+            "actor_role must be admin or owner.",
+            code="bad_actor_role")
     # Next59 C fresh: handin_id / tenant_id filtered raw --
     # float/True truncated onto another row, huge overflowed.
     if handin_id is not None:
@@ -1037,6 +1097,29 @@ def resolve_handin(handin_id, *, action, driver_id=None, tenant_id=None):
 
     if action not in ("reject", "cancel"):
         raise CashHandInError("Unknown action.", code="bad_action")
+    # Next112 C fresh: confirm_handin (next59) and
+    # initiate_handin (next60) got strict bounded ids, but
+    # resolve_handin filtered handin_id/driver_id/tenant_id
+    # raw -- a float/True truncated onto another hand-in, a
+    # garbage/huge id crashed instead of reading not_found.
+    # Strict bounded ids refuse not_found before any lookup
+    # (tenant is an IntegerField, the initiate bound).
+    from .delivery_service import _strict_entry_id
+
+    handin_id = _strict_entry_id(handin_id)
+    if handin_id is None:
+        raise CashHandInError(
+            "Hand-in not found.", code="not_found")
+    if driver_id is not None:
+        driver_id = _strict_entry_id(driver_id)
+        if driver_id is None:
+            raise CashHandInError(
+                "Hand-in not found.", code="not_found")
+    if tenant_id is not None:
+        tenant_id = _strict_entry_id(tenant_id)
+        if tenant_id is None or tenant_id > 2 ** 31 - 1:
+            raise CashHandInError(
+                "Hand-in not found.", code="not_found")
     # Next28 C carried: a stale/future pending row reserves nothing
     # and confirm expires+refuses it (next24/25), but reject/cancel
     # still stamped it rejected/cancelled. Expire it in its own
@@ -1091,6 +1174,15 @@ def admin_cash_board(*, now=None, limit=200) -> dict:
     hand-in), aged, plus pending hand-ins awaiting confirmation."""
     from .models import Customer, DeliveryJob, DriverCashHandIn
 
+    # Next115 C fresh: the cash read doors got strict bounded
+    # ids (next113/114), but this board sliced limit raw -- a
+    # negative / float / text limit crashed it, True
+    # truncated it to one row, a huge limit overflowed the
+    # SQL LIMIT. Plain bounded int only, refused before any
+    # query; default / zero / bounded limits read as before.
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or not 0 <= limit <= 10000:
+        raise ValueError("admin cash board limit is invalid")
     now = now or timezone.now()
     driver_ids = set(
         DeliveryJob.objects.filter(
