@@ -166,6 +166,12 @@ def _strict_text_value(data, key, limit):
 
 
 def _name_control_error(name):
+    # Next120 B fresh (next119 residual): the typed-name
+    # lane and the admin customer search belt judged
+    # C0/DEL only, so a C1 control (\x80-\x9f) stored /
+    # searched verbatim while the Google provider lanes
+    # (next119) refuse it. DEL/C1 refuse like C0; exact
+    # non-ASCII names keep their pinned shape.
     # Next106 B residual: customer-typed names stored internal
     # control characters verbatim on the phone/email verify
     # doors and the profile door (_strict_text_value strips and
@@ -174,7 +180,7 @@ def _name_control_error(name):
     # control (next104 A); the Google provider name reads
     # absent instead (next105 B, sign-in never refused over a
     # provider field). A name the customer typed hard-400s.
-    if any(ord(_c) < 32 or ord(_c) == 127 for _c in name):
+    if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 for _c in name):
         return Response(
             {"detail": "Name must be plain text.",
              "code": "invalid_name"},
@@ -5543,7 +5549,7 @@ class AdminCustomerListView(APIView):
         if search and (
                 search != search.strip()
                 or len(search) > 120
-                or any(ord(_c) < 32 or ord(_c) == 127
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                        for _c in search)):
             return Response(
                 {"detail": "Invalid search filter."},
