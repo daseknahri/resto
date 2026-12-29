@@ -28,6 +28,28 @@ from .tax import tva_breakdown_by_rate
 _CENT = Decimal("0.01")
 
 
+def _clean_identity(value, fallback=""):
+    """Next127 C fresh (next126 residual lead): the snapshot
+    froze stored identity text verbatim into the immutable
+    facture -- control/invisible characters in a legacy/
+    imported legal_name/address/ICE/customer_name (U+202E
+    reverses the printed identity, NUL crashes the row
+    create on Postgres) and non-string stored values
+    (crash on .strip) issued as-is. Stored garbage reads
+    unconfigured; sound text and ZWNJ/ZWJ + LRM/RLM/ALM
+    marks keep their shapes."""
+    if not isinstance(value, str):
+        return fallback
+    for _c in value:
+        if (ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or ord(_c) == 0x200b
+                or 0x2028 <= ord(_c) <= 0x202e
+                or 0x2060 <= ord(_c) <= 0x2069
+                or ord(_c) == 0xfeff):
+            return fallback
+    return value
+
+
 def _dec(value) -> Decimal:
     try:
         return Decimal(str(value if value is not None else 0))
@@ -60,7 +82,7 @@ def build_snapshot(order, profile, tenant_name=""):
             rate = legacy_rates.get(item.dish_slug, default_rate)
         gross_total += gross
         lines.append({
-            "name": item.dish_name,
+            "name": _clean_identity(item.dish_name),
             "qty": item.qty,
             "unit_price": _money(item.unit_price),
             "gross_ttc": _money(gross),
@@ -102,25 +124,41 @@ def build_snapshot(order, profile, tenant_name=""):
     total_tva = sum((_dec(b["tva_amount"]) for b in breakdown), Decimal(0))
 
     payments = [
-        {"method": p.method, "amount": _money(p.amount)}
+        {"method": _clean_identity(p.method),
+         "amount": _money(p.amount)}
         for p in order.payments.all()
     ]
+    _tenant_name = _clean_identity(tenant_name)
+    _legal_name = _clean_identity(
+        getattr(profile, "legal_name", "") if profile else "")
+    _ice = _clean_identity(
+        getattr(profile, "ice", "") if profile else "")
+    if not (_ice.isascii() and _ice.isdigit()
+            and len(_ice) == 15):
+        # Respelled stored ICE reads unconfigured, like
+        # the settings door (exactly 15 digits or blank).
+        _ice = ""
+    _currency = _clean_identity(order.currency, "MAD")
+    if not (len(_currency) == 3 and _currency.isascii()
+            and _currency.isalpha()
+            and _currency == _currency.upper()):
+        _currency = "MAD"
     return {
-        "legal_name": (getattr(profile, "legal_name", "") or "").strip() or tenant_name,
-        "tenant_name": tenant_name,
-        "address": (getattr(profile, "address", "") or "") if profile else "",
-        "phone": (getattr(profile, "phone", "") or "") if profile else "",
-        "ice": (getattr(profile, "ice", "") or "") if profile else "",
-        "rc_number": (getattr(profile, "rc_number", "") or "") if profile else "",
-        "if_number": (getattr(profile, "if_number", "") or "") if profile else "",
-        "patente_number": (getattr(profile, "patente_number", "") or "") if profile else "",
-        "vat_label": ((getattr(profile, "vat_label", "") or "").strip() or "TVA") if profile else "TVA",
-        "receipt_message": (getattr(profile, "receipt_message", "") or "") if profile else "",
-        "order_number": order.order_number,
-        "fulfillment_type": order.fulfillment_type,
-        "table_label": order.table_label,
-        "customer_name": order.customer_name,
-        "currency": order.currency or "MAD",
+        "legal_name": _legal_name.strip() or _tenant_name,
+        "tenant_name": _tenant_name,
+        "address": _clean_identity(getattr(profile, "address", "")) if profile else "",
+        "phone": _clean_identity(getattr(profile, "phone", "")) if profile else "",
+        "ice": _ice,
+        "rc_number": _clean_identity(getattr(profile, "rc_number", "")) if profile else "",
+        "if_number": _clean_identity(getattr(profile, "if_number", "")) if profile else "",
+        "patente_number": _clean_identity(getattr(profile, "patente_number", "")) if profile else "",
+        "vat_label": _clean_identity(getattr(profile, "vat_label", ""), "TVA").strip() or "TVA",
+        "receipt_message": _clean_identity(getattr(profile, "receipt_message", "")) if profile else "",
+        "order_number": _clean_identity(order.order_number),
+        "fulfillment_type": _clean_identity(order.fulfillment_type),
+        "table_label": _clean_identity(order.table_label),
+        "customer_name": _clean_identity(order.customer_name),
+        "currency": _currency,
         "lines": lines,
         "discount": _money(discount),
         "delivery_fee": _money(order.delivery_fee),
@@ -130,7 +168,7 @@ def build_snapshot(order, profile, tenant_name=""):
         "total_tva": _money(total_tva),
         "tva_breakdown": breakdown,
         "payments": payments,
-        "payment_status": order.payment_status,
+        "payment_status": _clean_identity(order.payment_status),
     }
 
 
