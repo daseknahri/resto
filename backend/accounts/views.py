@@ -894,6 +894,30 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # base64url of a left-half hash digest (22/32/43 chars
     # for SHA-256/384/512). Absent hd/at_hash keep the
     # pinned minimal-payload lane.
+    # Next117 B fresh: hd/picture hosts judged for
+    # dotted-host shape (next109/113), but a fake
+    # punycode label in either host (xn--a, xn--abc,
+    # xn---a -- not real IDNA punycode, the settings-
+    # import domain rule next112/113) verified. An
+    # xn-- label must IDNA-decode to non-ASCII text
+    # and round-trip; sound punycode keeps its shape.
+    def _fake_punycode_host(_host):
+        for _label in _host.split("."):
+            if not _label.casefold().startswith("xn--"):
+                continue
+            try:
+                _decoded_label = _label.casefold().encode(
+                    "ascii").decode("idna")
+            except (UnicodeError, ValueError):
+                return True
+            if not _decoded_label or not any(
+                    ord(_c) > 127 for _c in _decoded_label) \
+                    or _decoded_label.encode(
+                        "idna").decode("ascii") \
+                    != _label.casefold():
+                return True
+        return False
+
     if "hd" in data:
         import re as _re
 
@@ -902,7 +926,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 or "." not in _hd or not _re.fullmatch(
                     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
                     r"(?:\.[A-Za-z0-9]"
-                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+", _hd):
+                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+", _hd) \
+                or _fake_punycode_host(_hd):
             return None
     if "at_hash" in data:
         _at_hash = data["at_hash"]
@@ -1036,6 +1061,9 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                for _c in _decoded_pic) or any(
                 _seg in (".", "..") for _seg in
                 _decoded_pic.split("?", 1)[0].split("/")):
+            return None
+        if _fake_punycode_host(
+                _picture[len("https://"):].split("/", 1)[0]):
             return None
     if "locale" in data:
         import re as _re_loc
