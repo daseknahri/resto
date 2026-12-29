@@ -283,6 +283,18 @@ def _strict_reason(reason, message) -> str:
     # 500 (even whitespace-padded) still passes.
     if len(reason.strip()) > 500:
         raise ValueError("Reason must be 500 characters or fewer.")
+    # Next125 A fresh (next124 residual lead): the reason
+    # judged type/length only, so control/invisible text
+    # stored verbatim in payment_note + audit metadata
+    # (the sales serializer belt next123 A). Plain text
+    # only; multiline newline/tab and script marks stay.
+    if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+           or ord(_c) == 0x200b
+           or 0x2028 <= ord(_c) <= 0x202e
+           or 0x2060 <= ord(_c) <= 0x2069
+           or ord(_c) == 0xfeff
+           for _c in reason if _c not in "\n\t"):
+        raise ValueError("Reason must be plain text.")
     return reason.strip()
 
 
@@ -1800,6 +1812,16 @@ def record_payment(invoice_id: int, actor, amount=None, note: str = "", request=
         raise ValueError("note must be text.")
     if note is not None and len(note) > 500:
         raise ValueError("note must be 500 characters or fewer.")
+    # Next125 A fresh: see _strict_reason -- the payment
+    # note stored control/invisible text in the ledger.
+    if note is not None and any(
+            ord(_c) < 32 or 127 <= ord(_c) <= 159
+            or ord(_c) == 0x200b
+            or 0x2028 <= ord(_c) <= 0x202e
+            or 0x2060 <= ord(_c) <= 0x2069
+            or ord(_c) == 0xfeff
+            for _c in note if _c not in "\n\t"):
+        raise ValueError("note must be plain text.")
     if method is not None and not isinstance(method, str):
         raise ValueError("Payment method must be cash or bank_transfer.")
     method = method or "cash"
