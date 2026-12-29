@@ -497,7 +497,13 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
         # reconciliation identity and a NUL byte crashes the
         # row create (500) at the money boundary. The
         # customer-facing zone text got this belt in next97 A.
-        if any(ord(_c) < 32 or ord(_c) == 127 for _c in text):
+        # Next118 C fresh: C0/DEL controls refused above,
+        # but a C1 control (\x80-\x9f -- the settings-
+        # import image_url rule next117) stored verbatim
+        # at the money boundary. DEL/C1 refuse like C0;
+        # exact non-ASCII text still settles.
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
+               for _c in text):
             raise WalletError(f"payout {field} must be plain text")
         return text
 

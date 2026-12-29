@@ -1817,10 +1817,12 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
     # note or key strip-collapsed into the stored receipt
     # and the replay lane for non-view callers too. Exact
     # text only, refused at entry.
+    # Next119 C fresh: exact-text belt judged C0/DEL only;
+    # a C1 control stored verbatim at the money boundary.
     def _exact_text(_value):
         return isinstance(_value, str) \
             and _value == _value.strip() \
-            and not any(ord(_c) < 32 or ord(_c) == 127
+            and not any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                         for _c in _value)
 
     if not _exact_text(receipt_reference) \
@@ -2150,10 +2152,12 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
     # Next98 C fresh: padded/control reference, note or
     # key strip-collapsed into the settle replay lane.
     # Exact text only, refused at entry.
+    # Next119 C fresh: exact-text belt judged C0/DEL only;
+    # a C1 control stored verbatim at the money boundary.
     def _exact_text(_value):
         return isinstance(_value, str) \
             and _value == _value.strip() \
-            and not any(ord(_c) < 32 or ord(_c) == 127
+            and not any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                         for _c in _value)
 
     if not _exact_text(idempotency_key) or not idempotency_key:
@@ -2351,10 +2355,12 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
     # Next99 C (next98 residual): reverse reference was
     # strip-collapsed and padded/control note/key accepted.
     # Exact text only, refused at entry.
+    # Next119 C fresh: exact-text belt judged C0/DEL only;
+    # a C1 control stored verbatim at the money boundary.
     def _exact_text(_value):
         return isinstance(_value, str) \
             and _value == _value.strip() \
-            and not any(ord(_c) < 32 or ord(_c) == 127
+            and not any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                         for _c in _value)
 
     if not _exact_text(idempotency_key) or not idempotency_key:

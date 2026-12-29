@@ -443,12 +443,12 @@ class PublicSignupView(APIView):
         # delivery-zone text got this belt in next97 A; the
         # signup names missed it. Plain text only; the strip
         # house shape above stays.
-        if any(ord(_c) < 32 or ord(_c) == 127
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                for _c in restaurant_name):
             errors.setdefault(
                 "restaurant_name",
                 "Restaurant name must be plain text.")
-        if any(ord(_c) < 32 or ord(_c) == 127
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                for _c in owner_name):
             errors.setdefault(
                 "owner_name", "Owner name must be plain text.")
@@ -1071,7 +1071,7 @@ class AdminBillingInvoicesView(APIView):
         if _search_raw and (
                 _search_raw != _search_raw.strip()
                 or len(_search_raw) > 120
-                or any(ord(_c) < 32 or ord(_c) == 127
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                        for _c in _search_raw)):
             return Response(
                 {"detail": "Invalid search filter."},

@@ -1402,6 +1402,8 @@ def send_campaign_push_sync(customer_id, tenant_name, title, message, url) -> in
     from the public schema. Returns number of pushes delivered (0 or 1+).
     Deletes stale (gone) subscriptions as a side effect.
     """
+    if _bad_campaign_text(tenant_name, title, message):
+        return 0
     from django_tenants.utils import schema_context
     from menu.push import _send_one
     from .models import Customer, CustomerPushSubscription
@@ -1439,8 +1441,31 @@ def send_campaign_push_sync(customer_id, tenant_name, title, message, url) -> in
     return sent
 
 
+def _bad_campaign_text(tenant_name, title, message):
+    """Next123 C fresh: campaign service title/message (and
+    tenant name) stored/sent control/invisible text verbatim
+    on the direct task lane. Plain text only; the message
+    keeps newline/tab, ZWNJ/ZWJ + LRM/RLM/ALM stay."""
+    for _v, _multi in ((tenant_name, False), (title, False),
+                       (message, True)):
+        if not isinstance(_v, str):
+            return True
+        for _c in _v:
+            if _multi and _c in "\n\t":
+                continue
+            if (ord(_c) < 32 or 127 <= ord(_c) <= 159
+                    or ord(_c) == 0x200b
+                    or 0x2028 <= ord(_c) <= 0x202e
+                    or 0x2060 <= ord(_c) <= 0x2069
+                    or ord(_c) == 0xfeff):
+                return True
+    return False
+
+
 def push_campaign_to_customer(customer_id, tenant_name, title, message, url) -> None:
     """Enqueue a campaign push to one customer. Never raises/blocks."""
+    if _bad_campaign_text(tenant_name, title, message):
+        return None
     from accounts.tasks import enqueue, campaign_push
     enqueue(campaign_push, customer_id, tenant_name, title, message, url)
 
@@ -1453,6 +1478,8 @@ def send_campaign_email_sync(customer_id, tenant_name, title, message, tenant_id
     Returns the number of emails delivered (0 or 1). Never raises — failures
     are recorded as a NotificationLog row and 0 is returned.
     """
+    if _bad_campaign_text(tenant_name, title, message):
+        return 0
     from django_tenants.utils import schema_context
     from accounts.messaging import send_marketing_email
     from accounts.notifications import record_notification
@@ -1506,6 +1533,8 @@ def send_campaign_email_sync(customer_id, tenant_name, title, message, tenant_id
 
 def email_campaign_to_customer(customer_id, tenant_name, title, message, tenant_id=None) -> None:
     """Enqueue a campaign email to one customer. Never raises/blocks."""
+    if _bad_campaign_text(tenant_name, title, message):
+        return None
     from accounts.tasks import enqueue, campaign_email
     enqueue(campaign_email, customer_id, tenant_name, title, message, tenant_id)
 

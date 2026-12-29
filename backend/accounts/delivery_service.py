@@ -917,12 +917,34 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
             "actor_role must be text of 12 characters or fewer.",
             code="bad_actor_role", http_status=400)
     actor_role = actor_role.strip()
+    # Next120 C fresh (next119 residual): the hand-in
+    # actor_role value judged (next111) but the manual-
+    # assign lane judged type/length only -- a respelled
+    # "Owner"/"ADMIN" or garbage "staff" role stored
+    # verbatim in manually_assigned_by_role. The only prod
+    # callers pass exact "admin"/"owner"; any other
+    # non-empty role refuses before any lookup. Empty/None
+    # and padded exact roles keep their pinned lanes.
+    if actor_role not in ("", "admin", "owner"):
+        raise DeliveryActionError(
+            "actor_role must be admin or owner.",
+            code="bad_actor_role", http_status=400)
     if override_reason is not None and not isinstance(
             override_reason, str):
         raise DeliveryActionError(
             "override_reason must be text.",
             code="bad_override_reason", http_status=400)
     override_reason = (override_reason or "").strip()
+    # Next120 C fresh: the view doors judge override text
+    # controls (next89) but the service lane stored a
+    # control character verbatim in the audit reason.
+    # Plain text only; exact non-ASCII text keeps its
+    # pinned shape.
+    if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
+           for _c in override_reason):
+        raise DeliveryActionError(
+            "override_reason must be plain text.",
+            code="bad_override_reason", http_status=400)
     if len(override_reason) > 300:
         raise DeliveryActionError(
             "override_reason must be 300 characters or fewer.",

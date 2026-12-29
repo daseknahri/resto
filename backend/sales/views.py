@@ -275,6 +275,24 @@ def _pagination_belt(request, *params):
 
 
 def _search_belt(request):
+    # Next121 A fresh: C0/DEL/C1 controls refuse at every
+    # sales text belt (next120) but invisible format / bidi
+    # controls (U+202A-202E, U+2066-2069, U+2060-2064,
+    # U+200B, U+2028/2029, U+FEFF) stored/searched verbatim,
+    # spoofing the displayed name/text (U+202E reverses what
+    # follows). They refuse like C0/DEL/C1 at all 15 sales/
+    # tenancy sites (header, search/source/audit, zone,
+    # signup, lead, image_url literal/decoded, domains,
+    # ledger q, manifest name). ZWNJ/ZWJ and LRM/RLM/ALM
+    # script marks keep their pinned lanes.
+    # Next120 A fresh (next119 residual): sales C1-control
+    # lanes judged C0/DEL only -- tenant-header text, the
+    # search/source belts and the delivery-zone text below
+    # (plus signup names, lead serializer fields, ledger q
+    # and the manifest name fallback) let a C1 control
+    # (\x80-\x9f) store/search verbatim. DEL/C1 refuse
+    # like C0 at every sales text belt; exact non-ASCII
+    # text keeps its pinned shape.
     # Next98 B fresh: ?q= was strip-coerced / truncated
     # (FE trims its search inputs). Exact plain search
     # text only, refused before any query.
@@ -282,7 +300,7 @@ def _search_belt(request):
     if _raw and (
             _raw != _raw.strip()
             or len(_raw) > 120
-            or any(ord(_c) < 32 or ord(_c) == 127
+            or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                    for _c in _raw)):
         return Response(
             {"detail": "Invalid search filter."},
@@ -872,8 +890,15 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         if value != value.strip():
             raise ValueError(f"{where}.image_url must be a valid URL.")
         url = value
+        # Next117 A fresh: literal C0/space and encoded/
+        # literal traversal refused, but a literal DEL/C1
+        # control character (\x7f, \x80-\x9f) stored
+        # verbatim pre-wipe. DEL/C1 controls refuse like
+        # C0; non-ASCII letters, /media/ and blank lanes
+        # keep their pinned shapes.
         if len(url) > 2000 or any(
-                ch.isspace() or ord(ch) < 32 for ch in url):
+                ch.isspace() or ord(ch) < 32
+                or 127 <= ord(ch) <= 159 or ord(ch) == 0x200b or 0x2028 <= ord(ch) <= 0x202e or 0x2060 <= ord(ch) <= 0x2069 or ord(ch) == 0xfeff for ch in url):
             raise ValueError(f"{where}.image_url must be a valid URL.")
         # Next114 A fresh: the image_url authority was never
         # judged -- a userinfo URL (example.com@evil.com
@@ -901,7 +926,11 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                 raise ValueError(
                     f"{where}.image_url must be a valid URL.")
             _decoded = _unquote(url)
-            if any(ord(_c) < 32 or ord(_c) == 127
+            # Next117 A fresh: an encoded C1 control
+            # (%c2%80/%c2%85/%c2%9f) decoded past the
+            # C0/DEL check above; decoded DEL/C1 refuse
+            # too, sound escapes keep their pinned shape.
+            if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                    for _c in _decoded) or any(
                     _seg in (".", "..") for _seg in
                     _decoded.split("?", 1)[0].split("/")):
@@ -938,6 +967,51 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                 or ("." not in _host
                     and _host.casefold() != "localhost"):
             raise ValueError(f"{where}.image_url must be a valid URL.")
+        # Next118 A fresh: image host shape judged above, but
+        # a fake punycode label (xn--a, xn--abc, xn---a --
+        # not real IDNA punycode, the tenant-domain rule
+        # next112/113) stored verbatim pre-wipe. An xn--
+        # label must IDNA-decode to non-ASCII text and
+        # round-trip; sound punycode, localhost, /media/
+        # and blank lanes keep their pinned shapes.
+        for _label in _host.split("."):
+            if not _label.casefold().startswith("xn--"):
+                continue
+            try:
+                _decoded_label = _label.casefold().encode(
+                    "ascii").decode("idna")
+            except (UnicodeError, ValueError):
+                raise ValueError(
+                    f"{where}.image_url must be a valid URL.")
+            if not _decoded_label or not any(
+                    ord(_c) > 127 for _c in _decoded_label) \
+                    or _decoded_label.encode(
+                        "idna").decode("ascii") \
+                    != _label.casefold():
+                raise ValueError(
+                    f"{where}.image_url must be a valid URL.")
+        # Next119 A fresh: image host shape/punycode judged
+        # above, but the host TLD/length was never judged --
+        # a numeric/one-letter/alphanumeric TLD (example.123,
+        # example.c, example.a1), a garbage IP-like host
+        # (999.999.999.999, 1.2.3.4.5, leading-zero octets
+        # browsers read as octal) or a host past the 253-char
+        # DNS cap stored verbatim pre-wipe, while the
+        # tenant-domain rule (next110/111) refuses all three.
+        # Refuse those; sound dotted hosts, sound punycode,
+        # localhost, a plain valid IPv4 literal, /media/ and
+        # blank lanes keep their pinned shapes.
+        _labels = _host.split(".")
+        _is_ipv4 = len(_labels) == 4 and all(
+            _label.isdigit() and str(int(_label)) == _label
+            and int(_label) <= 255 for _label in _labels)
+        if len(_host) > 253 or (
+                "." in _host and not _is_ipv4
+                and not re.fullmatch(
+                    r"[A-Za-z]{2,}|xn--[A-Za-z0-9-]{2,}",
+                    _labels[-1], re.IGNORECASE)):
+            raise ValueError(
+                f"{where}.image_url must be a valid URL.")
 
     def _bool(row, field, where):
         if field in row and not isinstance(row[field], bool):
@@ -1319,7 +1393,7 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 raise ValueError(
                     f"Import payload 'tenant.{_field}' must be text.")
             if _field in _tenant_block and any(
-                    ord(_c) < 32 or ord(_c) == 127
+                    ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                     for _c in _tenant_block[_field]):
                 raise ValueError(
                     f"Import payload 'tenant.{_field}' must be plain text.")
@@ -1346,7 +1420,7 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 "Import payload 'tenant.domains' must be a list of text.")
         if "domains" in _tenant_block and (
                 any(not domain or any(
-                    _c.isspace() or ord(_c) < 32 or ord(_c) == 127
+                    _c.isspace() or ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                     for _c in domain)
                     for domain in _tenant_block["domains"])
                 or len(set(_tenant_block["domains"]))
@@ -1841,7 +1915,7 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
             if _source and (
                     _source != _source.strip()
                     or len(_source) > 100
-                    or any(ord(_c) < 32 or ord(_c) == 127
+                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                            for _c in _source)):
                 raise DRFValidationError(
                     {"detail": "Invalid source filter."})
@@ -2243,7 +2317,7 @@ class AdminAuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         if search and (
                 search != search.strip()
                 or len(search) > 120
-                or any(ord(_c) < 32 or ord(_c) == 127
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                        for _c in search)):
             return Response({"detail": "Invalid search filter."}, status=status.HTTP_400_BAD_REQUEST)
         _belt = _pagination_belt(request, "page", "page_size")
@@ -2827,7 +2901,7 @@ class AdminTenantDeliveryView(APIView):
                 # Next97 A fresh: control characters stored in
                 # the customer-facing zone text unchecked.
                 if _zone is not None and any(
-                        ord(_c) < 32 or ord(_c) == 127
+                        ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                         for _c in _zone):
                     return Response({"detail": "delivery_zone_description must be plain text.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
                 profile.delivery_zone_description = _zone or ""

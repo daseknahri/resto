@@ -174,6 +174,22 @@ def _strict_text_value(data, key, limit):
 
 
 def _name_control_error(name):
+    # Next121 B fresh: C0/DEL/C1 controls refuse at the
+    # typed-name, admin-search, tokeninfo picture/given/
+    # family and provider sub/email/name lanes (next118-
+    # 120) but invisible format / bidi controls (U+202A-
+    # 202E, U+2066-2069, U+2060-2064, U+200B, U+2028/2029,
+    # U+FEFF) stored/searched/verified verbatim, spoofing
+    # the displayed identity. They refuse like C0/DEL/C1
+    # at all 8 identity/search sites (provider name reads
+    # absent). ZWNJ/ZWJ and LRM/RLM/ALM script marks keep
+    # their pinned lanes.
+    # Next120 B fresh (next119 residual): the typed-name
+    # lane and the admin customer search belt judged
+    # C0/DEL only, so a C1 control (\x80-\x9f) stored /
+    # searched verbatim while the Google provider lanes
+    # (next119) refuse it. DEL/C1 refuse like C0; exact
+    # non-ASCII names keep their pinned shape.
     # Next106 B residual: customer-typed names stored internal
     # control characters verbatim on the phone/email verify
     # doors and the profile door (_strict_text_value strips and
@@ -182,7 +198,7 @@ def _name_control_error(name):
     # control (next104 A); the Google provider name reads
     # absent instead (next105 B, sign-in never refused over a
     # provider field). A name the customer typed hard-400s.
-    if any(ord(_c) < 32 or ord(_c) == 127 for _c in name):
+    if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff for _c in name):
         return Response(
             {"detail": "Name must be plain text.",
              "code": "invalid_name"},
@@ -1099,6 +1115,30 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # base64url of a left-half hash digest (22/32/43 chars
     # for SHA-256/384/512). Absent hd/at_hash keep the
     # pinned minimal-payload lane.
+    # Next117 B fresh: hd/picture hosts judged for
+    # dotted-host shape (next109/113), but a fake
+    # punycode label in either host (xn--a, xn--abc,
+    # xn---a -- not real IDNA punycode, the settings-
+    # import domain rule next112/113) verified. An
+    # xn-- label must IDNA-decode to non-ASCII text
+    # and round-trip; sound punycode keeps its shape.
+    def _fake_punycode_host(_host):
+        for _label in _host.split("."):
+            if not _label.casefold().startswith("xn--"):
+                continue
+            try:
+                _decoded_label = _label.casefold().encode(
+                    "ascii").decode("idna")
+            except (UnicodeError, ValueError):
+                return True
+            if not _decoded_label or not any(
+                    ord(_c) > 127 for _c in _decoded_label) \
+                    or _decoded_label.encode(
+                        "idna").decode("ascii") \
+                    != _label.casefold():
+                return True
+        return False
+
     if "hd" in data:
         import re as _re
 
@@ -1107,7 +1147,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 or "." not in _hd or not _re.fullmatch(
                     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
                     r"(?:\.[A-Za-z0-9]"
-                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+", _hd):
+                    r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+", _hd) \
+                or _fake_punycode_host(_hd):
             return None
     if "at_hash" in data:
         _at_hash = data["at_hash"]
@@ -1230,17 +1271,26 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         # hex escape, no decoded control character, no
         # "." / ".." path segment; sound escapes and query
         # strings keep their pinned shapes.
-        if any(ord(_c) < 32 or ord(_c) == 127
+        # Next118 B fresh: picture C0/DEL controls refused
+        # above, but a literal or encoded C1 control
+        # (\x80-\x9f, %c2%80/%c2%85/%c2%9f -- the
+        # settings-import image_url rule next117) verified.
+        # Decoded DEL/C1 refuse too; sound escapes keep
+        # their pinned shape.
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                for _c in _picture) or _re_pic.search(
                 r"%(?![0-9A-Fa-f]{2})", _picture):
             return None
         from urllib.parse import unquote as _unquote_pic
 
         _decoded_pic = _unquote_pic(_picture)
-        if any(ord(_c) < 32 or ord(_c) == 127
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                for _c in _decoded_pic) or any(
                 _seg in (".", "..") for _seg in
                 _decoded_pic.split("?", 1)[0].split("/")):
+            return None
+        if _fake_punycode_host(
+                _picture[len("https://"):].split("/", 1)[0]):
             return None
     if "locale" in data:
         import re as _re_loc
@@ -1265,9 +1315,157 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             if not isinstance(_v, str) \
                     or not 1 <= len(_v) <= 80 \
                     or _v != _v.strip() \
-                    or any(ord(_c) < 32 or ord(_c) == 127
+                    or any(ord(_c) < 32
+                           or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                            for _c in _v):
+                # Next118 B fresh: given/family C0/DEL
+                # controls refused, but a C1 control
+                # (\x80-\x9f) verified; non-ASCII names
+                # and absent claims keep their shapes.
                 return None
+    # Next123 B fresh (Google tokeninfo lane): the present-
+    # claim belts judge aud/sub/email_verified/exp/iat/iss/
+    # azp/hd/at_hash/alg/typ/kid/nbf/auth_time/jti/c_hash/
+    # nonce/sid/acr/amr/picture/locale/given/family
+    # (next108-118), but the remaining standard present
+    # claims were never judged -- a garbage middle_name/
+    # nickname, preferred_username, profile/website URL,
+    # zoneinfo, birthdate, gender, updated_at,
+    # phone_number, phone_number_verified, address or
+    # expires_in verified verbatim. Present claims judge
+    # exact shape like their siblings; absent claims keep
+    # the pinned minimal-payload lane and the downstream
+    # name absent-lane is unchanged.
+    def _bad_claim_text(_v):
+        return any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+                   or ord(_c) == 0x200b
+                   or 0x2028 <= ord(_c) <= 0x202e
+                   or 0x2060 <= ord(_c) <= 0x2069
+                   or ord(_c) == 0xfeff for _c in _v)
+
+    for _k in ("middle_name", "nickname"):
+        if _k in data:
+            _v = data[_k]
+            if not isinstance(_v, str) \
+                    or not 1 <= len(_v) <= 80 \
+                    or _v != _v.strip() \
+                    or _bad_claim_text(_v):
+                return None
+    if "preferred_username" in data:
+        _v = data["preferred_username"]
+        if not isinstance(_v, str) \
+                or not 1 <= len(_v) <= 64 \
+                or any(not (_c.isascii()
+                            and (_c.isalnum()
+                                 or _c in "-_.@"))
+                       for _c in _v):
+            return None
+    for _k in ("profile", "website"):
+        if _k in data:
+            import re as _re_url
+
+            _v = data[_k]
+            if not isinstance(_v, str) \
+                    or not 1 <= len(_v) <= 512 \
+                    or _bad_claim_text(_v) \
+                    or not _re_url.fullmatch(
+                        r"https://[A-Za-z0-9]"
+                        r"(?:[A-Za-z0-9-]{0,61}"
+                        r"[A-Za-z0-9])?"
+                        r"(?:\.[A-Za-z0-9]"
+                        r"(?:[A-Za-z0-9-]{0,61}"
+                        r"[A-Za-z0-9])?)+"
+                        r"(?:/[^\s#\\]*)?", _v) \
+                    or _fake_punycode_host(
+                        _v[len("https://"):]
+                        .split("/", 1)[0]):
+                return None
+    if "zoneinfo" in data:
+        import re as _re_tz
+
+        _v = data["zoneinfo"]
+        if not isinstance(_v, str) \
+                or not 1 <= len(_v) <= 64 \
+                or not _re_tz.fullmatch(
+                    r"[A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*", _v):
+            return None
+    if "birthdate" in data:
+        import re as _re_bd
+        from datetime import date as _date_bd
+
+        _v = data["birthdate"]
+        _m = _re_bd.fullmatch(
+            r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?",
+            _v) if isinstance(_v, str) else None
+        if _m is None:
+            return None
+        _year = int(_m.group(1))
+        _month = int(_m.group(2) or 1)
+        _day = int(_m.group(3) or 1)
+        try:
+            _born = _date_bd(_year, _month, _day)
+        except ValueError:
+            return None
+        if _born.year < 1900 or _born > _date_bd.today():
+            return None
+    if "gender" in data:
+        _v = data["gender"]
+        if not isinstance(_v, str) \
+                or not 1 <= len(_v) <= 32 \
+                or any(not (_c.isascii()
+                            and (_c.isalnum()
+                                 or _c in "-_"))
+                       for _c in _v):
+            return None
+    if "updated_at" in data:
+        _v = data["updated_at"]
+        if isinstance(_v, bool) or not (
+                isinstance(_v, int)
+                or (isinstance(_v, str) and _v.isascii()
+                    and _v.isdigit()
+                    and str(int(_v)) == _v)) \
+                or int(_v) < 0 or int(_v) > _now + 300 \
+                or ("exp" in _ts and int(_v) > _ts["exp"]):
+            return None
+    if "phone_number" in data:
+        import re as _re_ph
+
+        _v = data["phone_number"]
+        if not isinstance(_v, str) \
+                or not _re_ph.fullmatch(
+                    r"\+[1-9][0-9]{6,14}", _v):
+            return None
+    if "phone_number_verified" in data:
+        _v = data["phone_number_verified"]
+        if _v is not True and _v is not False \
+                and _v not in ("true", "false"):
+            return None
+    if "address" in data:
+        _v = data["address"]
+        if not isinstance(_v, dict) or not _v:
+            return None
+        for _ak, _av in _v.items():
+            if _ak not in ("formatted", "street_address",
+                           "locality", "region",
+                           "postal_code", "country") \
+                    or not isinstance(_av, str) \
+                    or not 1 <= len(_av) <= (
+                        500 if _ak == "formatted"
+                        else 200) \
+                    or _av != _av.strip() \
+                    or _bad_claim_text(
+                        _av.replace("\n", "")
+                        if _ak == "formatted" else _av):
+                return None
+    if "expires_in" in data:
+        _v = data["expires_in"]
+        if isinstance(_v, bool) or not (
+                isinstance(_v, int)
+                or (isinstance(_v, str) and _v.isascii()
+                    and _v.isdigit()
+                    and str(int(_v)) == _v)) \
+                or not 0 <= int(_v) <= 86400:
+            return None
     return data
 
 
@@ -2252,13 +2450,18 @@ class CustomerGoogleAuthView(APIView):
         _raw_email = payload.get("email", "")
         email = (_raw_email.strip().lower()
                  if isinstance(_raw_email, str) else "")
+        # Next119 B residual (next118 lead): tokeninfo
+        # picture/given/family C1 controls refused (next118),
+        # but these downstream provider lanes judged C0/DEL
+        # only -- a C1 control in sub/email stored a distinct
+        # identity. DEL/C1 refuse like C0, before any lookup.
         if not isinstance(google_sub, str) \
                 or not google_sub or google_sub != google_sub.strip() \
                 or len(google_sub) > 200 \
-                or any(ord(_c) < 32 or ord(_c) == 127
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                        for _c in google_sub) \
                 or not _email_shape_ok(email) \
-                or any(ord(_c) < 32 or ord(_c) == 127
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                        for _c in email):
             return Response(
                 {"detail": "Invalid or expired Google credential. Please try again.", "code": "invalid_credential"},
@@ -2282,8 +2485,11 @@ class CustomerGoogleAuthView(APIView):
         # non-string provider name reads absent too (next107).
         _raw_name = payload.get("name", "")
         name = _raw_name.strip() if isinstance(_raw_name, str) else ""
+        # Next119 B residual: a C1 provider name stored
+        # verbatim; it reads absent like C0/DEL (next105).
         if len(name) > 80 or any(
-                ord(_c) < 32 or ord(_c) == 127 for _c in name):
+                ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
+                for _c in name):
             name = ""
 
         # 1. Find by google_sub (returning user)
@@ -5352,12 +5558,15 @@ class AdminCashTopupView(APIView):
         # key strip-collapsed into the stored receipt and
         # the replay lane (FE trims the reference, sends a
         # generated exact key, no note). Exact text only.
+        # Next119 C fresh: payout/hand-in C1 controls
+        # refused (next118), but this door judged C0/DEL
+        # only -- a C1 reference/note/key stored verbatim.
         for _field in ("receipt_reference", "note",
                        "idempotency_key"):
             _raw_text = request.data.get(_field)
             if isinstance(_raw_text, str) and (
                     _raw_text != _raw_text.strip()
-                    or any(ord(_c) < 32 or ord(_c) == 127
+                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                            for _c in _raw_text)):
                 return Response(
                     {"detail": f"{_field} must be exact text."},
@@ -5557,11 +5766,13 @@ class AdminSettleCommissionView(APIView):
                     status=status.HTTP_400_BAD_REQUEST)
         # Next98 C fresh: same strip-collapse lane as the
         # cash-topup door above. Exact text only.
+        # Next119 C fresh: same C1 lane as the cash-topup
+        # door above. DEL/C1 refuse like C0.
         for _field in ("reference", "note", "idempotency_key"):
             _raw_text = request.data.get(_field)
             if isinstance(_raw_text, str) and (
                     _raw_text != _raw_text.strip()
-                    or any(ord(_c) < 32 or ord(_c) == 127
+                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                            for _c in _raw_text)):
                 return Response(
                     {"detail": f"{_field} must be exact text."},
@@ -6036,7 +6247,7 @@ class AdminCustomerListView(APIView):
         if search and (
                 search != search.strip()
                 or len(search) > 120
-                or any(ord(_c) < 32 or ord(_c) == 127
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                        for _c in search)):
             return Response(
                 {"detail": "Invalid search filter."},

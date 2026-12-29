@@ -27,6 +27,42 @@ _TIME_RE = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 _BUSINESS_HOURS_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
+# Next122 A fresh (next121 residual): the sales/tenancy-api
+# text belts refuse C0/DEL/C1 + invisible bidi/format
+# controls, but the tenancy serializer text lanes never
+# had that belt -- profile free text, i18n maps, tags and
+# plan text stored them verbatim, spoofing the public
+# menu / printed facture identity. They refuse like the
+# sales belts; multiline text keeps newline/tab, and
+# ZWNJ/ZWJ + LRM/RLM/ALM script marks stay allowed.
+def _bad_text(value, multiline=False):
+    if not isinstance(value, str):
+        return False
+    for _c in value:
+        if multiline and _c in "\n\t":
+            continue
+        if (ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or ord(_c) == 0x200b
+                or 0x2028 <= ord(_c) <= 0x202e
+                or 0x2060 <= ord(_c) <= 0x2069
+                or ord(_c) == 0xfeff):
+            return True
+    return False
+
+
+def _refuse_bad_text_fields(data, single=(), multiline=()):
+    if not isinstance(data, dict):
+        return
+    for _field in single:
+        if _bad_text(data.get(_field)):
+            raise serializers.ValidationError(
+                {_field: f"{_field} must be plain text."})
+    for _field in multiline:
+        if _bad_text(data.get(_field), multiline=True):
+            raise serializers.ValidationError(
+                {_field: f"{_field} must be plain text."})
+
+
 def _normalize_local_media_url(value: str, request) -> str:
     raw = str(value or "").strip()
     if not raw or request is None:
@@ -97,6 +133,8 @@ class PlanSerializer(StrictModelSerializer):
                         data.get(_field), bool):
                     raise serializers.ValidationError(
                         {_field: f"{_field} must be a boolean."})
+            _refuse_bad_text_fields(data, single=(
+                "code", "name", "currency", "billing_period"))
         return super().to_internal_value(data)
 
     def get_tier_code(self, obj):
@@ -136,7 +174,8 @@ class LocalizedProfileContentMixin:
             return cleaned
         return primary
 
-    def _validate_i18n_map(self, value, *, field_label: str, max_length: int):
+    def _validate_i18n_map(self, value, *, field_label: str, max_length: int,
+                           multiline=False):
         if value in (None, ""):
             return {}
         if not isinstance(value, dict):
@@ -158,6 +197,11 @@ class LocalizedProfileContentMixin:
             if raw_text is not None and not isinstance(raw_text, str):
                 raise serializers.ValidationError(
                     f"{field_label} translation for '{locale}' must be text.",
+                    code="i18n_map_invalid",
+                )
+            if _bad_text(raw_text, multiline=multiline):
+                raise serializers.ValidationError(
+                    f"{field_label} translation for '{locale}' must be plain text.",
                     code="i18n_map_invalid",
                 )
             text = (raw_text or "").strip()
@@ -520,6 +564,24 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
                         data.get(_field), bool):
                     raise serializers.ValidationError(
                         {_field: f"{_field} must be a boolean."})
+            _refuse_bad_text_fields(
+                data,
+                single=(
+                    "business_type", "tagline", "phone",
+                    "whatsapp", "address", "google_maps_url",
+                    "reservation_url", "facebook_url",
+                    "instagram_url", "tiktok_url",
+                    "primary_color", "secondary_color",
+                    "language", "logo_url", "hero_url",
+                    "delivery_provider", "own_rider_name",
+                    "own_rider_phone", "timezone",
+                    "receipt_message", "vat_label",
+                    "legal_name", "ice", "rc_number",
+                    "if_number", "patente_number", "menu_theme",
+                    "menu_card_layout", "cuisine_type", "city",
+                    "menu_disabled_note"),
+                multiline=("description", "business_hours",
+                           "winback_message"))
             # Next85 C fresh (next84 residual): lat/lng had no
             # write-door validation -- 999 degrees, a bool, or a
             # respelled coordinate stored cleanly and only the
@@ -802,7 +864,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
 
     def validate_description_i18n(self, value):
         cleaned = self._validate_i18n_map(
-            value, field_label="Description", max_length=2000)
+            value, field_label="Description", max_length=2000,
+            multiline=True)
         for text in (cleaned or {}).values():
             self._refuse_medicine_copy(text, "Description")
         return cleaned
@@ -814,7 +877,9 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
         return self._refuse_medicine_copy(value, "Business hours")
 
     def validate_business_hours_i18n(self, value):
-        cleaned = self._validate_i18n_map(value, field_label="Business hours", max_length=1000)
+        cleaned = self._validate_i18n_map(
+            value, field_label="Business hours", max_length=1000,
+            multiline=True)
         for text in (cleaned or {}).values():
             self._refuse_medicine_copy(text, "Business hours")
         return cleaned
@@ -848,6 +913,9 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
             if not isinstance(entry, str):
                 raise serializers.ValidationError(
                     "Tags must be strings.", code="tags_invalid")
+            if _bad_text(entry):
+                raise serializers.ValidationError(
+                    "Tags must be plain text.", code="tags_invalid")
             entry = entry.strip()
             if not entry:
                 continue
@@ -878,6 +946,9 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
         if not isinstance(value, str):
             raise serializers.ValidationError(
                 f"{label} must be text.", code="text_invalid")
+        if _bad_text(value):
+            raise serializers.ValidationError(
+                f"{label} must be plain text.", code="text_invalid")
         text = value.strip()
         if len(text) > max_length:
             raise serializers.ValidationError(
@@ -891,6 +962,8 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
 
     def validate_receipt_message(self, value):
         # Heavy51 C: the receipt message ships to the customer.
+        # _validate_fiscal_text carries the Next122 plain-text
+        # belt and refuses overlong instead of truncating.
         return self._refuse_medicine_copy(
             self._validate_fiscal_text(value, 300, "Receipt message"),
             "Receipt message")

@@ -702,18 +702,32 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
             raise CashHandInError("Invalid tenant_id.", code="bad_tenant")
     if note is None:
         note = ""
+    # Next121 C fresh: C0/DEL/C1 controls refuse at the
+    # payout/hand-in, topup/settle/reverse (view + wallet
+    # service) and override_reason lanes (next118-120) but
+    # invisible format / bidi controls (U+202A-202E,
+    # U+2066-2069, U+2060-2064, U+200B, U+2028/2029,
+    # U+FEFF) stored verbatim at the money/audit boundary,
+    # breaking reconciliation identity and spoofing the
+    # displayed reference/note/reason. They refuse like
+    # C0/DEL/C1 at all 9 driver/payout sites. ZWNJ/ZWJ
+    # and LRM/RLM/ALM script marks keep pinned lanes.
     # Next103 C fresh: control characters in the hand-in
     # note/idempotency_key were stored verbatim (NUL crashes
     # the row create). Plain text only, payout-door shape.
+    # Next118 C fresh: hand-in note/key C0/DEL controls
+    # refused, but a C1 control (\x80-\x9f) stored
+    # verbatim; DEL/C1 refuse like C0, exact text passes.
     if not isinstance(note, str) or len(note) > 200 or any(
-            ord(_c) < 32 or ord(_c) == 127 for _c in note):
+            ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
+            for _c in note):
         raise CashHandInError(
             "note must be text of 200 characters or fewer.",
             code="bad_note")
     if idempotency_key:
         if not isinstance(idempotency_key, str) \
                 or len(idempotency_key) > 120 or any(
-                    ord(_c) < 32 or ord(_c) == 127
+                    ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                     for _c in idempotency_key):
             raise CashHandInError(
                 "idempotency_key must be text of 120 characters "

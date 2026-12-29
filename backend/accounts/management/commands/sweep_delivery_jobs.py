@@ -589,8 +589,27 @@ class Command(BaseCommand):
         # (e) Expire stale PENDING cash-out requests (lazily expired on confirm, but a code
         #     that's never shown would otherwise linger as 'pending').
         from accounts.models import DriverCashoutRequest
+        # Next117 C fresh: dead cash-out pendings expire at
+        # create/confirm (next29/30), but the sweep only
+        # judged expires_at <= now -- a NULL expires_at, a
+        # future-dated created_at, or a stale created_at
+        # with a drifted far-future expires_at never
+        # expired here and lingered pending indefinitely.
+        # Expire every dead-shape pending (the
+        # _cashout_request_dead bounds); fresh survives.
+        from django.db.models import Q as _QCashout
+
+        from accounts.driver_service import (
+            CASHOUT_FUTURE_SKEW_SECONDS, CASHOUT_TTL_SECONDS)
         cashouts = DriverCashoutRequest.objects.filter(
-            status=DriverCashoutRequest.Status.PENDING, expires_at__lte=now,
+            _QCashout(expires_at__isnull=True)
+            | _QCashout(expires_at__lte=now)
+            | _QCashout(created_at__gt=now + timedelta(
+                seconds=CASHOUT_FUTURE_SKEW_SECONDS))
+            | _QCashout(created_at__lte=now - timedelta(
+                seconds=CASHOUT_TTL_SECONDS
+                + CASHOUT_FUTURE_SKEW_SECONDS)),
+            status=DriverCashoutRequest.Status.PENDING,
         ).update(status=DriverCashoutRequest.Status.EXPIRED, resolved_at=now)
 
         self.stdout.write(self.style.SUCCESS(

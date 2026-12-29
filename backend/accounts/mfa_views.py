@@ -85,6 +85,27 @@ def _invalid_body(request):
         status=status.HTTP_400_BAD_REQUEST)
 
 
+# Next122 B fresh (next121 residual): the accounts/views
+# identity belts refuse C0/DEL/C1 + invisible bidi/format
+# controls, but this lane never had that belt. Bad text
+# refuses/reads absent like the sibling belts, before any
+# lookup/count/row/audit. ZWNJ/ZWJ + LRM/RLM/ALM script
+# marks stay allowed; password lanes untouched.
+def _bad_text(value):
+    return isinstance(value, str) and any(
+        ord(_c) < 32 or 127 <= ord(_c) <= 159
+        or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e
+        or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
+        for _c in value)
+
+
+def _strict_code(raw) -> str:
+    """Next122 B: a control/invisible code reads missing, so
+    it never counts toward the MFA lockout."""
+    text = _strict_text(raw)
+    return "" if _bad_text(text) else text
+
+
 def _strict_text(raw) -> str:
     """Next33 C carried: raw-JSON .strip() crashed (500) on a
     non-string password/code/backup_code. A non-string is missing,
@@ -450,7 +471,7 @@ class MFAConfirmView(APIView):
         _bad = _invalid_body(request)
         if _bad is not None:
             return _bad
-        code = _strict_text(request.data.get("code"))
+        code = _strict_code(request.data.get("code"))
         if not code:
             return Response({"detail": "code is required."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -648,8 +669,8 @@ class MFAVerifyView(APIView):
         _bad = _invalid_body(request)
         if _bad is not None:
             return _bad
-        code = _strict_text(request.data.get("code"))
-        backup_code = _strict_text(request.data.get("backup_code"))
+        code = _strict_code(request.data.get("code"))
+        backup_code = _strict_code(request.data.get("backup_code"))
 
         if not code and not backup_code:
             return Response(
@@ -793,7 +814,7 @@ class MFADisableView(APIView):
             return _bad
 
         password = _strict_text(request.data.get("password"))
-        code = _strict_text(request.data.get("code"))
+        code = _strict_code(request.data.get("code"))
 
         if not password and not code:
             return Response(

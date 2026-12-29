@@ -62,6 +62,39 @@ class _StrictBoolField(serializers.BooleanField):
         return data
 
 
+# Next123 A fresh (next122 residual): the sales serializer
+# name/source/phone lanes refuse C0/DEL/C1 + invisible
+# bidi/format controls (next104/105), but the other
+# writable sales serializer text lanes never had that
+# belt -- lead notes, patch table_slug, timeline note,
+# reminder-result error, lifecycle reason, feature-flag
+# config text and tier-upgrade note/reason/payment text
+# stored them verbatim, spoofing the admin console /
+# printed receipt identity. They refuse like the name
+# lane; multiline notes keep newline/tab, and ZWNJ/ZWJ
+# + LRM/RLM/ALM script marks stay allowed.
+def _bad_text(value, multiline=False):
+    if not isinstance(value, str):
+        return False
+    for _c in value:
+        if multiline and _c in "\n\t":
+            continue
+        if (ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or ord(_c) == 0x200b
+                or 0x2028 <= ord(_c) <= 0x202e
+                or 0x2060 <= ord(_c) <= 0x2069
+                or ord(_c) == 0xfeff):
+            return True
+    return False
+
+
+def _refuse_bad_text(value, label, multiline=False):
+    if _bad_text(value, multiline=multiline):
+        raise serializers.ValidationError(
+            f"{label} must be plain text.")
+    return value
+
+
 def validate_reservation_booked_for(value):
     """Reservation time sanity (only runs when a booking time is supplied — plain
     acquisition leads have no booked_for). Stops past-dated and absurd-horizon bookings
@@ -201,7 +234,7 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
         # crashes Lead creation on Postgres. Signup names got
         # this belt in next103 A; the lead name missed it.
         # Plain text only; the edge-trim house shape stays.
-        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff for _c in value):
             raise serializers.ValidationError(
                 "Name must be plain text.")
         return value
@@ -214,16 +247,22 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
         # Lead creation on Postgres. Plain text only; the
         # edge-trim house shape stays. (OwnerReservation
         # Serializer is read-only on every field: no write lane.)
-        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff for _c in value):
             raise serializers.ValidationError(
                 "Source must be plain text.")
         return value
 
     def validate_phone(self, value):
-        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff for _c in value):
             raise serializers.ValidationError(
                 "Phone must be plain text.")
         return value
+
+    def validate_notes(self, value):
+        return _refuse_bad_text(value, "Notes", multiline=True)
+
+    def validate_email(self, value):
+        return _refuse_bad_text(value, "Email")
 
     def validate(self, attrs):
         if attrs.get("hp"):
@@ -340,6 +379,9 @@ class OwnerReservationPatchSerializer(serializers.Serializer):
     def validate_booked_for(self, value):
         return validate_reservation_booked_for(value)
 
+    def validate_table_slug(self, value):
+        return _refuse_bad_text(value, "Table slug")
+
     def validate(self, attrs):
         if "booked_for" not in attrs and "table_slug" not in attrs:
             raise serializers.ValidationError("Provide booked_for and/or table_slug.")
@@ -410,6 +452,9 @@ class ReservationTimelineEventSerializer(StrictModelSerializer):
 class ReservationTimelineCreateSerializer(serializers.Serializer):
     note = StrictCharField(max_length=1500, allow_blank=False)
 
+    def validate_note(self, value):
+        return _refuse_bad_text(value, "Note", multiline=True)
+
 
 class ReservationReminderSerializer(StrictModelSerializer):
     class Meta:
@@ -441,6 +486,9 @@ class ReservationReminderResultSerializer(serializers.Serializer):
     # storage limit (ReservationReminder.failure_reason) instead of
     # rejecting over-long input with a 400 (Run 8 S1-D, B-07).
 
+    def validate_error(self, value):
+        return _refuse_bad_text(value, "Error", multiline=True)
+
 
 class OwnerReservationBulkReminderResultItemSerializer(serializers.Serializer):
     lead_id = _StrictIdField()
@@ -455,6 +503,9 @@ class OwnerReservationBulkReminderResultItemSerializer(serializers.Serializer):
     # No max_length here on purpose: the view truncates to the 255-char
     # storage limit (ReservationReminder.failure_reason) instead of
     # rejecting over-long input with a 400 (Run 8 S1-D, B-07).
+
+    def validate_error(self, value):
+        return _refuse_bad_text(value, "Error", multiline=True)
 
 
 class OwnerReservationBulkReminderResultSerializer(serializers.Serializer):
@@ -555,6 +606,9 @@ class TenantLifecycleUpdateSerializer(serializers.Serializer):
     action = serializers.ChoiceField(choices=("suspend", "reactivate", "cancel"))
     reason = StrictCharField(required=False, allow_blank=True, max_length=255)
 
+    def validate_reason(self, value):
+        return _refuse_bad_text(value, "Reason")
+
     def validate(self, attrs):
         action = attrs.get("action")
         reason = (attrs.get("reason") or "").strip()
@@ -582,6 +636,24 @@ class AdminPlanFeatureFlagItemSerializer(serializers.Serializer):
             return None
         if not isinstance(value, (dict, list)):
             raise serializers.ValidationError("Feature flag config must be an object or array.")
+
+        def _bad_config_text(node, depth=0):
+            if depth > 20:
+                return True
+            if isinstance(node, str):
+                return _bad_text(node)
+            if isinstance(node, dict):
+                return any(_bad_text(_k)
+                           or _bad_config_text(_v, depth + 1)
+                           for _k, _v in node.items())
+            if isinstance(node, list):
+                return any(_bad_config_text(_v, depth + 1)
+                           for _v in node)
+            return False
+
+        if _bad_config_text(value):
+            raise serializers.ValidationError(
+                "Feature flag config must be plain text.")
         return value
 
 
@@ -765,6 +837,13 @@ class TierUpgradeRequestCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError("Invalid plan selection.") from exc
         return plan
 
+    def validate_payment_reference(self, value):
+        return _refuse_bad_text(value, "Payment reference")
+
+    def validate_customer_note(self, value):
+        return _refuse_bad_text(value, "Customer note",
+                                multiline=True)
+
     def validate_payment_method(self, value):
         method = (value or "cash").strip().lower()
         # Cash / bank transfer only (22 Dec next7 A): "other" was
@@ -810,6 +889,16 @@ class TierUpgradeDecisionSerializer(serializers.Serializer):
         required=False, allow_null=True, max_digits=10, decimal_places=2
     )
     invoice_currency = StrictCharField(required=False, allow_blank=True, max_length=8)
+
+    def validate_admin_note(self, value):
+        return _refuse_bad_text(value, "Admin note",
+                                multiline=True)
+
+    def validate_payment_reference(self, value):
+        return _refuse_bad_text(value, "Payment reference")
+
+    def validate_invoice_currency(self, value):
+        return _refuse_bad_text(value, "Invoice currency")
 
 
 class TierUpgradeTargetSerializer(serializers.Serializer):
