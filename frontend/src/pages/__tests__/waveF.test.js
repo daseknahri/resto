@@ -151,12 +151,12 @@ describe("Wave F — i18n values", () => {
       expect(m.ownerHome.focusHint, `${name}.ownerHome.focusHint`).toBeTruthy();
     }
     expect(en.ownerHome.focusHint).toContain("one next action at a time");
-    expect(en.ownerHome.checkoutEnabled).toBe("Online checkout on");
+    expect(en.ownerHome.checkoutEnabled).toBe("Online ordering on");
     expect(en.ownerHome.whatsappEnabled).toBe("WhatsApp ordering on");
     expect(en.ownerHome.browseOnly).toBe("Browse only — no ordering");
-    expect(fr.ownerHome.checkoutEnabled).toBe("Paiement en ligne actif");
+    expect(fr.ownerHome.checkoutEnabled).toBe("Commande en ligne active");
     expect(fr.ownerHome.browseOnly).toBe("Navigation seule — pas de commande");
-    expect(ar.ownerHome.checkoutEnabled).toBe("الطلب والدفع عبر الإنترنت مفعّل");
+    expect(ar.ownerHome.checkoutEnabled).toBe("\u0627\u0644\u0637\u0644\u0628 \u0639\u0628\u0631 \u0627\u0644\u0625\u0646\u062a\u0631\u0646\u062a \u0645\u0641\u0639\u0651\u0644");
     expect(ar.ownerHome.browseOnly).toBe("تصفح فقط — بدون طلب");
   });
 
@@ -369,10 +369,13 @@ describe("Wave F — OwnerHome focus hint + flash (POS-UX-13/17)", () => {
     expect(wrapper.text()).toContain("ownerHome.newOrderArrived");
   };
 
-  it("explains Focus mode on the button itself (POS-UX-13)", async () => {
+  it("one next action is always on, no focus toggle (dashboard simple 29 Dec)", async () => {
     wrapper = mountHome();
     await flushPromises();
-    expect(wrapper.find('button[title="ownerHome.focusHint"]').exists()).toBe(true);
+    // The focus-mode toggle/opt-out was deleted: the one-next-action
+    // card is unconditional, so no button carries the old focus hint.
+    expect(wrapper.find('button[title="ownerHome.focusHint"]').exists()).toBe(false);
+    expect(wrapper.findComponent({ name: "OwnerNextAction" }).exists()).toBe(true);
   });
 
   it("dismisses the new-order flash with the × button (POS-UX-17)", async () => {
