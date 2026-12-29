@@ -1529,7 +1529,7 @@ def record_cash_topup(*, admin_user_id, tenant_id, customer_id, amount, currency
     def _exact_text(_value):
         return isinstance(_value, str) \
             and _value == _value.strip() \
-            and not any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+            and not any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                         for _c in _value)
 
     if not _exact_text(receipt_reference) \
@@ -1834,7 +1834,7 @@ def settle_partner_commission(platform_actor_user_id, tenant_id, *, customer_id,
     def _exact_text(_value):
         return isinstance(_value, str) \
             and _value == _value.strip() \
-            and not any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+            and not any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                         for _c in _value)
 
     if not _exact_text(idempotency_key) or not idempotency_key:
@@ -2022,7 +2022,7 @@ def reverse_partner_settlement(platform_actor_user_id, tenant_id, *, customer_id
     def _exact_text(_value):
         return isinstance(_value, str) \
             and _value == _value.strip() \
-            and not any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+            and not any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                         for _c in _value)
 
     if not _exact_text(idempotency_key) or not idempotency_key:

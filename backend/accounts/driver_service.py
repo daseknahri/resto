@@ -487,7 +487,7 @@ def record_driver_payout(driver_id, amount, *, method="cash", reference="", note
         # import image_url rule next117) stored verbatim
         # at the money boundary. DEL/C1 refuse like C0;
         # exact non-ASCII text still settles.
-        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                for _c in text):
             raise WalletError(f"payout {field} must be plain text")
         return text

@@ -942,7 +942,7 @@ def manual_assign_delivery_job(job_id, driver_id, *, actor_user_id=None,
     # control character verbatim in the audit reason.
     # Plain text only; exact non-ASCII text keeps its
     # pinned shape.
-    if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+    if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
            for _c in override_reason):
         raise DeliveryActionError(
             "override_reason must be plain text.",
