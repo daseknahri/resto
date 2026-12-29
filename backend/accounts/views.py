@@ -1050,14 +1050,20 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         # hex escape, no decoded control character, no
         # "." / ".." path segment; sound escapes and query
         # strings keep their pinned shapes.
-        if any(ord(_c) < 32 or ord(_c) == 127
+        # Next118 B fresh: picture C0/DEL controls refused
+        # above, but a literal or encoded C1 control
+        # (\x80-\x9f, %c2%80/%c2%85/%c2%9f -- the
+        # settings-import image_url rule next117) verified.
+        # Decoded DEL/C1 refuse too; sound escapes keep
+        # their pinned shape.
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                for _c in _picture) or _re_pic.search(
                 r"%(?![0-9A-Fa-f]{2})", _picture):
             return None
         from urllib.parse import unquote as _unquote_pic
 
         _decoded_pic = _unquote_pic(_picture)
-        if any(ord(_c) < 32 or ord(_c) == 127
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                for _c in _decoded_pic) or any(
                 _seg in (".", "..") for _seg in
                 _decoded_pic.split("?", 1)[0].split("/")):
@@ -1088,8 +1094,13 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             if not isinstance(_v, str) \
                     or not 1 <= len(_v) <= 80 \
                     or _v != _v.strip() \
-                    or any(ord(_c) < 32 or ord(_c) == 127
+                    or any(ord(_c) < 32
+                           or 127 <= ord(_c) <= 159
                            for _c in _v):
+                # Next118 B fresh: given/family C0/DEL
+                # controls refused, but a C1 control
+                # (\x80-\x9f) verified; non-ASCII names
+                # and absent claims keep their shapes.
                 return None
     return data
 
