@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-3">
-    <!-- Menu Pro S2 import doors + review (28 Dec 2026). Three doors, one
+    <!-- Menu Pro S2 import doors + review (28 Dec 2026). Four doors, one
          review screen: template pack (sample content seeds as draft),
          CSV (draft=1, rows land unpublished), manual rapide (created
          unpublished). Nothing publishes itself; the owner checks names
@@ -19,7 +19,7 @@
 
     <!-- One door at a time: the 38-pack gallery must not bury the CSV
          and manual doors (or the review) under a phone-length scroll. -->
-    <div class="grid grid-cols-3 gap-2" role="tablist" :aria-label="t('menuProImport.doorsLabel')">
+    <div class="grid grid-cols-2 gap-2 sm:grid-cols-4" role="tablist" :aria-label="t('menuProImport.doorsLabel')">
       <button
         v-for="door in doors"
         :key="door.key"
@@ -82,7 +82,7 @@
     </section>
 
     <!-- Door C: manual rapide — name + price + category, add-and-continue. -->
-    <section v-else class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-manual">
+    <section v-else-if="activeDoor === 'manual'" class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-manual">
       <div>
         <h3 class="text-sm font-semibold text-white">{{ t("menuProImport.doorManualTitle") }}</h3>
         <p class="mt-0.5 text-[13px] leading-relaxed text-slate-400">{{ t("menuProImport.doorManualBody") }}</p>
@@ -140,6 +140,27 @@
       <p v-if="manualAdded" class="text-xs font-semibold text-emerald-300" role="status">
         {{ t("menuProImport.manualAdded", { n: manualAdded }) }}
       </p>
+    </section>
+
+    <!-- Door D: photo of the paper menu (existing MenuPhotoImportDialog,
+         same door as the builder toolbar — extraction lands as drafts
+         the owner confirms; blank price is asked, never invented; an
+         unconfigured vision key answers honestly inside the dialog).
+         It belongs here, in the guided path, not only buried in the
+         builder toolbar among four equal buttons. -->
+    <section v-else class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-photo">
+      <div>
+        <h3 class="text-sm font-semibold text-white">{{ t("photoImport.title") }}</h3>
+        <p class="mt-0.5 text-[13px] leading-relaxed text-slate-400">{{ t("photoImport.subtitle") }}</p>
+      </div>
+      <button
+        type="button"
+        class="ui-btn-primary ui-touch-target ui-press px-4 text-xs font-semibold"
+        data-testid="menu-pro-door-photo-open"
+        @click="showPhotoImport = true"
+      >
+        {{ t("photoImport.button") }}
+      </button>
     </section>
 
     <!-- Review: every door lands here. Grouped by category, inline
@@ -326,12 +347,14 @@
       </div>
       <p v-if="reviewError" class="text-xs text-red-300" role="alert">{{ reviewError }}</p>
     </section>
+    <MenuPhotoImportDialog :open="showPhotoImport" @close="showPhotoImport = false" @imported="onPhotoImported" />
   </div>
 </template>
 
 <script setup>
 import { computed, nextTick, onMounted, ref } from "vue";
 import { RouterLink } from "vue-router";
+import MenuPhotoImportDialog from "../components/MenuPhotoImportDialog.vue";
 import TemplateGallery from "../components/TemplateGallery.vue";
 import { useConfirmModal } from "../composables/useConfirmModal";
 import { useI18n } from "../composables/useI18n";
@@ -353,6 +376,7 @@ const doors = computed(() => [
   { key: "template", label: t("menuProImport.doorTemplateShort") },
   { key: "csv", label: t("menuProImport.doorCsvShort") },
   { key: "manual", label: t("menuProImport.doorManualShort") },
+  { key: "photo", label: t("menuProImport.doorPhotoShort") },
 ]);
 const { confirm } = useConfirmModal();
 
@@ -389,6 +413,14 @@ onMounted(load);
 // Template door: gallery already confirmed + toasted; refresh review so
 // the seeded draft items are right there to check and publish.
 const onDoorApplied = () => load();
+
+// Photo door: confirmed extraction created drafts — close and refresh
+// the review so they are checked/published in the same place.
+const showPhotoImport = ref(false);
+const onPhotoImported = () => {
+  showPhotoImport.value = false;
+  load();
+};
 
 // ── CSV door ──────────────────────────────────────────────────────────
 const csvFile = ref(null);
