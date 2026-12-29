@@ -1387,6 +1387,9 @@ const fmtDrawerMoney = (val) => {
 };
 
 const fetchDrawerState = async () => {
+  // Cash drawer is a full-POS (P3) surface; P1/P2 tenants get a 403
+  // from the drawer endpoints, so never call them off-plan.
+  if (tenant.productCode !== "full_pos") return;
   try {
     const { data } = await api.get("/owner/drawer/current/", { timeout: 5000 });
     drawerOpen.value = data.open === true;

@@ -40,13 +40,13 @@
       </div>
       <div class="flex flex-wrap items-center gap-1.5">
         <!-- Price pill (happy hour or regular) -->
-        <template v-if="dish.happy_hour && Number(dish.effective_price) < Number(dish.price)">
+        <template v-if="!isQuote && dish.happy_hour && Number(dish.effective_price) < Number(dish.price)">
           <span class="ui-chip-strong tabular-nums" style="color:var(--color-secondary); background: rgba(245,158,11,0.10)">{{ formatPrice(dish.effective_price) }}</span>
           <span class="tabular-nums text-[11px] text-slate-500 line-through">{{ formatPrice(dish.price) }}</span>
           <span class="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">{{ t('happyHour.percentOff', { pct: dish.happy_hour.percent_off }) }} {{ t('happyHour.until', { time: dish.happy_hour.ends_at }) }}</span>
         </template>
         <span
-          v-else
+          v-else-if="!isQuote"
           class="ui-chip-strong tabular-nums"
           style="color:var(--color-secondary); background: rgba(245,158,11,0.10)"
         >{{ formatPrice(dish.price) }}</span>
@@ -199,7 +199,7 @@
       </div>
       <div class="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/88 via-slate-950/15 to-transparent" />
       <!-- Price badge — repositioned bottom-start for visual harmony -->
-      <div class="absolute start-3 bottom-3 flex flex-col items-start gap-0.5">
+      <div v-if="!isQuote" class="absolute start-3 bottom-3 flex flex-col items-start gap-0.5">
         <span v-if="dish.happy_hour && Number(dish.effective_price) < Number(dish.price)" class="rounded-full border border-emerald-500/50 bg-emerald-900/80 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 backdrop-blur-sm">{{ t('happyHour.percentOff', { pct: dish.happy_hour.percent_off }) }}</span>
         <span class="rounded-full px-3 py-1 text-xs font-bold tabular-nums shadow-lg" style="background-color:var(--color-secondary); color: #0f172a">
           {{ dish.happy_hour && Number(dish.effective_price) < Number(dish.price) ? formatPrice(dish.effective_price) : formatPrice(dish.price) }}
@@ -298,11 +298,11 @@
         <span v-if="isSoldOut" class="shrink-0 text-[10px] text-red-400">{{ t('menu.soldOut') }}</span>
         <span v-else-if="isScheduleUnavailable" class="shrink-0 text-[10px] text-slate-500">{{ t('menu.notAvailableNow') }}</span>
       </div>
-      <template v-if="dish.happy_hour && Number(dish.effective_price) < Number(dish.price)">
+      <template v-if="!isQuote && dish.happy_hour && Number(dish.effective_price) < Number(dish.price)">
         <span class="text-xs font-semibold" style="color:var(--color-secondary)">{{ formatPrice(dish.effective_price) }}</span>
         <span class="text-[10px] tabular-nums text-slate-500 line-through">{{ formatPrice(dish.price) }}</span>
       </template>
-      <span v-else class="text-xs font-semibold" style="color:var(--color-secondary)">{{ formatPrice(dish.price) }}</span>
+      <span v-else-if="!isQuote" class="text-xs font-semibold" style="color:var(--color-secondary)">{{ formatPrice(dish.price) }}</span>
       <span v-if="isWeight" class="ms-1 rounded-full border border-teal-500/40 bg-teal-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-teal-300">{{ t('menu.perKg') }}</span>
       <span v-if="dish.is_demo" class="ms-1 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">{{ t('menu.demoBadge') }}</span>
       <span v-if="isQuote" class="ms-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">{{ t('menu.priceOnRequest') }}</span>

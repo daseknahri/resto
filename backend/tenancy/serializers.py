@@ -42,7 +42,9 @@ def _normalize_local_media_url(value: str, request) -> str:
 
     if parsed.scheme and parsed.netloc:
         parsed_host = parsed.netloc.strip().lower()
-        if parsed.scheme == "http" and parsed_host == request_host and parsed.path.startswith("/media/"):
+        host_only = request_host.split(":")[0]
+        is_local_host = host_only in ("localhost", "127.0.0.1", "::1") or host_only.endswith(".localhost")
+        if parsed.scheme == "http" and parsed_host == request_host and parsed.path.startswith("/media/") and not is_local_host:
             return f"https://{request_host}{parsed.path}{f'?{parsed.query}' if parsed.query else ''}"
         return raw
 

@@ -805,6 +805,9 @@ const recentReviews    = computed(() => meta.value?.recent_reviews  || [])
 // Uber Eats / Deliveroo. The backend exposes prep_eta_min/max on the profile
 // (rolling avg of recent orders → configured default → platform default).
 const prepEta = computed(() => {
+  // 'Ready in ~X-Y min' is kitchen prep wording; shop trades
+  // (retail/grocery/pharmacy) prepare nothing, so never show it there.
+  if (!['restaurant', 'cafe', 'bakery'].includes(tenant.businessType)) return null
   const lo = profile.value?.prep_eta_min
   const hi = profile.value?.prep_eta_max
   if (lo == null || hi == null) return null
