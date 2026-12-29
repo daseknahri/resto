@@ -130,6 +130,8 @@ describe("OwnerMenuProImport", () => {
     await wrapper.find('[data-testid="menu-pro-mode-one"]').trigger("click");
     await wrapper.find('[data-testid="menu-pro-manual-name"]').setValue("Couscous");
     await wrapper.find('[data-testid="menu-pro-manual-price"]').setValue("40,50");
+    // Daily default: first existing category preselected, no error tap.
+    expect(wrapper.find('[data-testid="menu-pro-manual-category"]').element.value).toBe("1");
     await wrapper.find('[data-testid="menu-pro-manual-category"]').setValue("1");
     await wrapper.find('[data-testid="menu-pro-door-manual"] form').trigger("submit");
     await flushPromises();
@@ -144,6 +146,7 @@ describe("OwnerMenuProImport", () => {
     await wrapper.find('[data-testid="menu-pro-mode-one"]').trigger("click");
     await wrapper.find('[data-testid="menu-pro-manual-name"]').setValue("Soupe");
     await wrapper.find('[data-testid="menu-pro-manual-price"]').setValue("20");
+    await wrapper.find('[data-testid="menu-pro-manual-category"]').setValue("");
     await wrapper.find('[data-testid="menu-pro-manual-new-category"]').setValue("Entrees");
     await wrapper.find('[data-testid="menu-pro-door-manual"] form').trigger("submit");
     await flushPromises();

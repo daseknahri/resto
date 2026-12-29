@@ -655,6 +655,13 @@ const load = async () => {
     superCategories.value = Array.isArray(supers) ? supers : [];
     dishes.value = Array.isArray(dishList.data) ? dishList.data : [];
     if (!modeChosen.value && dishes.value.length) activeMode.value = "one";
+    // Daily add must be seconds: when categories already exist the
+    // one-item form defaults to the first of them instead of an empty
+    // "new category" that only errors on submit (integrator walk
+    // 29 Dec). First-time empty menus keep the new-category field.
+    if (!manual.value.categoryId && !manual.value.newCategory && categories.value.length) {
+      manual.value.categoryId = String(categories.value[0].id);
+    }
   } catch {
     loadError.value = true;
   } finally {
