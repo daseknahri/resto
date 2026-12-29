@@ -1118,6 +1118,149 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 # (\x80-\x9f) verified; non-ASCII names
                 # and absent claims keep their shapes.
                 return None
+    # Next123 B fresh (Google tokeninfo lane): the present-
+    # claim belts judge aud/sub/email_verified/exp/iat/iss/
+    # azp/hd/at_hash/alg/typ/kid/nbf/auth_time/jti/c_hash/
+    # nonce/sid/acr/amr/picture/locale/given/family
+    # (next108-118), but the remaining standard present
+    # claims were never judged -- a garbage middle_name/
+    # nickname, preferred_username, profile/website URL,
+    # zoneinfo, birthdate, gender, updated_at,
+    # phone_number, phone_number_verified, address or
+    # expires_in verified verbatim. Present claims judge
+    # exact shape like their siblings; absent claims keep
+    # the pinned minimal-payload lane and the downstream
+    # name absent-lane is unchanged.
+    def _bad_claim_text(_v):
+        return any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+                   or ord(_c) == 0x200b
+                   or 0x2028 <= ord(_c) <= 0x202e
+                   or 0x2060 <= ord(_c) <= 0x2069
+                   or ord(_c) == 0xfeff for _c in _v)
+
+    for _k in ("middle_name", "nickname"):
+        if _k in data:
+            _v = data[_k]
+            if not isinstance(_v, str) \
+                    or not 1 <= len(_v) <= 80 \
+                    or _v != _v.strip() \
+                    or _bad_claim_text(_v):
+                return None
+    if "preferred_username" in data:
+        _v = data["preferred_username"]
+        if not isinstance(_v, str) \
+                or not 1 <= len(_v) <= 64 \
+                or any(not (_c.isascii()
+                            and (_c.isalnum()
+                                 or _c in "-_.@"))
+                       for _c in _v):
+            return None
+    for _k in ("profile", "website"):
+        if _k in data:
+            import re as _re_url
+
+            _v = data[_k]
+            if not isinstance(_v, str) \
+                    or not 1 <= len(_v) <= 512 \
+                    or _bad_claim_text(_v) \
+                    or not _re_url.fullmatch(
+                        r"https://[A-Za-z0-9]"
+                        r"(?:[A-Za-z0-9-]{0,61}"
+                        r"[A-Za-z0-9])?"
+                        r"(?:\.[A-Za-z0-9]"
+                        r"(?:[A-Za-z0-9-]{0,61}"
+                        r"[A-Za-z0-9])?)+"
+                        r"(?:/[^\s#\\]*)?", _v) \
+                    or _fake_punycode_host(
+                        _v[len("https://"):]
+                        .split("/", 1)[0]):
+                return None
+    if "zoneinfo" in data:
+        import re as _re_tz
+
+        _v = data["zoneinfo"]
+        if not isinstance(_v, str) \
+                or not 1 <= len(_v) <= 64 \
+                or not _re_tz.fullmatch(
+                    r"[A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*", _v):
+            return None
+    if "birthdate" in data:
+        import re as _re_bd
+        from datetime import date as _date_bd
+
+        _v = data["birthdate"]
+        _m = _re_bd.fullmatch(
+            r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?",
+            _v) if isinstance(_v, str) else None
+        if _m is None:
+            return None
+        _year = int(_m.group(1))
+        _month = int(_m.group(2) or 1)
+        _day = int(_m.group(3) or 1)
+        try:
+            _born = _date_bd(_year, _month, _day)
+        except ValueError:
+            return None
+        if _born.year < 1900 or _born > _date_bd.today():
+            return None
+    if "gender" in data:
+        _v = data["gender"]
+        if not isinstance(_v, str) \
+                or not 1 <= len(_v) <= 32 \
+                or any(not (_c.isascii()
+                            and (_c.isalnum()
+                                 or _c in "-_"))
+                       for _c in _v):
+            return None
+    if "updated_at" in data:
+        _v = data["updated_at"]
+        if isinstance(_v, bool) or not (
+                isinstance(_v, int)
+                or (isinstance(_v, str) and _v.isascii()
+                    and _v.isdigit()
+                    and str(int(_v)) == _v)) \
+                or int(_v) < 0 or int(_v) > _now + 300 \
+                or ("exp" in _ts and int(_v) > _ts["exp"]):
+            return None
+    if "phone_number" in data:
+        import re as _re_ph
+
+        _v = data["phone_number"]
+        if not isinstance(_v, str) \
+                or not _re_ph.fullmatch(
+                    r"\+[1-9][0-9]{6,14}", _v):
+            return None
+    if "phone_number_verified" in data:
+        _v = data["phone_number_verified"]
+        if _v is not True and _v is not False \
+                and _v not in ("true", "false"):
+            return None
+    if "address" in data:
+        _v = data["address"]
+        if not isinstance(_v, dict) or not _v:
+            return None
+        for _ak, _av in _v.items():
+            if _ak not in ("formatted", "street_address",
+                           "locality", "region",
+                           "postal_code", "country") \
+                    or not isinstance(_av, str) \
+                    or not 1 <= len(_av) <= (
+                        500 if _ak == "formatted"
+                        else 200) \
+                    or _av != _av.strip() \
+                    or _bad_claim_text(
+                        _av.replace("\n", "")
+                        if _ak == "formatted" else _av):
+                return None
+    if "expires_in" in data:
+        _v = data["expires_in"]
+        if isinstance(_v, bool) or not (
+                isinstance(_v, int)
+                or (isinstance(_v, str) and _v.isascii()
+                    and _v.isdigit()
+                    and str(int(_v)) == _v)) \
+                or not 0 <= int(_v) <= 86400:
+            return None
     return data
 
 
