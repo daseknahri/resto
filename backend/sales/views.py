@@ -616,6 +616,28 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                     != _label.casefold():
                 raise ValueError(
                     f"{where}.image_url must be a valid URL.")
+        # Next119 A fresh: image host shape/punycode judged
+        # above, but the host TLD/length was never judged --
+        # a numeric/one-letter/alphanumeric TLD (example.123,
+        # example.c, example.a1), a garbage IP-like host
+        # (999.999.999.999, 1.2.3.4.5, leading-zero octets
+        # browsers read as octal) or a host past the 253-char
+        # DNS cap stored verbatim pre-wipe, while the
+        # tenant-domain rule (next110/111) refuses all three.
+        # Refuse those; sound dotted hosts, sound punycode,
+        # localhost, a plain valid IPv4 literal, /media/ and
+        # blank lanes keep their pinned shapes.
+        _labels = _host.split(".")
+        _is_ipv4 = len(_labels) == 4 and all(
+            _label.isdigit() and str(int(_label)) == _label
+            and int(_label) <= 255 for _label in _labels)
+        if len(_host) > 253 or (
+                "." in _host and not _is_ipv4
+                and not re.fullmatch(
+                    r"[A-Za-z]{2,}|xn--[A-Za-z0-9-]{2,}",
+                    _labels[-1], re.IGNORECASE)):
+            raise ValueError(
+                f"{where}.image_url must be a valid URL.")
 
     def _bool(row, field, where):
         if field in row and not isinstance(row[field], bool):
