@@ -21678,6 +21678,14 @@ class OwnerWalletChargeView(APIView):
                                "characters or fewer.",
                      "code": f"bad_{_field}"},
                     status=status.HTTP_400_BAD_REQUEST)
+        # Next126 C fresh: charge note judged type/length
+        # only -- control/invisible text stored verbatim
+        # in the wallet ledger note.
+        if _bad_view_text(request.data.get("note")):
+            return Response(
+                {"detail": "note must be plain text.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
         _raw_amt_text = request.data.get("amount")
         if isinstance(_raw_amt_text, str):
             _amt_text = _raw_amt_text.strip()
@@ -22412,6 +22420,14 @@ class OwnerWalletTopupView(APIView):
                 _raw_note_topup.strip()) > 200:
             return Response(
                 {"detail": "note must be 200 characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        # Next126 C fresh: topup note judged type/length
+        # only -- control/invisible text stored verbatim
+        # in the wallet ledger note.
+        if _bad_view_text(_raw_note_topup):
+            return Response(
+                {"detail": "note must be plain text.",
                  "code": "bad_note"},
                 status=status.HTTP_400_BAD_REQUEST)
         _raw_amt_topup = request.data.get("amount")
@@ -23779,6 +23795,19 @@ class DrawerOpenView(APIView):
             return Response({"detail": "note must be a string.",
                              "code": "bad_note"},
                             status=status.HTTP_400_BAD_REQUEST)
+        # Next126 C fresh (next125 residual lead): drawer
+        # open note judged type only and truncated [:300]
+        # -- control/invisible text stored verbatim in the
+        # audited session note. Refuse bad/overlong like
+        # the other view belts; numeric note pin kept.
+        if isinstance(_note_raw, str) and (
+                _bad_view_text(_note_raw)
+                or len(_note_raw.strip()) > 300):
+            return Response(
+                {"detail": "note must be plain text of 300 "
+                           "characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
         opening_float_raw = request.data.get("opening_float", "0")
         try:
             # Next9 B: bool became 1.00 and sub-cent floats rounded
@@ -23880,6 +23909,14 @@ class DrawerTransactionView(APIView):
             return Response(
                 {"detail": "reason must be text of 200 "
                            "characters or fewer.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
+        # Next126 C fresh: drawer reason judged type/length
+        # only -- control/invisible text stored verbatim
+        # in the audited transaction row.
+        if _bad_view_text(_raw_reason):
+            return Response(
+                {"detail": "reason must be plain text.",
                  "code": "bad_reason"},
                 status=status.HTTP_400_BAD_REQUEST)
         # Next29 B carried: reserved-prefix block (see append lane).
@@ -23990,6 +24027,17 @@ class DrawerCloseView(APIView):
             return Response({"detail": "note must be a string.",
                              "code": "bad_note"},
                             status=status.HTTP_400_BAD_REQUEST)
+        # Next126 C fresh: drawer close note judged type
+        # only and truncated [:300] -- control/invisible
+        # text stored verbatim in the audited session note.
+        if isinstance(_note_raw, str) and (
+                _bad_view_text(_note_raw)
+                or len(_note_raw.strip()) > 300):
+            return Response(
+                {"detail": "note must be plain text of 300 "
+                           "characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
         counted_raw = request.data.get("counted_total")
         if counted_raw is None:
             return Response(
@@ -24230,6 +24278,25 @@ class BranchSerializer(serializers.ModelSerializer):
             "created_at", "updated_at",
         )
         read_only_fields = ("id", "created_at", "updated_at")
+
+    def validate(self, attrs):
+        # Next126 C fresh (next125 residual lead): branch
+        # text was a plain ModelSerializer -- control/
+        # invisible characters stored verbatim in the
+        # customer-facing branch identity (ingredient
+        # name/unit refuse them via the serializer belt).
+        # Address keeps multiline newline/tab; short
+        # lanes stay single-line.
+        for _field in ("name", "slug", "phone",
+                       "whatsapp"):
+            if _bad_view_text(attrs.get(_field)):
+                raise serializers.ValidationError(
+                    {_field: "Must be plain text."})
+        if _bad_view_text(attrs.get("address"),
+                          multiline=True):
+            raise serializers.ValidationError(
+                {"address": "Must be plain text."})
+        return attrs
 
 
 def _branch_plan_limit(request):
