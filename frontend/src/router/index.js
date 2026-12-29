@@ -449,14 +449,16 @@ router.beforeEach(async (to) => {
     }
   }
 
-  // Menu-only product mode (online menu + WhatsApp ordering, no POS): the
-  // owner surface is menu builder + profile/onboarding/launch only, and
+  // Menu-only product mode (online menu + WhatsApp ordering, no POS):
   // waiter/kitchen/reservations do not exist. Direct URLs to POS surfaces
-  // land on the menu builder. Fail-open: only when meta positively says
+  // land on the simple owner home (29 Dec 2026: owner-home is no longer
+  // blocked — it renders the P1 home: one next action, setup checklist
+  // until settled, 4 primary cards; POS fetches/sections stay off-plan
+  // inside the page). Fail-open: only when meta positively says
   // menu-only. The backend guard (tenancy.menu_only) is the real boundary;
-  // this keeps the SPA honest. Owner home (POS dashboard) forwards too.
+  // this keeps the SPA honest.
   const MENU_ONLY_BLOCKED_ROUTES = new Set([
-    "owner-home", "owner-orders", "owner-analytics", "owner-tables",
+    "owner-orders", "owner-analytics", "owner-tables",
     "owner-reservations",
     "owner-notifications", "owner-staff",
     "owner-ratings", "owner-kitchen", "owner-promotions", "owner-loyalty",
@@ -470,7 +472,7 @@ router.beforeEach(async (to) => {
       await tenant.fetchMeta();
     }
     if (tenant.isMenuOnlyMode) {
-      return { name: "owner-menu-builder", replace: true };
+      return { name: "owner-home", replace: true };
     }
   }
 

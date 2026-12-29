@@ -1560,6 +1560,7 @@ ownerProfile: {
   sectionsNav: "Sections du profil",
 },
 ownerTemplates: {
+  fittingHint: "3 tapes : votre type de commerce, un modele de depart, confirmer. Ensuite on vous guide etape par etape.",
   button: "Modeles",
   kicker: "Demarrage rapide",
   title: "Partir d'un modele",
@@ -4872,6 +4873,8 @@ ownerHome: {
   setupStepsLeft_one: "{count} etape restante",
   setupStepsLeft_other: "{count} etapes restantes",
   setupNextStep: "Etape suivante",
+  simpleTitle: "Aujourd'hui",
+  simplePrimaryLabel: "Actions principales",
   analyticsLoadError: "Impossible de charger les donnees analytiques. Verifiez votre connexion et reessayez.",
   lowStockTitle: "{count} article(s) en stock faible",
   lowStockLeft: "{n} restant(s)",

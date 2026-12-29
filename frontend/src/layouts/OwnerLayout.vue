@@ -30,7 +30,7 @@
               :style="`--nav-cols: ${isMenuOnly ? 3 : 3 + (showTables ? 1 : 0) + (showReservations ? 1 : 0) + 1}`"
               :aria-label="t('ownerLayout.navDesktop')"
             >
-              <RouterLink v-if="!isMenuOnly" to="/owner" class="owner-main-nav-item" :data-active="$route.path === '/owner'" :aria-current="$route.path === '/owner' ? 'page' : undefined" active-class="" exact-active-class="">
+              <RouterLink to="/owner" class="owner-main-nav-item" :data-active="$route.path === '/owner'" :aria-current="$route.path === '/owner' ? 'page' : undefined" active-class="" exact-active-class="">
                 <AppIcon name="home" class="owner-nav-icon" />
                 <span>{{ t("ownerLayout.dashboard") }}</span>
               </RouterLink>
@@ -110,18 +110,6 @@
               >
                 <AppIcon name="chart" class="owner-nav-icon" />
                 <span>{{ t("ownerAnalytics.title") }}</span>
-              </RouterLink>
-              <RouterLink
-                v-if="isMenuOnly"
-                :to="{ name: 'owner-help' }"
-                class="owner-main-nav-item"
-                :data-active="$route.path.startsWith('/owner/help')"
-                :aria-current="$route.path.startsWith('/owner/help') ? 'page' : undefined"
-                active-class=""
-                exact-active-class=""
-              >
-                <AppIcon name="info" class="owner-nav-icon" />
-                <span>{{ t("ownerHelp.navLabel") }}</span>
               </RouterLink>
               <!-- Reports/Analytics — a daily tool, promoted out of the settings menu -->
               <RouterLink
@@ -359,7 +347,6 @@
     <nav v-if="!session.isTenantStaff" class="ui-bottom-dock owner-bottom-dock md:hidden" :aria-label="t('ownerLayout.navMobile')">
       <div class="ui-bottom-dock-grid" :style="{ gridTemplateColumns: `repeat(${isMenuOnly ? 3 : 3 + (showWaiter ? 1 : 0) + (showTables ? 1 : 0) + (showReservations ? 1 : 0)}, minmax(0, 1fr))` }">
         <RouterLink
-          v-if="!isMenuOnly"
           to="/owner"
           class="ui-pill-nav owner-dock-link justify-center px-2 py-1 text-center text-[10px] leading-tight"
           :data-active="$route.path === '/owner'"
@@ -421,18 +408,6 @@
         >
           <AppIcon name="chart" class="owner-dock-icon" />
           <span>{{ t("ownerAnalytics.title") }}</span>
-        </RouterLink>
-        <RouterLink
-          v-if="isMenuOnly"
-          :to="{ name: 'owner-help' }"
-          class="ui-pill-nav owner-dock-link justify-center px-2 py-1 text-center text-[10px] leading-tight"
-          :data-active="$route.path.startsWith('/owner/help')"
-          :aria-current="$route.path.startsWith('/owner/help') ? 'page' : undefined"
-          active-class=""
-          exact-active-class=""
-        >
-          <AppIcon name="info" class="owner-dock-icon" />
-          <span>{{ t("ownerHelp.navLabel") }}</span>
         </RouterLink>
         <RouterLink
           v-if="showTables"

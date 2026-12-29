@@ -931,6 +931,8 @@ const arabicMessages = {
     "setupStepsLeft_one": "{count} خطوة متبقية",
     "setupStepsLeft_other": "{count} خطوات متبقية",
     "setupNextStep": "الخطوة التالية",
+    "simpleTitle": "اليوم",
+    "simplePrimaryLabel": "الإجراءات الرئيسية",
     "exportCsv": "تصدير CSV",
     "exportingCsv": "جارٍ تصدير CSV...",
     "exportFailed": "فشل تصدير التحليلات. يرجى المحاولة مجدداً.",
@@ -2020,6 +2022,7 @@ const arabicMessages = {
     },
   },
   "ownerTemplates": {
+    "fittingHint": "3 لمسات: نوع محلك، قالب للبدء، تأكيد. ثم نرشدك خطوة بخطوة.",
     "button": "القوالب",
     "kicker": "ابدأ بسرعة",
     "title": "ابدأ من قالب",

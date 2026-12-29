@@ -126,7 +126,7 @@ describe("OwnerHome — mount smoke", () => {
     await flushPromises();
     expect(wrapper.exists()).toBe(true);
     // Header (always rendered) — the crash-guard anchor.
-    expect(wrapper.text()).toContain("ownerHome.title");
+    expect(wrapper.text()).toContain("ownerHome.simpleTitle");
     expect(wrapper.text()).toContain("ownerHome.kicker");
     // Empty profile → is_menu_published falsey → draft chip.
     expect(wrapper.text()).toContain("ownerHome.draft");
@@ -168,7 +168,7 @@ describe("OwnerHome — mount smoke", () => {
     await flushPromises(); // drain the nextTick-deferred ratings/reservations/drawer batch
 
     expect(wrapper.exists()).toBe(true);
-    expect(wrapper.text()).toContain("ownerHome.title");
+    expect(wrapper.text()).toContain("ownerHome.simpleTitle");
     // Published profile → published chip (not draft).
     expect(wrapper.text()).toContain("ownerHome.published");
   });
@@ -292,7 +292,12 @@ describe("OwnerHome — S1-B: drawer float (B-02) + revenue error (B-03)", () =>
   // closed, plus a history whose newest session opened with a 120.00 float.
   const drawerRoutes = () => {
     _routes = {
-      "/meta/": { data: { profile: { is_menu_published: true, is_open: true } } },
+      "/meta/": {
+        data: {
+          profile: { is_menu_published: true, is_open: true },
+          entitlements: { product_code: "full_pos", tier_code: "pro" },
+        },
+      },
       "/owner/orders/": { data: { results: [], total: 0 } },
       "/owner/drawer/current/": {
         data: { open: false, session: { id: 7, status: "closed", opening_float: "120.00" } },
@@ -590,7 +595,12 @@ describe("OwnerHome - heavy26 drawer movement", () => {
   let wrapper;
   const openRoutes = () => {
     _routes = {
-      "/meta/": { data: { profile: { is_menu_published: true, is_open: true } } },
+      "/meta/": {
+        data: {
+          profile: { is_menu_published: true, is_open: true },
+          entitlements: { product_code: "full_pos", tier_code: "pro" },
+        },
+      },
       "/owner/orders/": { data: { results: [], total: 0 } },
       "/owner/drawer/current/": {
         data: {
@@ -670,5 +680,58 @@ describe("OwnerHome - heavy26 drawer movement", () => {
     expect(movementCalls()).toHaveLength(2);
     expect(movementCalls()[1][1].idempotency_key)
       .toBe(movementCalls()[0][1].idempotency_key);
+  });
+
+  // ── Simple home (29 Dec 2026): 4 primary cards, grouped rest ──────────
+  it("renders exactly 4 primary cards and 3 collapsed secondary groups", async () => {
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true } } },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+      "/owner/dashboard/": { data: {} },
+    };
+    wrapper = mountHome();
+    await flushPromises(); await flushPromises();
+    const cards = wrapper.findAll('[data-testid^="owner-home-card-"]');
+    expect(cards).toHaveLength(4);
+    expect(cards.map((c) => c.attributes("data-testid"))).toEqual([
+      "owner-home-card-menu",
+      "owner-home-card-orders",
+      "owner-home-card-qr",
+      "owner-home-card-design",
+    ]);
+    for (const key of ["operations", "insights", "more"]) {
+      const group = wrapper.find(`[data-testid="owner-home-group-${key}"]`);
+      expect(group.exists()).toBe(true);
+      // Collapsed by default: nothing inside needs the owner today.
+      expect(group.attributes("open")).toBeUndefined();
+    }
+    // No focus toggle, no duplicate setup nudge door.
+    expect(wrapper.text()).not.toContain("ownerHome.focusOn");
+    expect(wrapper.text()).not.toContain("ownerHome.setupIncompleteTitle");
+  });
+
+  it("P1 menu-only lands on the simple home: WhatsApp card, no POS fetches", async () => {
+    _routes = {
+      "/meta/": {
+        data: {
+          profile: {
+            menu_only_mode: true,
+            is_menu_published: false,
+            is_open: true,
+          },
+        },
+      },
+    };
+    wrapper = mountHome();
+    await flushPromises(); await flushPromises(); await flushPromises();
+    expect(wrapper.find('[data-testid="owner-home-card-whatsapp"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="owner-home-card-orders"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-testid^="owner-home-card-"]')).toHaveLength(4);
+    // POS-only sections and fetches stay off-plan.
+    expect(wrapper.find('[data-testid="owner-home-group-operations"]').exists()).toBe(false);
+    const urls = api.get.mock.calls.map(([url]) => String(url));
+    expect(urls.some((u) => u.includes("/owner/dashboard/"))).toBe(false);
+    expect(urls.some((u) => u.includes("/owner/ratings/"))).toBe(false);
+    expect(urls.some((u) => u.includes("/owner/reservations/"))).toBe(false);
   });
 });
