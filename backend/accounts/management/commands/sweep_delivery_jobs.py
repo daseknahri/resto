@@ -558,7 +558,12 @@ class Command(BaseCommand):
             now, alert_owner)
         try:
             from accounts.cash_service import expire_stale_handins
-            handins_expired = expire_stale_handins(now)
+            # Next116 C fresh: expire_stale_handins is
+            # keyword-only (``*, now=None``); the positional
+            # call raised TypeError, the except below
+            # swallowed it, and stale/future pending
+            # hand-ins never expired in the sweep.
+            handins_expired = expire_stale_handins(now=now)
         except Exception:
             logger.exception("sweep: hand-in expiry failed")
             handins_expired = 0
