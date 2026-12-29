@@ -827,8 +827,15 @@ const prefetchOwnerChunks = () => {
 
 onMounted(async () => {
   activateTheme(); // paint the saved dark/light choice onto <html>
-  if (!tenant.meta && !tenant.loading) {
-    await tenant.fetchMeta();
+  // Integrator 29 Dec: revalidate meta on owner surfaces when the
+  // store meta is missing or is the public-tier payload fetched
+  // before sign-in (no owner fields such as is_menu_published).
+  // Landing straight on MenuPro then read publish state as
+  // unpublished while home -- which refetches -- read it correctly.
+  // Owner-tier meta already in store is kept (no extra request);
+  // fetchMeta paints cache first, so this never flashes loading.
+  if (!tenant.meta?.profile || !("is_menu_published" in tenant.meta.profile)) {
+    await tenant.fetchMeta({ force: true });
   }
   if (typeof document !== "undefined") {
     document.addEventListener("pointerdown", onDocumentPointerDown);

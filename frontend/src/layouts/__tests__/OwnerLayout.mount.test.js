@@ -300,7 +300,7 @@ describe("OwnerLayout — mount smoke (owner chrome crash guard)", () => {
     });
     useTenantStore().$patch({
       // name → real tenant name; payment_overdue_since = now → within the 7-day grace window.
-      meta: { name: "Chez Testville", payment_overdue_since: new Date().toISOString() },
+      meta: { name: "Chez Testville", profile: { is_menu_published: true }, payment_overdue_since: new Date().toISOString() },
     });
     // Drive the active-orders poll so pendingOrdersCount > 0 (badge + sr-only live region).
     _routes = { "/owner/orders/": { data: { results: [{ id: 1, order_number: "A1", status: "pending" }] } } };
@@ -326,7 +326,7 @@ describe("OwnerLayout — mount smoke (owner chrome crash guard)", () => {
 
   // ── (3) reservations badge: counts.new auto-surfaces in nav + dock ──────
   it("shows the new-reservations badge from counts.new", async () => {
-    useTenantStore().$patch({ meta: { name: "Chez Testville", profile: {} } });
+    useTenantStore().$patch({ meta: { name: "Chez Testville", profile: { is_menu_published: true } } });
     _routes = {
       "/owner/reservations/": { data: { counts: { new: 3 }, results: [] } },
       "/owner/orders/": { data: { results: [] } },
@@ -345,7 +345,7 @@ describe("OwnerLayout — mount smoke (owner chrome crash guard)", () => {
   // ── (4) menu-only: reservations module stays hidden, never fetched ──────
   it("menu-only tenant: no reservations fetch, no badge", async () => {
     useTenantStore().$patch({
-      meta: { name: "Menu Only", profile: { menu_only_mode: true } },
+      meta: { name: "Menu Only", profile: { menu_only_mode: true, is_menu_published: true } },
     });
     _routes = {
       "/owner/reservations/": { data: { counts: { new: 5 }, results: [] } },
