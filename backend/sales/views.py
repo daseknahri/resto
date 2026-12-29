@@ -551,6 +551,16 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                     _decoded.split("?", 1)[0].split("/")):
                 raise ValueError(
                     f"{where}.image_url must be a valid URL.")
+        # Next116 A fresh: encoded traversal refused above,
+        # but a literal unencoded "." / ".." path segment in
+        # an absolute image_url without "%" (or "/media/./x")
+        # stored verbatim pre-wipe. Literal dot segments in
+        # the path refuse; dotted filenames, query strings,
+        # /media/ and blank lanes keep their pinned shapes.
+        if any(_seg in (".", "..") for _seg in
+               url.split("?", 1)[0].split("/")):
+            raise ValueError(
+                f"{where}.image_url must be a valid URL.")
         if url.startswith("/media/") and ".." not in url.split("/"):
             return
         parsed = urlparse(url)
