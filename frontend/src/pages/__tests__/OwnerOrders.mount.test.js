@@ -220,10 +220,10 @@ import { useConfirmModal } from "../../composables/useConfirmModal";
 // timezone buckets in UTC on the backend, so the frontend looks up UTC too).
 const _todayStr = () => new Date().toISOString().slice(0, 10);
 
-// The header stats bar renders exactly three `p.text-2xl` cells, in order:
+// The header stats bar renders exactly three `p.sm:text-2xl` cells (text-xl below sm, 390px overlap fix), in order:
 // [today count, today revenue, today pending]. (The h1 title is an h1, not a p,
 // and the stubbed children render no text-2xl cells.)
-const _statsCells = (w) => w.findAll("p.text-2xl");
+const _statsCells = (w) => w.findAll("p.sm\\:text-2xl");
 
 describe("OwnerOrders — S1-A (B-01 today figures / B-04 bulk confirms)", () => {
   let wrapper;

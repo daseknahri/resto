@@ -63,15 +63,15 @@
 
       <!-- Today's stats bar skeleton -->
       <div v-if="order.ordersLoading && !order.orders.length" class="animate-pulse grid grid-cols-3 gap-2 rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-3">
-        <div class="flex flex-col items-center gap-1.5">
+        <div class="flex min-w-0 flex-col items-center gap-1.5">
           <div class="h-6 w-10 rounded bg-slate-700/50" />
           <div class="h-2.5 w-16 rounded bg-slate-800/50" />
         </div>
-        <div class="flex flex-col items-center gap-1.5 border-x border-slate-800">
+        <div class="flex min-w-0 flex-col items-center gap-1.5 border-x border-slate-800">
           <div class="h-6 w-14 rounded bg-slate-700/50" />
           <div class="h-2.5 w-16 rounded bg-slate-800/50" />
         </div>
-        <div class="flex flex-col items-center gap-1.5">
+        <div class="flex min-w-0 flex-col items-center gap-1.5">
           <div class="h-6 w-8 rounded bg-slate-700/50" />
           <div class="h-2.5 w-16 rounded bg-slate-800/50" />
         </div>
@@ -79,20 +79,20 @@
 
       <!-- Today's stats bar — sticky so counts stay visible while scrolling -->
       <div v-else class="sticky top-0 z-10 grid grid-cols-3 gap-2 rounded-xl border border-slate-800 bg-slate-900/95 px-3 py-3.5 backdrop-blur-sm">
-        <div class="text-center">
-          <p class="text-2xl font-bold text-white tabular-nums leading-none">{{ todayStats.count }}</p>
-          <p class="mt-1 text-[10px] uppercase tracking-[0.15em] text-slate-500">{{ t("ownerOrders.todayOrders") }}</p>
+        <div class="min-w-0 text-center">
+          <p class="truncate text-xl font-bold text-white tabular-nums leading-none sm:text-2xl">{{ todayStats.count }}</p>
+          <p class="mt-1 truncate text-[10px] uppercase tracking-[0.15em] text-slate-400">{{ t("ownerOrders.todayOrders") }}</p>
         </div>
-        <div class="border-x border-slate-800 text-center">
-          <p class="text-2xl font-bold text-[var(--color-secondary)] tabular-nums leading-none">{{ formatCurrency(todayStats.revenue, todayStats.currency) }}</p>
-          <p class="mt-1 text-[10px] uppercase tracking-[0.15em] text-slate-500">{{ t("ownerOrders.todayRevenue") }}</p>
+        <div class="min-w-0 border-x border-slate-800 px-1 text-center">
+          <p class="truncate text-xl font-bold text-[var(--color-secondary)] tabular-nums leading-none sm:text-2xl" :title="formatCurrency(todayStats.revenue, todayStats.currency)">{{ formatCurrency(todayStats.revenue, todayStats.currency) }}</p>
+          <p class="mt-1 truncate text-[10px] uppercase tracking-[0.15em] text-slate-400">{{ t("ownerOrders.todayRevenue") }}</p>
         </div>
-        <div class="text-center">
+        <div class="min-w-0 text-center">
           <p
-            class="text-2xl font-bold tabular-nums leading-none transition-colors"
+            class="truncate text-xl font-bold tabular-nums leading-none transition-colors sm:text-2xl"
             :class="todayStats.pending > 0 ? 'text-amber-400' : 'text-white'"
           >{{ todayStats.pending }}</p>
-          <p class="mt-1 text-[10px] uppercase tracking-[0.15em] text-slate-500">{{ t("ownerOrders.todayPending") }}</p>
+          <p class="mt-1 truncate text-[10px] uppercase tracking-[0.15em] text-slate-400">{{ t("ownerOrders.todayPending") }}</p>
         </div>
         <!-- Active filter context strip — shown only when a filter is active (active tab only; History has its own controls) -->
         <Transition name="ui-fade">
@@ -1509,14 +1509,15 @@
           v-if="!orders86BoardOpen && !filterSheetOpen && !trackModal.open"
           ref="owner86FabRef"
           type="button"
-          class="ui-press fixed bottom-[calc(5.5rem+var(--safe-bottom))] end-4 md:bottom-6 z-[2000] inline-flex items-center gap-2 rounded-full border px-4 py-2.5 text-sm font-bold shadow-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 print:hidden"
+          class="ui-press fixed bottom-[calc(5.5rem+var(--safe-bottom))] end-4 md:bottom-6 z-[2000] inline-flex min-h-[44px] items-center gap-2 rounded-full border px-3 py-2.5 text-sm font-bold shadow-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 print:hidden md:px-4"
           :class="orders86SoldOutCount > 0
             ? 'border-red-500/50 bg-red-950 text-red-300 shadow-red-900/40'
             : 'border-slate-700 bg-slate-900 text-slate-300 shadow-slate-900/60'"
           :aria-label="t('ownerOrders.eightySixBoardBtn')"
           @click="open86BoardFromOrders"
         >
-          {{ t('ownerOrders.eightySixBoardBtn') }}
+          <AppIcon name="package" class="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span class="hidden md:inline">{{ t('ownerOrders.eightySixBoardBtn') }}</span>
           <span
             v-if="orders86SoldOutCount > 0"
             class="inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-red-500/20 px-1 py-0.5 text-[10px] font-bold tabular-nums leading-none text-red-300"

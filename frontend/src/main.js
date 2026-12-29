@@ -7,7 +7,7 @@ import { primeOwnerTheme } from "./composables/useOwnerTheme";
 import { initSentry } from "./lib/sentry";
 import { ensureLocale } from "./i18n/localeLoader";
 import { shouldNormalizeDevHost } from "./lib/runtimeHost";
-import { DRIVER_DEFAULT_LOCALE } from "./i18n/config";
+import { DEFAULT_LOCALE, DRIVER_DEFAULT_LOCALE } from "./i18n/config";
 import { getDriverLang } from "./lib/driverPrefs";
 import "./styles/tailwind.css";
 
@@ -52,20 +52,23 @@ localeStore.bootstrap(
     : {},
 );
 
-// Load EN (fallback) + the active locale in parallel before mount so:
-//   1. The EN fallback catalog is always in catalog.en before first paint —
-//      no raw translation-key strings are ever shown.
-//   2. AR/FR visitors see their language immediately without a locale-switch flash.
-// Both chunks are fetched in parallel; mount waits for both.
-// A failed chunk fetch (flaky network) is swallowed — EN alone is enough to
-// render the UI without raw keys, and the active locale can retry on next switch.
-// Wave D-C: FR is a complete catalog and Darija merges over FR, so neither
-// needs the EN chunk on first load (driver phones save ~265 KB). EN loads
-// for en/ar (AR merges over EN) and on demand if the user switches.
+// Load the FR fallback catalog (DEFAULT_LOCALE) + the active locale in
+// parallel before mount so:
+//   1. The missing-key fallback (catalog[DEFAULT_LOCALE] in useI18n /
+//      translate / localeLoader.getMessages) is French, never raw keys or
+//      English leaking into a FR/AR screen.
+//   2. Visitors see their language immediately without a locale-switch flash.
+// Chunks are fetched in parallel; mount waits for them. A failed chunk
+// fetch (flaky network) is swallowed and can retry on next switch.
+// EN still loads for en (the UI itself) and ar (AR merges over EN as its
+// clone base in localeLoader); fr/ary need no EN chunk on first load.
 const needsEnBase = !["fr", "ary"].includes(localeStore.current);
 await Promise.all([
+  ensureLocale(DEFAULT_LOCALE),
   needsEnBase ? ensureLocale("en") : Promise.resolve(),
-  localeStore.current !== "en" ? ensureLocale(localeStore.current) : Promise.resolve(),
+  localeStore.current !== DEFAULT_LOCALE && localeStore.current !== "en"
+    ? ensureLocale(localeStore.current)
+    : Promise.resolve(),
 ]).catch(() => {});
 
 initSentry(app);

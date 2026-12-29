@@ -63,7 +63,7 @@
         <div class="space-y-3">
           <div class="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-2 text-sm">
             <p class="ui-section-kicker">{{ t("stepPublish.menuUrl") }}</p>
-            <p class="break-all text-slate-100 text-sm tabular-nums">{{ menuUrl }}</p>
+            <p class="break-all text-slate-100 text-sm tabular-nums" dir="ltr">{{ menuUrl }}</p>
             <p v-if="publishedAt" class="text-xs text-slate-400">{{ t("stepPublish.publishedAt", { date: formattedPublishedAt }) }}</p>
           </div>
 

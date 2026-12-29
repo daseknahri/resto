@@ -839,7 +839,7 @@ const arabicMessages = {
     "copyFailed": "فشل النسخ",
     "upgradeSent": "تم إرسال طلب الترقية. سنؤكد الدفع ثم نفعّل الباقة.",
     "upgradeFailed": "تعذر إرسال طلب الترقية.",
-    "checkoutEnabled": "الطلب والدفع عبر الإنترنت مفعّل",
+    "checkoutEnabled": "الطلب عبر الإنترنت مفعّل",
     "whatsappEnabled": "الطلب عبر واتساب مفعّل",
     "browseOnly": "تصفح فقط — بدون طلب",
     "statusApproved": "مقبول",

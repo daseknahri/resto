@@ -1,7 +1,7 @@
 // Pre-hydration locale/direction boot. Runs synchronously in <head> BEFORE the
 // Vue app paints so the very first render (and assistive tech / crawlers that
 // honour client JS) sees the correct <html lang>/<dir> instead of the static
-// en/LTR baseline. stores/locale.js only updates documentElement AFTER hydration.
+// fr/LTR baseline. stores/locale.js only updates documentElement AFTER hydration.
 //
 // Kept external (not inline) so the Content-Security-Policy can stay strict
 // script-src 'self' without 'unsafe-inline' or a per-build hash.
@@ -11,9 +11,11 @@
 //   src/stores/locale.js (storageKey + applyDocumentLocale)
 // If the locale list changes, update all three.
 (function () {
-  var SUPPORTED = ['en', 'fr', 'ar']; // mirror i18n/config.js LOCALE_OPTIONS codes
-  var DEFAULT_LOCALE = 'en';          // mirror i18n/config.js DEFAULT_LOCALE
-  var RTL = { ar: true };             // mirror i18n/config.js dir:"rtl" entries
+  // ary (Darija, owner/driver) included so a stored Darija choice paints
+  // lang=ary/dir=rtl on the first frame instead of LTR/EN until hydration.
+  var SUPPORTED = ['en', 'fr', 'ar', 'ary']; // mirror i18n/config.js codes
+  var DEFAULT_LOCALE = 'fr';          // mirror i18n/config.js DEFAULT_LOCALE
+  var RTL = { ar: true, ary: true };  // mirror i18n/config.js dir:"rtl" entries
 
   function normalize(value) {
     var raw = String(value || '').trim().toLowerCase();

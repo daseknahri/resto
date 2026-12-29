@@ -3,8 +3,9 @@
  *
  * - EN, FR, and AR are all dynamically imported so Vite splits each into its
  *   own chunk. EN is no longer bundled into the entry chunk.
- * - Callers that need the EN fallback in place before first paint (e.g. main.js)
- *   must await ensureLocale('en') before app.mount().
+ * - Callers that need the FR fallback (DEFAULT_LOCALE) in place before
+ *   first paint (e.g. main.js) must await ensureLocale(DEFAULT_LOCALE)
+ *   before app.mount().
  * - The verify-i18n scripts import messages.js directly (Node.js static import)
  *   so they are unaffected by this change.
  */
@@ -64,7 +65,7 @@ const mergeLocaleInto = (target, source) => {
 
 // ---------------------------------------------------------------------------
 // Reactive catalog store
-// EN is synchronously available; others load on demand.
+// No catalog is synchronous; all load on demand via ensureLocale().
 // ---------------------------------------------------------------------------
 
 /**
@@ -116,7 +117,7 @@ export const ensureLocale = async (locale) => {
       catalog[locale] = mergeLocaleInto(cloneLocaleValue(catalog.en), arMod.default);
     });
   } else {
-    return; // unknown locale → EN fallback at call sites; nothing to load.
+    return; // unknown locale - FR fallback at call sites; nothing to load.
   }
 
   // Evict the in-flight entry if the chunk fetch fails (flaky network, CDN 404)
@@ -129,8 +130,8 @@ export const ensureLocale = async (locale) => {
 };
 
 /**
- * Synchronous message lookup. Falls back to EN for any key not in the
- * requested locale (which may still be loading).
+ * Synchronous message lookup. Falls back to DEFAULT_LOCALE (fr) when the
+ * requested locale is not loaded yet.
  */
 export const getMessages = (locale) =>
   catalog[locale] ?? catalog[DEFAULT_LOCALE];

@@ -33,7 +33,7 @@
               :style="{ '--ui-delay': '40ms' }"
             >
               <p class="ui-stat-label">{{ t("ownerLaunchSuccess.publicUrl", { catalog }) }}</p>
-              <p class="ui-stat-value truncate text-lg md:text-2xl" :title="menuHost">{{ menuHost }}</p>
+              <p class="ui-stat-value truncate text-lg md:text-2xl" dir="ltr" :title="menuHost">{{ menuHost }}</p>
               <p class="ui-stat-note truncate" :title="tenantName">{{ tenantName }}</p>
             </article>
           </div>
@@ -43,7 +43,7 @@
         <div class="grid gap-3 self-start">
           <article class="ui-command-deck space-y-3">
             <p class="ui-kicker">{{ t("ownerLaunchSuccess.publicUrl", { catalog }) }}</p>
-            <p class="break-all text-sm font-semibold text-white md:text-base" :title="menuUrl">{{ menuUrl }}</p>
+            <p class="break-all text-sm font-semibold text-white md:text-base" dir="ltr" :title="menuUrl">{{ menuUrl }}</p>
             <div class="grid gap-2 sm:grid-cols-2">
               <button
                 class="ui-btn-primary ui-touch-target print-keep w-full justify-center px-4 py-2 text-sm"

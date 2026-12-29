@@ -70,7 +70,7 @@ export const useI18n = () => {
       await ensureLocale(resolved);
     } catch {
       // Locale chunk failed to load (e.g. flaky network) — keep the current
-      // locale rather than switching to a catalog that falls back to EN strings
+      // locale rather than switching to a catalog that falls back to FR strings
       // (and, for Arabic, would leave RTL applied over English text). The loader
       // evicts its cache on failure, so a later attempt can retry.
       return false;

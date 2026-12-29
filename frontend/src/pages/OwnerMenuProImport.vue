@@ -169,7 +169,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 class="text-sm font-semibold text-white">{{ t("menuProImport.reviewTitle") }}</h3>
-          <p class="mt-0.5 text-[13px] text-slate-400" data-testid="menu-pro-review-counts">
+          <p class="mt-0.5 text-[13px] text-slate-400" data-testid="menu-pro-review-counts" role="status" aria-live="polite">
             {{ t("menuProImport.reviewReady", { ready: counts.ready, total: counts.total }) }}
             <span v-if="counts.drafts"> · {{ t("menuProImport.reviewDrafts", { n: counts.drafts }) }}</span>
             <span v-if="counts.missingPhotos"> · {{ t("menuProImport.reviewMissingPhotos", { n: counts.missingPhotos }) }}</span>
@@ -276,7 +276,7 @@
                   :value="dish.name"
                   type="text"
                   class="ui-input min-w-0 flex-1 px-2 py-1 text-sm"
-                  :aria-label="t('menuProImport.rowNameLabel')"
+                  :aria-label="`${t('menuProImport.rowNameLabel')}: ${dish.name}`"
                   @change="editDish(dish, { name: $event.target.value })"
                 />
                 <input
@@ -284,7 +284,7 @@
                   type="text"
                   inputmode="decimal"
                   class="ui-input w-24 px-2 py-1 text-sm"
-                  :aria-label="t('menuProImport.rowPriceLabel')"
+                  :aria-label="`${t('menuProImport.rowPriceLabel')}: ${dish.name}`"
                   @change="editDishPrice(dish, $event.target.value)"
                 />
               </div>

@@ -4759,7 +4759,7 @@ ownerHome: {
   copyFailed: "Copie impossible",
   upgradeSent: "Demande de montee en gamme envoyee. Nous confirmerons le paiement puis activerons votre offre.",
   upgradeFailed: "Impossible d envoyer la demande de montee en gamme.",
-  checkoutEnabled: "Paiement en ligne actif",
+  checkoutEnabled: "Commande en ligne active",
   whatsappEnabled: "Commande WhatsApp activee",
   browseOnly: "Navigation seule — pas de commande",
   statusApproved: "Approuve",

@@ -4822,7 +4822,7 @@ ownerHome: {
   copyFailed: "Copy failed",
   upgradeSent: "Upgrade request sent. We will confirm payment and activate your tier.",
   upgradeFailed: "Unable to submit upgrade request.",
-  checkoutEnabled: "Online checkout on",
+  checkoutEnabled: "Online ordering on",
   whatsappEnabled: "WhatsApp ordering on",
   browseOnly: "Browse only — no ordering",
   statusApproved: "Approved",

@@ -1,4 +1,7 @@
-export const DEFAULT_LOCALE = "en";
+// Morocco-first: French is the default + missing-key fallback (backend
+// default flipped to FR in langfr d8018578; FE now matches). Stored user
+// choice and tenant language still win in stores/locale.js bootstrap.
+export const DEFAULT_LOCALE = "fr";
 
 export const LOCALE_OPTIONS = [
   { code: "en", label: "English", nativeLabel: "EN", dir: "ltr" },
@@ -42,7 +45,7 @@ export const normalizeLocale = (value) => {
 
 export const getLocaleOption = (value) => {
   const code = normalizeLocale(value);
-  return ALL_OPTIONS.find((option) => option.code === code) || LOCALE_OPTIONS[0];
+  return ALL_OPTIONS.find((option) => option.code === code) || LOCALE_OPTIONS.find((option) => option.code === DEFAULT_LOCALE) || LOCALE_OPTIONS[0];
 };
 
 export const getLocaleDirection = (value) => (RTL.has(normalizeLocale(value)) ? "rtl" : "ltr");

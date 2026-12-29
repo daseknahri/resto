@@ -98,10 +98,10 @@ describe("localeLoader.getMessages", () => {
     expect(getMessages("fr").greeting).toBe("Bonjour");
   });
 
-  it("falls back to EN (DEFAULT_LOCALE) for a locale that isn't loaded", async () => {
+  it("falls back to FR (DEFAULT_LOCALE) for a locale that is not loaded", async () => {
     const { ensureLocale, getMessages } = await freshLoader();
-    await ensureLocale("en");
-    expect(getMessages("fr").greeting).toBe("Hello"); // fr not loaded → EN fallback
-    expect(getMessages("xx").greeting).toBe("Hello"); // unknown → EN fallback
+    await ensureLocale("fr");
+    expect(getMessages("en").greeting).toBe("Bonjour"); // en not loaded -> FR fallback
+    expect(getMessages("xx").greeting).toBe("Bonjour"); // unknown -> FR fallback
   });
 });

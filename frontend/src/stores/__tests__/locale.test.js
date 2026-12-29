@@ -35,6 +35,13 @@ describe("useLocaleStore bootstrap", () => {
     expect(store.current).toBe("fr");
   });
 
+  it("unsupported browser language falls back to French, not English", () => {
+    setBrowserLanguages(["de-DE", "es-ES"]);
+    const store = useLocaleStore();
+    store.bootstrap();
+    expect(store.current).toBe("fr");
+  });
+
   it("explicit tenant default wins over browser", () => {
     setBrowserLanguages(["fr-MA"]);
     const store = useLocaleStore();
