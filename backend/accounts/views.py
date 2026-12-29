@@ -934,6 +934,51 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 return True
         return False
 
+    # Next124 B fresh (Google tokeninfo lane): the picture
+    # path belt judges percent/traversal/encoded controls
+    # (next116/118/121) and the settings-import image host
+    # refuses a numeric/one-letter TLD, garbage IP-like
+    # host and >253-char host (next119), but the tokeninfo
+    # hd/picture/profile/website hosts never judged
+    # TLD/IP-like/host-length and profile/website never
+    # judged the path lane -- a garbage host or path
+    # verified verbatim. Sound punycode, uppercase hd and
+    # a plain valid IPv4 host keep their pinned shapes.
+    def _bad_host_tld(_host):
+        import re as _re_tld
+
+        _labels = _host.split(".")
+        _is_ipv4 = len(_labels) == 4 and all(
+            _label.isdigit() and str(int(_label)) == _label
+            and int(_label) <= 255 for _label in _labels)
+        return len(_host) > 253 or (
+            "." in _host and not _is_ipv4
+            and not _re_tld.fullmatch(
+                r"[A-Za-z]{2,}|xn--[A-Za-z0-9-]{2,}",
+                _labels[-1], _re_tld.IGNORECASE))
+
+    def _bad_url_path(_url):
+        import re as _re_path
+        from urllib.parse import unquote as _unquote_path
+
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+               or ord(_c) == 0x200b
+               or 0x2028 <= ord(_c) <= 0x202e
+               or 0x2060 <= ord(_c) <= 0x2069
+               or ord(_c) == 0xfeff for _c in _url) \
+                or _re_path.search(
+                    r"%(?![0-9A-Fa-f]{2})", _url):
+            return True
+        _decoded = _unquote_path(_url)
+        return any(
+            ord(_c) < 32 or 127 <= ord(_c) <= 159
+            or ord(_c) == 0x200b
+            or 0x2028 <= ord(_c) <= 0x202e
+            or 0x2060 <= ord(_c) <= 0x2069
+            or ord(_c) == 0xfeff for _c in _decoded) or any(
+                _seg in (".", "..") for _seg in
+                _decoded.split("?", 1)[0].split("/"))
+
     if "hd" in data:
         import re as _re
 
@@ -943,7 +988,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
                     r"(?:\.[A-Za-z0-9]"
                     r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+", _hd) \
-                or _fake_punycode_host(_hd):
+                or _fake_punycode_host(_hd) \
+                or _bad_host_tld(_hd):
             return None
     if "at_hash" in data:
         _at_hash = data["at_hash"]
@@ -1085,7 +1131,10 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 _decoded_pic.split("?", 1)[0].split("/")):
             return None
         if _fake_punycode_host(
-                _picture[len("https://"):].split("/", 1)[0]):
+                _picture[len("https://"):].split("/", 1)[0]) \
+                or _bad_host_tld(
+                    _picture[len("https://"):]
+                    .split("/", 1)[0]):
             return None
     if "locale" in data:
         import re as _re_loc
@@ -1173,7 +1222,11 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                         r"(?:/[^\s#\\]*)?", _v) \
                     or _fake_punycode_host(
                         _v[len("https://"):]
-                        .split("/", 1)[0]):
+                        .split("/", 1)[0]) \
+                    or _bad_host_tld(
+                        _v[len("https://"):]
+                        .split("/", 1)[0]) \
+                    or _bad_url_path(_v):
                 return None
     if "zoneinfo" in data:
         import re as _re_tz
