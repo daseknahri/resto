@@ -1185,24 +1185,62 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             "za zh zu fil ceb haw hmn iw in jw").split())
         if _loc_parts[0] not in _loc_langs:
             return None
+        # Next126 B fresh (next125 residual lead): the
+        # alpha-2 region was a five-code fake-set only
+        # (en-QB/en-XA/en-UK verified) and the script a
+        # short known list refusing real ISO 15924
+        # scripts (ff-Adlm, zh-Hani). Full ISO 3166-1
+        # alpha-2 registry (+ EU, the CLDR territory)
+        # and full ISO 15924 script registry now;
+        # private-use/undetermined script codes stay
+        # refused. hd-vs-email remains the next109 pin.
+        _loc_scripts = set((
+            "Adlm Afak Aghb Ahom Arab Aran Armi Armn Avst "
+            "Bali Bamu Bass Batk Beng Bhks Blis Bopo Brah "
+            "Brai Bugi Buhd Cakm Cans Cari Cham Cher Cirt "
+            "Copt Cpmn Cprt Cyrl Cyrs Deva Dogr Dsrt Dupl "
+            "Egyd Egyh Egyp Elba Ethi Geok Geor Glag Gong "
+            "Gonm Goth Gran Grek Gujr Guru Hanb Hang Hani "
+            "Hano Hans Hant Hatr Hebr Hira Hluw Hmng Hmnp "
+            "Hrkt Hung Inds Ital Jamo Java Jpan Jurc Kali "
+            "Kana Khar Khmr Khoj Kitl Kits Knda Kore Kpel "
+            "Kthi Lana Laoo Latf Latg Latn Leke Lepc Limb "
+            "Lina Linb Lisu Loma Lyci Lydi Mahj Maka Mand "
+            "Mani Marc Maya Medf Mend Merc Mero Mlym Modi "
+            "Mong Moon Mroo Mtei Mult Mymr Narb Nbat Newa "
+            "Nkdb Nkgb Nkoo Nshu Ogam Olck Orkh Orya Osge "
+            "Osma Palm Pauc Perm Phag Phli Phlp Phlv Phnx "
+            "Piqd Plrd Prti Rjng Roro Runr Samr Sara Sarb "
+            "Saur Sgnw Shaw Shrd Shui Sidd Sind Sinh Sora "
+            "Soyo Sund Sylo Syrc Syre Syrj Syrn Tagb Takr "
+            "Tale Talu Taml Tang Tavt Telu Teng Tfng Tglg "
+            "Thaa Thai Tibt Tirh Ugar Vaii Visp Wara Wcho "
+            "Wole Xpeo Xsux Yiii Zanb Kawi Nagm Gara Gukh "
+            "Krai Onao Sunw Todr Tutg ").split())
+        _loc_regions = set((
+            "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX "
+            "AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ "
+            "BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK "
+            "CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM "
+            "DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR "
+            "GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS "
+            "GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN "
+            "IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN "
+            "KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV "
+            "LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ "
+            "MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI "
+            "NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM "
+            "PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC "
+            "SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV "
+            "SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR "
+            "TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI "
+            "VN VU WF WS YE YT ZA ZM ZW EU ").split())
         for _loc_part in _loc_parts[1:]:
-            if len(_loc_part) == 4 and _loc_part not in (
-                    "Latn", "Arab", "Hans", "Hant", "Cyrl",
-                    "Deva", "Beng", "Taml", "Telu", "Knda",
-                    "Mlym", "Gujr", "Guru", "Khmr", "Laoo",
-                    "Mymr", "Ethi", "Geor", "Armn", "Hebr",
-                    "Thai", "Hang", "Grek", "Jpan", "Kore",
-                    "Bopo", "Mong", "Tibt", "Sinh", "Cher",
-                    "Cans", "Ogam", "Runr", "Ital", "Goth",
-                    "Dsrt", "Shaw", "Osma", "Linb", "Tale",
-                    "Tfng", "Vaii", "Bamu", "Java", "Bali",
-                    "Sund", "Lana", "Olck", "Saur", "Kali",
-                    "Lepc", "Rjng", "Glag", "Copt", "Syrc",
-                    "Thaa", "Nkoo", "Phag", "Zanb", "Hira",
-                    "Kana", "Hrkt"):
+            if len(_loc_part) == 4 and _loc_part not in \
+                    _loc_scripts:
                 return None
-            if len(_loc_part) == 2 and _loc_part in (
-                    "XX", "ZZ", "AA", "QQ", "XZ"):
+            if len(_loc_part) == 2 and _loc_part not in \
+                    _loc_regions:
                 return None
             if len(_loc_part) == 3 and _loc_part not in (
                     "001", "002", "009", "011", "013",
