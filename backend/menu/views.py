@@ -2243,6 +2243,23 @@ class OwnerRepeatAnalyticsView(APIView):
         })
 
 
+def _bad_view_text(value, multiline=False):
+    """Next123 C fresh (next122 residual): menu view-side text
+    lanes never had the serializer control/invisible belt."""
+    if not isinstance(value, str):
+        return False
+    for _c in value:
+        if multiline and _c in "\n\t":
+            continue
+        if (ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or ord(_c) == 0x200b
+                or 0x2028 <= ord(_c) <= 0x202e
+                or 0x2060 <= ord(_c) <= 0x2069
+                or ord(_c) == 0xfeff):
+            return True
+    return False
+
+
 def _collapse_message_text(value):
     """One-line guest free-text for the WhatsApp order message.
 
@@ -2250,7 +2267,20 @@ def _collapse_message_text(value):
     structured lines after the real total (a fake "Total:"/discount line
     the restaurant reads as part of the order), so collapse all whitespace
     runs to single spaces in every guest field that lands in the message.
+
+    Next123 C fresh: the collapse folded C0/DEL/whitespace
+    but passed C1 + invisible bidi/format controls verbatim
+    into the stored note and the WhatsApp message (a U+202E
+    reverses what follows). Those refuse; the collapse
+    anti-forge pin and ZWNJ/ZWJ + LRM/RLM/ALM marks stay.
     """
+    if isinstance(value, str) and any(
+            128 <= ord(_c) <= 159 or ord(_c) == 0x200b
+            or 0x2028 <= ord(_c) <= 0x202e
+            or 0x2060 <= ord(_c) <= 0x2069
+            or ord(_c) == 0xfeff for _c in value):
+        raise serializers.ValidationError(
+            "Text must be plain text.")
     return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", value or "")).strip()
 
 
@@ -2325,7 +2355,8 @@ class OrderHandoffSerializer(serializers.Serializer):
             raise serializers.ValidationError("Customer name is too short.")
         if len(cleaned) > 80:
             raise serializers.ValidationError("Customer name must be 80 characters or fewer.")
-        if re.search(r"[<>\"{}|\\^`\x00-\x1f]", cleaned):
+        if re.search(r"[<>\"{}|\\^`\x00-\x1f]", cleaned) \
+                or _bad_view_text(cleaned):
             raise serializers.ValidationError("Customer name contains unsupported characters.")
         return cleaned
 
@@ -23061,8 +23092,33 @@ class OwnerCampaignView(APIView):
 
     def post(self, request, *args, **kwargs):
         # ── Validate inputs ───────────────────────────────────────────────────
-        title = (request.data.get("title") or "").strip()
-        message = (request.data.get("message") or "").strip()
+        # Next123 C fresh: a non-string title/message crashed
+        # .strip() (500) and control/invisible text was stored
+        # and pushed/emailed to customers verbatim. Real plain
+        # text only (message keeps newline/tab), refused
+        # before the cap lock, row create or dispatch.
+        _raw_title = request.data.get("title")
+        _raw_message = request.data.get("message")
+        title = _raw_title.strip() \
+            if isinstance(_raw_title, str) else ""
+        message = _raw_message.strip() \
+            if isinstance(_raw_message, str) else ""
+        if _raw_title is not None \
+                and not isinstance(_raw_title, str) \
+                or _bad_view_text(title):
+            return Response(
+                {"detail": "title must be plain text.",
+                 "code": "invalid_title"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if _raw_message is not None \
+                and not isinstance(_raw_message, str) \
+                or _bad_view_text(message, multiline=True):
+            return Response(
+                {"detail": "message must be plain text.",
+                 "code": "invalid_message"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if not title or len(title) > 80:
             return Response(
                 {"detail": "title is required and must be <= 80 characters.", "code": "invalid_title"},
