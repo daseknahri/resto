@@ -4879,7 +4879,7 @@ class AdminCashTopupView(APIView):
             _raw_text = request.data.get(_field)
             if isinstance(_raw_text, str) and (
                     _raw_text != _raw_text.strip()
-                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                            for _c in _raw_text)):
                 return Response(
                     {"detail": f"{_field} must be exact text."},
@@ -5073,7 +5073,7 @@ class AdminSettleCommissionView(APIView):
             _raw_text = request.data.get(_field)
             if isinstance(_raw_text, str) and (
                     _raw_text != _raw_text.strip()
-                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                            for _c in _raw_text)):
                 return Response(
                     {"detail": f"{_field} must be exact text."},
