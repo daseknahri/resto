@@ -267,11 +267,38 @@ def normalize_domain_suffix(domain_suffix: str | None) -> str:
     if domain_suffix is not None and not isinstance(domain_suffix, str):
         raise ValueError("domain_suffix must be text.")
     fallback = _default_domain_suffix()
-    raw = (domain_suffix or "").strip().lower().lstrip(".")
+    raw = (domain_suffix or "").strip().lower()
+    if raw.startswith("."):
+        raw = raw[1:]
     if ":" in raw:
-        raw = raw.split(":", 1)[0]
+        raw, _port = raw.rsplit(":", 1)
+        # Next127 A fresh (next126 residual lead): the port
+        # split accepted any garbage after the colon
+        # ("example.com:abc" provisioned at example.com).
+        if not (_port.isascii() and _port.isdigit()
+                and 1 <= int(_port) <= 65535):
+            raise ValueError(
+                "domain_suffix must be a plain domain suffix.")
     if not raw:
         return fallback
+    # Next127 A fresh (next126 residual lead): an explicit
+    # suffix judged type only -- spaces, underscores, edge
+    # hyphens, consecutive/trailing/double-leading dots,
+    # scheme/path/@, control/invisible or non-ASCII text
+    # and overlong labels provisioned a tenant Domain at
+    # an address nobody asked for (U+202E reverses the
+    # ledger identity, NUL crashes the row create).
+    # Plain dotted ASCII labels only; strip/lower, the
+    # single leading dot, a valid port strip, single-label
+    # and localhost/empty fallback pins kept.
+    import re as _re_suffix
+
+    if len(raw) > 253 or not _re_suffix.fullmatch(
+            r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+            r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*",
+            raw):
+        raise ValueError(
+            "domain_suffix must be a plain domain suffix.")
 
     if _is_local_suffix(raw) and not _is_local_suffix(fallback):
         return fallback

@@ -333,6 +333,22 @@ class PublicSignupView(APIView):
         if _hp is not None and (not isinstance(_hp, str) or _hp.strip()):
             return Response({"detail": "Invalid submission."}, status=status.HTTP_400_BAD_REQUEST)
         _captcha = data.get("captcha_token")
+        # Next127 A fresh (next126 residual lead): the token
+        # judged type only -- control/invisible/space text
+        # and overlong tokens reached the verifier (or
+        # passed the no-secret seam) verbatim. Plain token
+        # text only (Turnstile tokens are ASCII word/dot/
+        # hyphen text, max 2048); absent/empty kept.
+        if isinstance(_captcha, str) and _captcha and (
+                len(_captcha) > 2048
+                or any(not (_c.isascii()
+                            and (_c.isalnum()
+                                 or _c in "._-"))
+                       for _c in _captcha)):
+            return Response(
+                {"detail": "Captcha verification failed.", "code": "captcha_failed"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if _captcha is not None and not isinstance(_captcha, str):
             return Response(
                 {"detail": "Captcha verification failed.", "code": "captcha_failed"},
