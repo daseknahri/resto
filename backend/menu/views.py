@@ -2245,7 +2245,14 @@ class OwnerRepeatAnalyticsView(APIView):
 
 def _bad_view_text(value, multiline=False):
     """Next123 C fresh (next122 residual): menu view-side text
-    lanes never had the serializer control/invisible belt."""
+    lanes never had the serializer control/invisible belt.
+    Next124 C fresh (next123 residual lead): the rating/
+    clock/payment/append-item note lanes judged type/length
+    only and rating-reply/customer-notes crashed .strip()
+    on a non-string -- they refuse here too; multiline
+    comment/reply/customer-notes keep newline/tab, short
+    notes stay single-line, ZWNJ/ZWJ + LRM/RLM/ALM marks
+    and absent/null/empty-clear lanes unchanged."""
     if not isinstance(value, str):
         return False
     for _c in value:
@@ -7540,7 +7547,8 @@ class StaffAppendOrderItemsView(APIView):
             _raw_note = entry.get("note")
             if _raw_note is not None and (
                     not isinstance(_raw_note, str)
-                    or len(_raw_note) > 120):
+                    or len(_raw_note) > 120
+                    or _bad_view_text(_raw_note)):
                 return Response({"detail": f"items[{idx}].note must be text of 120 characters or fewer.", "code": "invalid_items"},
                                 status=status.HTTP_400_BAD_REQUEST)
             note = _raw_note or ""
@@ -9865,7 +9873,8 @@ class StaffClockInView(APIView):
         _raw_clock_note = request.data.get("note")
         if _raw_clock_note is not None and (
                 not isinstance(_raw_clock_note, str)
-                or len(_raw_clock_note.strip()) > 200):
+                or len(_raw_clock_note.strip()) > 200
+                or _bad_view_text(_raw_clock_note)):
             return Response(
                 {"detail": "note must be text of 200 "
                            "characters or fewer.",
@@ -10067,7 +10076,8 @@ class StaffOrderPaymentView(APIView):
         _raw_pay_note = request.data.get("note")
         if _raw_pay_note is not None and (
                 not isinstance(_raw_pay_note, str)
-                or len(_raw_pay_note) > 120):
+                or len(_raw_pay_note) > 120
+                or _bad_view_text(_raw_pay_note)):
             return Response(
                 {"detail": "note must be text of 120 "
                            "characters or fewer.",
@@ -12591,7 +12601,8 @@ class OwnerCustomerRatingView(APIView):
         _raw_rating_note = request.data.get("note")
         if _raw_rating_note is not None and (
                 not isinstance(_raw_rating_note, str)
-                or len(_raw_rating_note.strip()) > 200):
+                or len(_raw_rating_note.strip()) > 200
+                or _bad_view_text(_raw_rating_note)):
             return Response(
                 {"detail": "note must be text of 200 "
                            "characters or fewer.",
@@ -17512,7 +17523,8 @@ def rate_order_in_current_schema(request, order_number, cache_bust_slug=""):
     _raw_comment = request.data.get("comment")
     if _raw_comment is not None and (
             not isinstance(_raw_comment, str)
-            or len(_raw_comment) > 1000):
+            or len(_raw_comment) > 1000
+            or _bad_view_text(_raw_comment, multiline=True)):
         return Response(
             {"detail": "comment must be text of 1000 "
                        "characters or fewer.",
@@ -18004,7 +18016,12 @@ class OwnerRatingReplyView(APIView):
         rating, err = self._get_rating(request, pk)
         if err:
             return err
-        reply = (request.data.get("reply") or "").strip()
+        _raw_reply = request.data.get("reply")
+        if _raw_reply is not None and (
+                not isinstance(_raw_reply, str)
+                or _bad_view_text(_raw_reply, multiline=True)):
+            return Response({"detail": "Reply must be plain text."}, status=status.HTTP_400_BAD_REQUEST)
+        reply = (_raw_reply or "").strip()
         if not reply:
             return Response({"detail": "Reply text is required."}, status=status.HTTP_400_BAD_REQUEST)
         if len(reply) > 1000:
@@ -19593,7 +19610,15 @@ class OwnerCustomerNotesView(APIView):
                 {"detail": "Customer has no orders at this restaurant.", "code": "no_orders"},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        notes_text = (request.data.get("notes") or "").strip()
+        _raw_notes = request.data.get("notes")
+        if _raw_notes is not None and (
+                not isinstance(_raw_notes, str)
+                or _bad_view_text(_raw_notes, multiline=True)):
+            return Response(
+                {"detail": "notes must be plain text.",
+                 "code": "bad_notes"},
+                status=status.HTTP_400_BAD_REQUEST)
+        notes_text = (_raw_notes or "").strip()
         obj, _ = CustomerNote.objects.update_or_create(
             customer_id=customer_id,
             defaults={"notes": notes_text},
