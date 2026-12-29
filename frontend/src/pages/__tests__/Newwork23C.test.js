@@ -55,7 +55,7 @@ const CUSTOMERS = [
 
 function defaultGet(url) {
   if (url.includes("/owner/wallet/float/")) return Promise.resolve({ data: { float_balance: "842.50" } });
-  if (url.includes("/owner/wallet/shared/")) return Promise.resolve({ data: { enabled: true, settlement_balance_owed_to_owner: "120.00" } });
+  if (url.includes("/owner/wallet/shared/")) return Promise.resolve({ data: { enabled: true, wallet_real_money_enabled: true, settlement_balance_owed_to_owner: "120.00" } }); // licence ON: counter top-up pins; OFF hiding pinned in OwnerWallet.mount
   if (url.includes("/owner/customers/")) return Promise.resolve({ data: { customers: CUSTOMERS } });
   if (url.includes("/owner/wallet/history/")) return Promise.resolve({ data: { transactions: [] } });
   if (url.includes("/owner/z-report/")) return Promise.resolve({ data: {} });

@@ -296,7 +296,7 @@ describe("Wave F — OwnerWallet takings link (POS-UX-37)", () => {
   beforeEach(() => {
     localStorage.clear();
     setActivePinia(createPinia());
-    _routes = { "/owner/wallet/float/": { data: { float_balance: "250.00" } } };
+    _routes = { "/owner/wallet/float/": { data: { float_balance: "250.00" } }, "/owner/wallet/shared/": { data: { enabled: true, wallet_real_money_enabled: true } } }; // licence ON: float/takings pins; OFF hiding pinned in OwnerWallet.mount
     vi.clearAllMocks();
   });
   afterEach(() => {
