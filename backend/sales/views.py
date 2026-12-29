@@ -593,6 +593,29 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                 or ("." not in _host
                     and _host.casefold() != "localhost"):
             raise ValueError(f"{where}.image_url must be a valid URL.")
+        # Next118 A fresh: image host shape judged above, but
+        # a fake punycode label (xn--a, xn--abc, xn---a --
+        # not real IDNA punycode, the tenant-domain rule
+        # next112/113) stored verbatim pre-wipe. An xn--
+        # label must IDNA-decode to non-ASCII text and
+        # round-trip; sound punycode, localhost, /media/
+        # and blank lanes keep their pinned shapes.
+        for _label in _host.split("."):
+            if not _label.casefold().startswith("xn--"):
+                continue
+            try:
+                _decoded_label = _label.casefold().encode(
+                    "ascii").decode("idna")
+            except (UnicodeError, ValueError):
+                raise ValueError(
+                    f"{where}.image_url must be a valid URL.")
+            if not _decoded_label or not any(
+                    ord(_c) > 127 for _c in _decoded_label) \
+                    or _decoded_label.encode(
+                        "idna").decode("ascii") \
+                    != _label.casefold():
+                raise ValueError(
+                    f"{where}.image_url must be a valid URL.")
 
     def _bool(row, field, where):
         if field in row and not isinstance(row[field], bool):
