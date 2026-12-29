@@ -274,6 +274,16 @@ def _pagination_belt(request, *params):
 
 
 def _search_belt(request):
+    # Next121 A fresh: C0/DEL/C1 controls refuse at every
+    # sales text belt (next120) but invisible format / bidi
+    # controls (U+202A-202E, U+2066-2069, U+2060-2064,
+    # U+200B, U+2028/2029, U+FEFF) stored/searched verbatim,
+    # spoofing the displayed name/text (U+202E reverses what
+    # follows). They refuse like C0/DEL/C1 at all 15 sales/
+    # tenancy sites (header, search/source/audit, zone,
+    # signup, lead, image_url literal/decoded, domains,
+    # ledger q, manifest name). ZWNJ/ZWJ and LRM/RLM/ALM
+    # script marks keep their pinned lanes.
     # Next120 A fresh (next119 residual): sales C1-control
     # lanes judged C0/DEL only -- tenant-header text, the
     # search/source belts and the delivery-zone text below
@@ -289,7 +299,7 @@ def _search_belt(request):
     if _raw and (
             _raw != _raw.strip()
             or len(_raw) > 120
-            or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+            or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                    for _c in _raw)):
         return Response(
             {"detail": "Invalid search filter."},
@@ -532,7 +542,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         # keep their pinned shapes.
         if len(url) > 2000 or any(
                 ch.isspace() or ord(ch) < 32
-                or 127 <= ord(ch) <= 159 for ch in url):
+                or 127 <= ord(ch) <= 159 or ord(ch) == 0x200b or 0x2028 <= ord(ch) <= 0x202e or 0x2060 <= ord(ch) <= 0x2069 or ord(ch) == 0xfeff for ch in url):
             raise ValueError(f"{where}.image_url must be a valid URL.")
         # Next114 A fresh: the image_url authority was never
         # judged -- a userinfo URL (example.com@evil.com
@@ -564,7 +574,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
             # (%c2%80/%c2%85/%c2%9f) decoded past the
             # C0/DEL check above; decoded DEL/C1 refuse
             # too, sound escapes keep their pinned shape.
-            if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+            if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                    for _c in _decoded) or any(
                     _seg in (".", "..") for _seg in
                     _decoded.split("?", 1)[0].split("/")):
@@ -1003,7 +1013,7 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 raise ValueError(
                     f"Import payload 'tenant.{_field}' must be text.")
             if _field in _tenant_block and any(
-                    ord(_c) < 32 or 127 <= ord(_c) <= 159
+                    ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                     for _c in _tenant_block[_field]):
                 raise ValueError(
                     f"Import payload 'tenant.{_field}' must be plain text.")
@@ -1030,7 +1040,7 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 "Import payload 'tenant.domains' must be a list of text.")
         if "domains" in _tenant_block and (
                 any(not domain or any(
-                    _c.isspace() or ord(_c) < 32 or 127 <= ord(_c) <= 159
+                    _c.isspace() or ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                     for _c in domain)
                     for domain in _tenant_block["domains"])
                 or len(set(_tenant_block["domains"]))
@@ -1498,7 +1508,7 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
             if _source and (
                     _source != _source.strip()
                     or len(_source) > 100
-                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                            for _c in _source)):
                 raise DRFValidationError(
                     {"detail": "Invalid source filter."})
@@ -1902,7 +1912,7 @@ class AdminAuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         if search and (
                 search != search.strip()
                 or len(search) > 120
-                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                        for _c in search)):
             return Response({"detail": "Invalid search filter."}, status=status.HTTP_400_BAD_REQUEST)
         _belt = _pagination_belt(request, "page", "page_size")
@@ -2486,7 +2496,7 @@ class AdminTenantDeliveryView(APIView):
                 # Next97 A fresh: control characters stored in
                 # the customer-facing zone text unchecked.
                 if _zone is not None and any(
-                        ord(_c) < 32 or 127 <= ord(_c) <= 159
+                        ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
                         for _c in _zone):
                     return Response({"detail": "delivery_zone_description must be plain text.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
                 profile.delivery_zone_description = _zone or ""
