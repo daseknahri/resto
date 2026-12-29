@@ -274,6 +274,14 @@ def _pagination_belt(request, *params):
 
 
 def _search_belt(request):
+    # Next120 A fresh (next119 residual): sales C1-control
+    # lanes judged C0/DEL only -- tenant-header text, the
+    # search/source belts and the delivery-zone text below
+    # (plus signup names, lead serializer fields, ledger q
+    # and the manifest name fallback) let a C1 control
+    # (\x80-\x9f) store/search verbatim. DEL/C1 refuse
+    # like C0 at every sales text belt; exact non-ASCII
+    # text keeps its pinned shape.
     # Next98 B fresh: ?q= was strip-coerced / truncated
     # (FE trims its search inputs). Exact plain search
     # text only, refused before any query.
@@ -281,7 +289,7 @@ def _search_belt(request):
     if _raw and (
             _raw != _raw.strip()
             or len(_raw) > 120
-            or any(ord(_c) < 32 or ord(_c) == 127
+            or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                    for _c in _raw)):
         return Response(
             {"detail": "Invalid search filter."},
@@ -995,7 +1003,7 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 raise ValueError(
                     f"Import payload 'tenant.{_field}' must be text.")
             if _field in _tenant_block and any(
-                    ord(_c) < 32 or ord(_c) == 127
+                    ord(_c) < 32 or 127 <= ord(_c) <= 159
                     for _c in _tenant_block[_field]):
                 raise ValueError(
                     f"Import payload 'tenant.{_field}' must be plain text.")
@@ -1022,7 +1030,7 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                 "Import payload 'tenant.domains' must be a list of text.")
         if "domains" in _tenant_block and (
                 any(not domain or any(
-                    _c.isspace() or ord(_c) < 32 or ord(_c) == 127
+                    _c.isspace() or ord(_c) < 32 or 127 <= ord(_c) <= 159
                     for _c in domain)
                     for domain in _tenant_block["domains"])
                 or len(set(_tenant_block["domains"]))
@@ -1490,7 +1498,7 @@ class LeadViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Destroy
             if _source and (
                     _source != _source.strip()
                     or len(_source) > 100
-                    or any(ord(_c) < 32 or ord(_c) == 127
+                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                            for _c in _source)):
                 raise DRFValidationError(
                     {"detail": "Invalid source filter."})
@@ -1894,7 +1902,7 @@ class AdminAuditLogViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         if search and (
                 search != search.strip()
                 or len(search) > 120
-                or any(ord(_c) < 32 or ord(_c) == 127
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                        for _c in search)):
             return Response({"detail": "Invalid search filter."}, status=status.HTTP_400_BAD_REQUEST)
         _belt = _pagination_belt(request, "page", "page_size")
@@ -2478,7 +2486,7 @@ class AdminTenantDeliveryView(APIView):
                 # Next97 A fresh: control characters stored in
                 # the customer-facing zone text unchecked.
                 if _zone is not None and any(
-                        ord(_c) < 32 or ord(_c) == 127
+                        ord(_c) < 32 or 127 <= ord(_c) <= 159
                         for _c in _zone):
                     return Response({"detail": "delivery_zone_description must be plain text.", "code": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
                 profile.delivery_zone_description = _zone or ""

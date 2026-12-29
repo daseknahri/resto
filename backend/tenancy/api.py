@@ -928,7 +928,7 @@ class AppManifestView(APIView):
             restaurant_name = (
                 _name_text
                 if _name_text and len(_name_text) <= 200
-                and not any(ord(_c) < 32 or ord(_c) == 127
+                and not any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                             for _c in _name_text)
                 else "Restaurant")
             # Next94 A (next93 residual): short_name was
