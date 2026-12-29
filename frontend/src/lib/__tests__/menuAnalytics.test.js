@@ -39,6 +39,26 @@ describe("deriveMenuAnalytics — menu-only renewal proof", () => {
     }
   });
 
+  it("impossible handoff rate renders null, never over 100%", () => {
+    const kpis = deriveMenuAnalytics({
+      counts: { menu_view: 10, order_handoff_click: 25 },
+    });
+    expect(kpis.handoffRatePct).toBeNull();
+    const noViews = deriveMenuAnalytics({
+      counts: { menu_view: 0, order_handoff_click: 3 },
+    });
+    expect(noViews.handoffRatePct).toBeNull();
+  });
+
+  it("dish-only activity is activity; top dish slug reads as words", () => {
+    const kpis = deriveMenuAnalytics({
+      counts: { dish_view: 5 },
+      top_dishes: [{ dish_slug: "couscous-royal", count: 3 }],
+    });
+    expect(kpis.hasActivity).toBe(true);
+    expect(kpis.topDishes[0].label).toBe("couscous royal");
+  });
+
   it("ignores negative/garbage counts (privacy-safe aggregates only)", () => {
     const kpis = deriveMenuAnalytics({
       counts: { menu_view: -5, order_handoff_click: "x", dish_view: null },

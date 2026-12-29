@@ -68,7 +68,7 @@
         </div>
         <div class="ui-panel space-y-1 p-4">
           <p class="ui-stat-label">{{ t("menuAnalytics.handoffRate") }}</p>
-          <p class="text-2xl font-bold tabular-nums text-white">{{ kpis.handoffRatePct }}%</p>
+          <p class="text-2xl font-bold tabular-nums text-white">{{ kpis.handoffRatePct === null ? "—" : `${kpis.handoffRatePct}%` }}</p>
           <p class="ui-subtle text-[11px]">{{ t("menuAnalytics.handoffRateHint") }}</p>
         </div>
         <div class="ui-panel space-y-1 p-4">
@@ -101,7 +101,7 @@
         <h3 id="menu-analytics-top" class="text-sm font-semibold text-white">{{ t("menuAnalytics.topDishes") }}</h3>
         <ol class="space-y-2">
           <li v-for="(dish, i) in kpis.topDishes" :key="dish.dish_slug" class="flex items-center justify-between gap-3 text-sm">
-            <span class="min-w-0 truncate text-slate-200">{{ i + 1 }}. {{ dish.dish_slug }}</span>
+            <span class="min-w-0 truncate text-slate-200">{{ i + 1 }}. {{ dish.label || dish.dish_slug }}</span>
             <span class="shrink-0 tabular-nums text-slate-400">{{ dish.count }}</span>
           </li>
         </ol>

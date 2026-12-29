@@ -73,7 +73,13 @@ vi.mock("../../composables/useI18n", () => ({
 let _routes = {};
 const _match = (url) => {
   const hit = Object.keys(_routes).find((frag) => url.includes(frag));
-  return hit ? _routes[hit] : { data: {} };
+  if (hit) return _routes[hit];
+  // Default: wallet licence ON so the legacy money sections render;
+  // the OFF test overrides this route explicitly.
+  if (url.includes("/owner/wallet/shared/")) {
+    return { data: { enabled: true, wallet_real_money_enabled: true } };
+  }
+  return { data: {} };
 };
 vi.mock("../../lib/api", () => ({
   default: {
@@ -400,4 +406,20 @@ describe("OwnerWallet — G4b-F (B-41 search cap / top-up confirm / amount)", ()
       expect.objectContaining({ customer_id: 5, amount: "25.50" })
     );
   });
+  it("wallet licence OFF hides dead money sections, keeps the notice", async () => {
+    _routes = {
+      "/owner/wallet/shared/": {
+        data: { enabled: false, wallet_real_money_enabled: false },
+      },
+    };
+    wrapper = mountWallet();
+    await flushPromises();
+    const text = wrapper.text();
+    expect(text).toContain("customerAccount.walletUnavailableTitle");
+    expect(text).not.toContain("ownerWallet.floatTitle");
+    expect(text).not.toContain("ownerWallet.searchTitle");
+    expect(text).not.toContain("ownerWallet.scanTitle");
+    expect(text).not.toContain("ownerWallet.driverCashoutTitle");
+  });
+
 });

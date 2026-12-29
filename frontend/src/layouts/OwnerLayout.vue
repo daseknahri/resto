@@ -260,6 +260,10 @@
                         <AppIcon name="user" class="owner-settings-item-icon" />
                         <span>{{ t("ownerLayout.staff") }}</span>
                       </RouterLink>
+                      <RouterLink class="owner-settings-item" role="menuitem" :to="{ name: 'owner-menu-pro' }" @click="closeSettingsMenu">
+                        <AppIcon name="check-circle" class="owner-settings-item-icon" />
+                        <span>{{ t("menuPro.openHub") }}</span>
+                      </RouterLink>
                       <RouterLink class="owner-settings-item" role="menuitem" :to="{ name: 'owner-profile' }" @click="closeSettingsMenu">
                         <AppIcon name="settings" class="owner-settings-item-icon" />
                         <span>{{ t("common.profile") }}</span>

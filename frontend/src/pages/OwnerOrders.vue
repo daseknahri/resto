@@ -1148,7 +1148,7 @@
           <p class="text-slate-400">{{ t("ownerOrders.correctMethodHint") }}</p>
           <div class="flex flex-wrap gap-2">
             <button
-              v-for="method in ['cash', 'wallet']"
+              v-for="method in correctMethodOptions"
               :key="method"
               type="button"
               class="ui-touch-target min-h-[44px] rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400/60"
@@ -1158,7 +1158,7 @@
                 : 'border-slate-700 text-slate-300 hover:border-slate-500'"
               @click="correctMethodPanel.newMethod = method"
             >
-              {{ method === 'cash' ? t("ownerOrders.methodCash") : t("ownerOrders.methodWallet") }}
+              {{ method === 'cash' ? t("ownerOrders.methodCash") : method === 'card' ? t("dailyReady.methodCard") : t("ownerOrders.methodWallet") }}
             </button>
           </div>
           <div class="flex gap-2">
@@ -2767,9 +2767,15 @@ const openCorrectMethod = (o, p) => {
     orderId: o.id,
     paymentId: p.id,
     currentMethod: p.method,
-    newMethod: p.method === "cash" ? "wallet" : "cash",
+    // BE refuses cash/card -> wallet (no wallet money moved); the only
+    // valid targets are the other tender, or cash/card from wallet.
+    newMethod: p.method === "cash" ? "card" : "cash",
   };
 };
+
+// Wallet is never a correction target (BE rejects cash/card -> wallet);
+// wallet rows correct to cash/card, tender rows correct between tenders.
+const correctMethodOptions = ["cash", "card"];
 
 const submitCorrectMethod = async () => {
   const panel = correctMethodPanel.value;
