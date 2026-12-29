@@ -433,7 +433,8 @@ def _coerce_payload_list(value, *, field_name: str):
 _I18N_LOCALE_RE = re.compile(r"^[a-z]{2}(?:-[a-z]{2})?$")
 
 
-def _coerce_i18n_dict(value, *, field_name: str, max_length: int):
+def _coerce_i18n_dict(value, *, field_name: str, max_length: int,
+                      multiline=False):
     if value in (None, ""):
         return {}
     if not isinstance(value, dict):
@@ -447,6 +448,20 @@ def _coerce_i18n_dict(value, *, field_name: str, max_length: int):
         # "['x']" and was stored as the translated name.
         if raw_text is not None and not isinstance(raw_text, str):
             raise ValueError(f"'{field_name}' values must be text.")
+        # Next124 A fresh: i18n text judged type/length only --
+        # control/invisible text imported verbatim pre-wipe
+        # (the menu serializer i18n belt, next122 C, refuses
+        # it). Description translations keep newline/tab;
+        # ZWNJ/ZWJ + LRM/RLM/ALM marks stay allowed.
+        if isinstance(raw_text, str) and any(
+                not (multiline and _c in "\n\t")
+                and (ord(_c) < 32 or 127 <= ord(_c) <= 159
+                     or ord(_c) == 0x200b
+                     or 0x2028 <= ord(_c) <= 0x202e
+                     or 0x2060 <= ord(_c) <= 0x2069
+                     or ord(_c) == 0xfeff) for _c in raw_text):
+            raise ValueError(
+                f"'{field_name}' values must be plain text.")
         text = (raw_text or "").strip()
         if not text:
             continue
@@ -485,10 +500,26 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
     from decimal import Decimal, InvalidOperation
     from urllib.parse import urlparse
 
-    def _text(row, field, where):
+    def _text(row, field, where, multiline=False):
         value = row.get(field)
         if value is not None and not isinstance(value, str):
             raise ValueError(f"{where}.{field} must be text.")
+        # Next124 A fresh: category/dish/option/table name,
+        # description and label text judged type/length only
+        # -- control/invisible text imported verbatim
+        # pre-wipe and spoofed the public menu identity (the
+        # header/slug/image lanes and menu serializers
+        # already refuse it). Descriptions keep newline/tab;
+        # ZWNJ/ZWJ + LRM/RLM/ALM marks stay allowed.
+        if isinstance(value, str) and any(
+                not (multiline and _c in "\n\t")
+                and (ord(_c) < 32 or 127 <= ord(_c) <= 159
+                     or ord(_c) == 0x200b
+                     or 0x2028 <= ord(_c) <= 0x202e
+                     or 0x2060 <= ord(_c) <= 0x2069
+                     or ord(_c) == 0xfeff) for _c in value):
+            raise ValueError(
+                f"{where}.{field} must be plain text.")
 
     def _bounded_text(row, field, where, max_length, *, strip=False):
         # Next42 A fresh: overlong text was silently truncated at
@@ -819,9 +850,10 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
         if not isinstance(raw_category, dict):
             raise ValueError(f"{where} must be an object.")
         _unknown_row_keys(raw_category, _category_keys, where)
-        for field in ("name", "slug", "description", "image_url",
-                      "super_category"):
+        for field in ("slug", "image_url", "super_category"):
             _text(raw_category, field, where)
+        _text(raw_category, "name", where)
+        _text(raw_category, "description", where, multiline=True)
         _bounded_text(raw_category, "name", where, 150, strip=True)
         _bounded_text(raw_category, "description", where, 1000)
         _slug(raw_category, "slug", where, 160)
@@ -835,7 +867,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                           field_name=f"{where}.name_i18n", max_length=150)
         _coerce_i18n_dict(raw_category.get("description_i18n"),
                           field_name=f"{where}.description_i18n",
-                          max_length=1000)
+                          max_length=1000, multiline=True)
         # Next40 A fresh: dishes=False/0/"" read as [] via `or []`,
         # so the wipe imported an empty category instead of refusing.
         dishes = raw_category.get("dishes")
@@ -848,9 +880,10 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
             if not isinstance(raw_dish, dict):
                 raise ValueError(f"{dwhere} must be an object.")
             _unknown_row_keys(raw_dish, _dish_keys, dwhere)
-            for field in ("name", "slug", "description", "image_url",
-                          "currency"):
+            for field in ("slug", "image_url", "currency"):
                 _text(raw_dish, field, dwhere)
+            _text(raw_dish, "name", dwhere)
+            _text(raw_dish, "description", dwhere, multiline=True)
             _bounded_text(raw_dish, "name", dwhere, 200, strip=True)
             _bounded_text(raw_dish, "description", dwhere, 1500)
             _slug(raw_dish, "slug", dwhere, 210)
@@ -883,7 +916,7 @@ def _validate_settings_import_payload(categories_payload, table_links_payload,
                               max_length=200)
             _coerce_i18n_dict(raw_dish.get("description_i18n"),
                               field_name=f"{dwhere}.description_i18n",
-                              max_length=1500)
+                              max_length=1500, multiline=True)
             options = raw_dish.get("options")
             if options is None:
                 options = []
@@ -1260,7 +1293,7 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                         description_i18n=_coerce_i18n_dict(
                             raw_category.get("description_i18n"),
                             field_name=f"categories[{index - 1}].description_i18n",
-                            max_length=1000,
+                            max_length=1000, multiline=True,
                         ),
                         image_url=str(raw_category.get("image_url", "") or "")[:2000],
                         position=max(0, int(raw_category.get("position", index - 1) or 0)),
@@ -1294,7 +1327,7 @@ def _apply_tenant_settings_import(*, tenant, payload, commit: bool = True):
                             description_i18n=_coerce_i18n_dict(
                                 raw_dish.get("description_i18n"),
                                 field_name=f"categories[{index - 1}].dishes[{dish_index - 1}].description_i18n",
-                                max_length=1500,
+                                max_length=1500, multiline=True,
                             ),
                             price=raw_dish.get("price", "0"),
                             currency=(str(raw_dish.get("currency", "USD") or "USD").strip().upper() or "USD")[:8],
