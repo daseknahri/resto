@@ -198,7 +198,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
@@ -245,7 +245,7 @@ const historyHasOrder = ref(false);
 
 // Expose counts so the parent can pass them to the dish availability panel
 // without that panel having to fetch again.
-const emit = defineEmits(["loaded", "error"]);
+const emit = defineEmits(["loaded", "error", "checklist"]);
 
 // ── Amin 6-step checklist derived from local data + tenant profile ───────────
 const profile = computed(() => tenant.meta?.profile || {});
@@ -409,6 +409,34 @@ const load = async () => {
     loading.value = false;
   }
 };
+
+// Simple-home summary (29 Dec 2026): OwnerHome shows ONE next action —
+// this checklist's next step while unsettled. Emit only after a real
+// load (never from the empty pre-load counts, which would flash a
+// false "add products" step at an established tenant), and re-emit
+// when the derivation moves (e.g. first order lands via the store).
+watch(
+  [checklist, loading, loadError],
+  () => {
+    if (loading.value || loadError.value) return;
+    const next = readinessItems.value.find((item) => item.isNext) || null;
+    emit("checklist", {
+      settled: setupSettled.value,
+      stepsLeft: stepsLeft.value,
+      score: readinessScore.value,
+      next: next
+        ? {
+            key: next.key,
+            to: next.to,
+            label: next.label,
+            body: next.body,
+            actionLabel: next.actionLabel,
+          }
+        : null,
+    });
+  },
+  { immediate: true }
+);
 
 onMounted(load);
 

@@ -4,6 +4,7 @@
       <p class="ui-section-kicker">{{ t("ownerTemplates.kicker") }}</p>
       <h2 class="ui-display text-xl font-semibold text-white sm:text-2xl">{{ t("ownerTemplates.title") }}</h2>
       <p class="ui-subtle text-sm">{{ t("ownerTemplates.subtitle") }}</p>
+      <p class="text-xs font-semibold text-[var(--color-secondary)]">{{ t("ownerTemplates.fittingHint") }}</p>
     </div>
 
     <TemplateGallery @applied="emit('next')" @update:applying="applying = $event" />

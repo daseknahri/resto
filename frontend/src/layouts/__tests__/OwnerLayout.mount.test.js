@@ -321,7 +321,7 @@ describe("OwnerLayout — mount smoke (owner chrome crash guard)", () => {
     // gracePeriodWarning branch of the overdue-payment banner renders.
     expect(text).toContain("ownerLayout.gracePeriodWarning");
     // One pending order → pendingOrdersCount > 0 → the sr-only orders live region renders.
-    expect(text).toContain("ownerLayout.ordersBadgeLabel");
+    expect(text).toContain("confirmCentre.badgeLabel");
   });
 
   // ── (3) reservations badge: counts.new auto-surfaces in nav + dock ──────
@@ -360,5 +360,12 @@ describe("OwnerLayout — mount smoke (owner chrome crash guard)", () => {
     );
     expect(reservationCalls).toHaveLength(0);
     expect(wrapper.text()).not.toContain("ownerLayout.reservationsBadgeLabel");
+    // Simple home: P1 dock/nav leads with Home (dashboard), Menu,
+    // Analytics — Help is no longer a dock door (settings menu keeps it).
+    expect(wrapper.text()).toContain("ownerLayout.dashboard");
+    const dock = wrapper.find(".owner-bottom-dock");
+    expect(dock.exists()).toBe(true);
+    expect(dock.text()).toContain("ownerLayout.dashboard");
+    expect(dock.text()).not.toContain("ownerHelp.navLabel");
   });
 });

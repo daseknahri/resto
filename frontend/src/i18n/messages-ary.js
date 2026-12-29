@@ -590,6 +590,8 @@ ownerLayout: {
 },
 ownerHome: {
   setupNextStep: "الخطوة الجاية",
+  simpleTitle: "اليوم",
+  simplePrimaryLabel: "أهم الحوايج",
 },
 ownerSections: {
   kicker: "تنظيم الصالة",

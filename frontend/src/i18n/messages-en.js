@@ -1561,6 +1561,7 @@ ownerProfile: {
   sectionsNav: "Profile sections",
 },
 ownerTemplates: {
+  fittingHint: "3 taps: your kind of place, a starting template, confirm. Then we guide you step by step.",
   button: "Templates",
   kicker: "Quick start",
   title: "Start from a template",
@@ -4968,6 +4969,8 @@ ownerHome: {
   setupStepsLeft_one: "{count} step left",
   setupStepsLeft_other: "{count} steps left",
   setupNextStep: "Next step",
+  simpleTitle: "Today",
+  simplePrimaryLabel: "Main actions",
   updating: "Updating revenue data",
   peakHoursByHourAriaLabel: "Bar chart of orders by hour; amber = morning 6-11, green = lunch 12-14, violet = evening 18-22, grey = other hours",
   peakHoursByDayAriaLabel: "Bar chart of orders by day of week; taller bars indicate busier days",

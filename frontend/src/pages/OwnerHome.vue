@@ -1,58 +1,46 @@
 <template>
   <section class="space-y-3 pb-24 sm:pb-6">
-
-    <!-- ── SETUP NUDGE — shown until the menu is published ─────────────── -->
-    <article v-if="!published" class="ui-command-deck ui-reveal p-4 sm:p-5" style="--ui-delay: 0ms">
-      <div class="flex items-start gap-3.5">
-        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
-          <svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5">
-            <path fill-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
-          </svg>
-        </div>
-        <div class="min-w-0 flex-1">
-          <p class="text-sm font-semibold text-slate-100">{{ t('ownerHome.setupIncompleteTitle') }}</p>
-          <p class="mt-0.5 text-xs text-slate-400">{{ t('ownerHome.setupIncompleteBody') }}</p>
-        </div>
-        <RouterLink
-          :to="{ name: 'onboarding' }"
-          class="ui-btn-primary shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-        >
-          {{ t('ownerHome.setupContinue') }}
-          <AppIcon name="arrowRight" class="h-3.5 w-3.5 rtl:scale-x-[-1]" aria-hidden="true" />
-        </RouterLink>
-      </div>
-    </article>
-
-    <!-- ── CRITICAL SECTION: renders on first paint from cached store data ──── -->
+    <!-- Simple home (29 Dec 2026): greeting/status + ONE next action,
+         setup checklist only until settled, today + live orders for
+         the daily owner, 4 primary cards, everything else grouped
+         secondary below. P1 lands here too (menu-only guard lifted
+         for owner-home; POS-only fetches/sections stay off-plan). -->
     <article class="ui-workspace-stage ui-reveal space-y-4 p-4 sm:p-5">
-
       <!-- Header row -->
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div class="space-y-1.5">
           <p class="ui-kicker">{{ t("ownerHome.kicker") }}</p>
-          <h1 class="ui-page-title ui-display text-[1.5rem] leading-tight tracking-tight sm:text-[2.1rem]">{{ t("ownerHome.title") }}</h1>
+          <h1 class="ui-page-title ui-display text-[1.5rem] leading-tight tracking-tight sm:text-[2.1rem]">{{ t("ownerHome.simpleTitle") }}</h1>
         </div>
         <div class="ui-scroll-row mt-0.5">
           <span class="ui-chip-strong">{{ published ? t("ownerHome.published") : t("ownerHome.draft") }}</span>
           <span class="ui-chip">{{ planModeLabel }}</span>
-          <!-- Focus mode: surface the single most-important next action for a solo owner -->
-          <button
-            type="button"
-            class="ui-chip ui-press inline-flex items-center gap-1 transition-colors"
-            :class="focusMode ? 'border-[var(--color-secondary)]/60 bg-[var(--color-secondary)]/10 text-[var(--color-secondary)]' : ''"
-            :aria-pressed="focusMode"
-            :title="t('ownerHome.focusHint')"
-            @click="toggleFocusMode"
-          >
-            <span aria-hidden="true">🎯</span>
-            {{ focusMode ? t('ownerHome.focusOn') : t('ownerHome.focusOff') }}
-          </button>
         </div>
       </div>
 
-      <!-- ── FOCUS MODE: one prominent next-action card for the solo owner ──── -->
+
+      <!-- ONE next action: the setup checklist step while setup is
+           unsettled (first time, guided), otherwise the operational
+           next action (daily: pending order / sold-out / all clear).
+           Never both, never a toggle to find it. -->
+      <article
+        v-if="setupNext"
+        class="rounded-2xl border border-[var(--color-secondary)]/40 bg-[var(--color-secondary)]/10 p-4"
+        data-testid="owner-home-next-setup"
+      >
+        <p class="ui-kicker">{{ t("ownerHome.setupNextStep") }}</p>
+        <p class="mt-1 text-base font-semibold text-white">{{ setupNext.label }}</p>
+        <p v-if="setupNext.body" class="mt-0.5 text-sm text-slate-400">{{ setupNext.body }}</p>
+        <RouterLink
+          :to="setupNext.to"
+          class="ui-btn-primary ui-press mt-3 inline-flex min-h-[44px] items-center gap-1.5 px-4 py-2 text-sm"
+        >
+          {{ setupNext.actionLabel }}
+          <AppIcon name="arrowRight" class="h-3.5 w-3.5 rtl:scale-x-[-1]" aria-hidden="true" />
+        </RouterLink>
+      </article>
       <OwnerNextAction
-        v-if="focusMode"
+        v-else
         :orders="focusOrders"
         :sold-out-count="soldOutCount"
         :menu-published="profile.is_menu_published"
@@ -60,16 +48,16 @@
         @act="handleNextAction"
         @skip="skipNextAction"
       />
+    </article>
 
-      <!-- Opt-out link: shown only in focus mode so the owner can reveal the full dashboard -->
-      <div v-if="focusMode" class="flex justify-start">
-        <button
-          type="button"
-          class="ui-press inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-300 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-500 rounded"
-          @click="toggleFocusMode"
-        >{{ t('ownerHome.focusDefaultOptOut') }}</button>
-      </div>
+    <!-- Setup checklist: guided first time, disappears when settled
+         (the component hides itself; it stays mounted only to feed
+         dish data upward). Daily owners never see setup again. -->
+    <div class="ui-reveal" style="--ui-delay: 40ms">
+      <OwnerDashboardReadiness ref="readinessRef" @loaded="onReadinessLoaded" @checklist="onChecklist" />
+    </div>
 
+    <article class="ui-workspace-stage ui-reveal space-y-4 p-4 sm:p-5">
       <!-- Open / Closed — the first thing an owner checks: are we taking orders? -->
       <div
         class="flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 transition-colors"
@@ -104,6 +92,279 @@
         </button>
       </div>
 
+
+      <template v-if="!isMenuOnly">
+      <!-- Today's snapshot — realized figures from the /owner/dashboard/ aggregate ─ -->
+      <!-- Skeleton until the aggregate loads, so we never flash a stale/zero figure -->
+      <div v-if="revenueSummaryLoading" class="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-slate-800 bg-slate-800/70 sm:grid-cols-4" aria-hidden="true">
+        <div v-for="i in 4" :key="i" class="animate-pulse space-y-2.5 bg-slate-950/60 px-4 py-3.5">
+          <div class="h-2.5 w-16 rounded bg-slate-700/60" />
+          <div class="h-7 w-20 rounded-lg bg-slate-700/40" />
+        </div>
+      </div>
+
+      <!-- B-03: a failed /owner/dashboard/ shows Retry instead of a false
+           0 / MAD 0 day (same tileError button as the ratings/reservations
+           tiles). The v-else strip below is unchanged, so a genuinely empty
+           day still renders exactly as before. -->
+      <button
+        v-else-if="revenueSummaryError"
+        type="button"
+        class="flex w-full items-center gap-2.5 rounded-2xl border border-red-500/25 bg-red-500/5 px-4 py-3 text-start transition hover:bg-red-500/10"
+        @click="fetchDashboardSummary"
+      >
+        <AppIcon name="info" class="h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+        <span class="text-xs font-semibold text-red-300">{{ t('ownerHome.tileError') }}</span>
+      </button>
+
+      <!-- Today's snapshot — unified stat strip with hairline dividers -->
+      <div v-else class="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-slate-800 bg-slate-800/70 sm:grid-cols-4" role="region" :aria-label="t('ownerHome.todayOrders')">
+        <!-- Today's orders -->
+        <div class="space-y-1.5 bg-slate-950/60 px-4 py-3.5">
+          <p class="ui-stat-label">{{ t("ownerHome.todayOrders") }}</p>
+          <div class="flex items-end gap-1.5">
+            <p class="ui-stat-value text-slate-100">{{ todayStats.count }}</p>
+            <span
+              v-if="yesterdayStats.count > 0"
+              class="mb-1.5 text-[10px] tabular-nums"
+              :class="todayStats.count >= yesterdayStats.count ? 'text-emerald-500' : 'text-slate-500'"
+            >{{ todayStats.count >= yesterdayStats.count ? '+' : '' }}{{ todayStats.count - yesterdayStats.count }}</span>
+          </div>
+        </div>
+
+        <!-- Today's revenue -->
+        <div class="space-y-1.5 bg-slate-950/60 px-4 py-3.5">
+          <p class="ui-stat-label">{{ t("ownerHome.todayRevenue") }}</p>
+          <div class="flex items-end gap-1.5">
+            <p class="ui-stat-value text-[var(--color-secondary)]">{{ todayStats.revenue }}</p>
+            <span
+              v-if="yesterdayStats.revenue > 0"
+              class="mb-1.5 text-[10px] tabular-nums"
+              :class="todayStats.revenueRaw >= yesterdayStats.revenue ? 'text-emerald-500' : 'text-slate-500'"
+            >{{ todayStats.revenueRaw >= yesterdayStats.revenue ? '+' : '' }}{{ Math.round((todayStats.revenueRaw - yesterdayStats.revenue) / yesterdayStats.revenue * 100) }}%</span>
+          </div>
+          <p v-if="todayStats.cashLabel !== null" class="text-[10px] tabular-nums text-slate-400">{{ t("ownerHome.todayCashCollected") }} {{ todayStats.cashLabel }} · {{ t("ownerHome.todayWalletCollected") }} {{ todayStats.walletLabel }}</p>
+        </div>
+
+        <!-- Avg ticket today -->
+        <div class="space-y-1.5 bg-slate-950/60 px-4 py-3.5">
+          <p class="ui-stat-label">{{ t("ownerHome.kpiAvgTicket") }}</p>
+          <p class="ui-stat-value text-slate-100">{{ avgTicketLabel }}</p>
+        </div>
+
+        <!-- Pending orders — tinted + clickable when there's a queue -->
+        <RouterLink
+          v-if="todayStats.pending > 0"
+          :to="{ name: 'owner-orders' }"
+          class="group space-y-1.5 bg-amber-500/10 px-4 py-3.5 transition-colors hover:bg-amber-500/18 focus-visible:outline-none focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-amber-400/50"
+          :aria-label="`${t('ownerOrders.todayPending')}: ${todayStats.pending}`"
+        >
+          <p class="ui-stat-label flex items-center gap-1">
+            {{ t("ownerOrders.todayPending") }}
+            <AppIcon name="chevronRight" class="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-60 rtl:scale-x-[-1]" aria-hidden="true" />
+          </p>
+          <p class="ui-stat-value text-amber-400">{{ todayStats.pending }}</p>
+          <p v-if="oldestPendingMinutes !== null" class="mt-0.5 text-[10px] tabular-nums text-amber-300/60">
+            {{ t('ownerHome.oldestPending', { min: oldestPendingMinutes }) }}
+          </p>
+        </RouterLink>
+        <div v-else class="space-y-1 bg-slate-950/60 px-4 py-3.5">
+          <p class="ui-stat-label">{{ t("ownerOrders.todayPending") }}</p>
+          <p class="ui-stat-value text-slate-100">0</p>
+          <p class="text-[10px] text-emerald-400/70">{{ t("ownerHome.allClear") }}</p>
+        </div>
+      </div>
+
+      </template>
+
+      <!-- 4 primary cards max (deriveOwnerHome): the daily doors.
+           Everything else is grouped below, collapsed unless it
+           needs the owner today. -->
+      <nav class="grid grid-cols-2 gap-2" :aria-label="t('ownerHome.simplePrimaryLabel')" data-testid="owner-home-primary">
+        <RouterLink
+          v-for="card in primaryCards"
+          :key="card.key"
+          :to="card.to"
+          class="ui-press relative flex min-h-[64px] items-center gap-2.5 rounded-2xl border border-slate-800 bg-slate-950/40 px-3.5 py-3 text-sm font-semibold text-slate-100 transition hover:border-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/50"
+          :data-testid="`owner-home-card-${card.key}`"
+        >
+          <AppIcon :name="card.icon" class="h-5 w-5 shrink-0 text-[var(--color-secondary)]" aria-hidden="true" />
+          <span class="min-w-0">{{ card.label }}</span>
+          <span
+            v-if="card.badge > 0"
+            class="absolute end-2 top-2 rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-black tabular-nums"
+            aria-hidden="true"
+          >{{ card.badge }}</span>
+        </RouterLink>
+      </nav>
+    </article>
+
+    <!-- ── LIVE ORDERS: from order store ───────────────────────────────────── -->
+    <article v-if="!isMenuOnly" class="ui-command-deck ui-reveal space-y-4 p-4 sm:p-5" style="--ui-delay: 80ms">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="space-y-0.5">
+          <p class="ui-kicker">{{ t("ownerHome.kicker") }}</p>
+          <h2 class="inline-flex items-center gap-2 text-base font-semibold tracking-tight text-white">
+            <AppIcon name="cart" class="owner-home-section-icon" aria-hidden="true" />
+            <span>{{ t("ownerHome.liveOrders") }}</span>
+            <span v-if="order.ordersLoading" class="ui-live-dot ms-0.5 bg-slate-500" aria-hidden="true" />
+          </h2>
+        </div>
+        <RouterLink :to="{ name: 'owner-orders' }" class="ui-btn-outline px-3 py-1.5 text-xs">
+          {{ t("ownerHome.viewAllOrders") }}
+        </RouterLink>
+      </div>
+
+      <!-- New-order flash banner -->
+      <Transition name="ui-fade">
+        <div
+          v-if="newOrderFlash"
+          class="flex items-center gap-2.5 rounded-xl border border-amber-500/50 bg-amber-500/12 px-4 py-2.5"
+          role="alert"
+          aria-live="assertive"
+        >
+          <span class="relative inline-flex shrink-0" aria-hidden="true">
+            <span class="animate-ping absolute inline-flex h-2 w-2 rounded-full bg-amber-400 opacity-70" />
+            <span class="relative inline-flex h-2 w-2 rounded-full bg-amber-400" />
+          </span>
+          <p class="flex-1 text-sm font-semibold text-amber-200">{{ t('ownerHome.newOrderArrived') }}</p>
+          <RouterLink :to="{ name: 'owner-orders' }" class="text-xs font-semibold text-amber-300 underline hover:no-underline">{{ t('ownerHome.viewAllOrders') }}</RouterLink>
+          <button type="button" class="shrink-0 rounded-full px-2 py-0.5 text-sm font-semibold text-amber-300/80 hover:bg-amber-500/20 hover:text-amber-200" :aria-label="t('common.dismiss')" @click="newOrderFlash = false">✕</button>
+        </div>
+      </Transition>
+
+      <!-- Status summary chips -->
+      <div class="flex flex-wrap gap-2" aria-live="polite" aria-atomic="true">
+        <div
+          class="flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 transition-colors"
+          :class="pendingOrders.length ? 'border-amber-500/60 bg-amber-500/10' : 'border-slate-700 bg-slate-900/40'"
+        >
+          <span class="text-xl font-bold tabular-nums" :class="pendingOrders.length ? 'text-amber-300' : 'text-slate-400'">{{ pendingOrders.length }}</span>
+          <span class="text-xs font-medium" :class="pendingOrders.length ? 'text-amber-200' : 'text-slate-500'">{{ t("ownerOrders.statusPending") }}</span>
+          <span v-if="pendingOrders.length" class="ui-live-dot bg-amber-400" aria-hidden="true" />
+        </div>
+        <div class="flex items-center gap-2.5 rounded-2xl border border-slate-700 bg-slate-900/40 px-3.5 py-2.5">
+          <span class="text-xl font-bold tabular-nums text-slate-300">{{ activeOrders.length }}</span>
+          <span class="text-xs font-medium text-slate-500">{{ t("ownerHome.inProgress") }}</span>
+        </div>
+        <div
+          v-if="!pendingOrders.length && !activeOrders.length && recentOrders.length"
+          class="flex items-center gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-3.5 py-2.5"
+        >
+          <AppIcon name="check" class="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+          <span class="text-xs font-medium text-emerald-300/70">{{ t("ownerHome.allClear") }}</span>
+        </div>
+      </div>
+
+      <!-- Upcoming / advance orders strip — scheduled or near-due pre-orders so a
+           pre-ordered lunch isn't invisible until it's late. -->
+      <div v-if="upcoming.length" class="space-y-2">
+        <p class="ui-kicker inline-flex items-center gap-1.5">
+          <span aria-hidden="true">🗓️</span>{{ t("ownerHome.upcomingTitle") }}
+        </p>
+        <div
+          v-for="o in upcoming"
+          :key="o.id"
+          class="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs transition-colors"
+          :class="upcomingMinutes(o) <= 0
+            ? 'border-violet-500/50 bg-violet-500/10'
+            : 'border-slate-700 bg-slate-950/40'"
+        >
+          <div class="flex min-w-0 items-center gap-2.5">
+            <span class="font-mono font-bold tabular-nums text-slate-100">{{ o.order_number }}</span>
+            <span v-if="o.fulfillment_type" class="hidden text-slate-400 sm:inline">{{ fulfillmentLabel(o) }}</span>
+            <span
+              class="rounded-full px-2 py-0.5 text-[10px] font-bold"
+              :class="upcomingMinutes(o) <= 0
+                ? 'bg-violet-500/25 text-violet-200'
+                : upcomingMinutes(o) <= 30
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : 'bg-slate-700/70 text-slate-300'"
+            >
+              <span aria-hidden="true">⏱</span>
+              {{ upcomingMinutes(o) <= 0
+                ? t('ownerHome.upcomingDueNow')
+                : t('ownerHome.upcomingFiresIn', { min: upcomingMinutes(o) }) }}
+            </span>
+          </div>
+          <button
+            v-if="o.status === 'scheduled'"
+            type="button"
+            class="ui-press shrink-0 rounded-full border border-[var(--color-secondary)]/50 bg-[var(--color-secondary)]/10 px-3 py-1 text-[11px] font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-secondary)]/20 disabled:opacity-50"
+            :disabled="releasingId === o.id"
+            @click="releaseUpcoming(o)"
+          >
+            {{ releasingId === o.id ? t('common.loading') : t('ownerHome.upcomingStartNow') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Recent orders list -->
+      <div v-if="recentOrders.length" class="space-y-2">
+        <p class="ui-kicker">{{ t("ownerHome.recentOrdersList") }}</p>
+        <RouterLink
+          v-for="(o, index) in recentOrders"
+          :key="o.id"
+          :to="{ name: 'owner-orders', query: { q: o.order_number } }"
+          class="ui-reveal flex items-center justify-between gap-3 rounded-xl border bg-slate-950/40 px-3.5 py-2.5 text-xs transition-colors hover:bg-slate-900/60"
+          :class="isUrgentOrder(o)
+            ? 'border-red-500/50 bg-red-500/5 hover:border-red-500/70'
+            : ['pending','confirmed','preparing','ready'].includes(o.status)
+              ? 'border-slate-700 hover:border-slate-600'
+              : 'border-slate-800 hover:border-slate-700'"
+          :style="{ '--ui-delay': `${Math.min(index, 9) * 28}ms` }"
+          :title="isUrgentOrder(o) ? t('ownerHome.orderUrgentTitle', { min: Math.round((Date.now() - new Date(o.created_at).getTime()) / 60000) }) : undefined"
+        >
+          <div class="flex min-w-0 items-center gap-2.5">
+            <span class="font-mono font-bold tabular-nums" :class="isUrgentOrder(o) ? 'text-red-300' : 'text-slate-100'">{{ o.order_number }}</span>
+            <span class="rounded-full px-2 py-0.5 font-semibold" :class="orderStatusClass(o.status)">{{ orderStatusLabel(o.status) }}</span>
+            <span v-if="o.fulfillment_type" class="hidden text-slate-400 sm:inline">{{ fulfillmentLabel(o) }}</span>
+            <!-- Urgency dot — shown when order is overdue -->
+            <span v-if="isUrgentOrder(o)" class="ui-live-dot bg-red-400" aria-hidden="true" />
+          </div>
+          <div class="flex shrink-0 items-center gap-3 tabular-nums">
+            <span class="font-semibold text-[var(--color-secondary)]">{{ formatOrderTotal(o) }}</span>
+            <span :class="isUrgentOrder(o) ? 'font-semibold text-red-400' : 'text-slate-500'">{{ formatTimeAgo(o.created_at) }}</span>
+          </div>
+        </RouterLink>
+      </div>
+      <div v-else-if="!order.ordersLoading" class="ui-empty-state text-center space-y-2.5">
+        <p class="text-sm font-semibold text-slate-100">{{ t("ownerHome.noOrdersYet") }}</p>
+        <p class="text-xs text-slate-500">{{ t("ownerHome.openToggleHint") }}</p>
+        <!-- Heavy24 D: sharing before publish sends the first client
+             to a dead menu; until published the next step is setup. -->
+        <button
+          v-if="published"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/60 bg-slate-800/50 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:text-slate-100"
+          @click="copyMenuUrl"
+        >
+          <AppIcon name="link" class="h-3 w-3 shrink-0" aria-hidden="true" />
+          {{ copied ? t("ownerHome.menuUrlCopied") : t("ownerHome.noOrdersShareHint") }}
+        </button>
+        <RouterLink
+          v-else
+          :to="{ name: 'onboarding' }"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/60 bg-slate-800/50 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:text-slate-100"
+        >
+          {{ t("ownerHome.setupContinue") }}
+        </RouterLink>
+      </div>
+    </article>
+
+
+    <!-- Grouped secondary: operations. Collapsed unless auto-surfaced
+         (something inside needs the owner today). Routes preserved. -->
+    <details
+      v-if="!isMenuOnly"
+      class="ui-command-deck ui-reveal p-4 sm:p-5"
+      :open="homeGroup('operations').autoOpen || undefined"
+      data-testid="owner-home-group-operations"
+    >
+      <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-3 text-base font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/50">
+        <span>{{ t('ownerLayout.groupOperations') }}</span>
+          <span v-if="soldOutCount > 0" class="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-black tabular-nums" aria-hidden="true">{{ soldOutCount }}</span>
+      </summary>
+      <div class="mt-3 space-y-3">
       <!-- Quick operational toggles — accepting delivery + menu availability ──── -->
       <div class="grid gap-2 sm:grid-cols-2">
         <!-- Accepting delivery orders -->
@@ -292,87 +553,36 @@
         </div>
       </div>
 
-      <!-- Today's snapshot — realized figures from the /owner/dashboard/ aggregate ─ -->
-      <!-- Skeleton until the aggregate loads, so we never flash a stale/zero figure -->
-      <div v-if="revenueSummaryLoading" class="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-slate-800 bg-slate-800/70 sm:grid-cols-4" aria-hidden="true">
-        <div v-for="i in 4" :key="i" class="animate-pulse space-y-2.5 bg-slate-950/60 px-4 py-3.5">
-          <div class="h-2.5 w-16 rounded bg-slate-700/60" />
-          <div class="h-7 w-20 rounded-lg bg-slate-700/40" />
-        </div>
+      <!-- Alerts strip — shown below KPIs, above ratings -->
+      <OwnerDashboardAlerts
+        :sold-out-count="soldOutCount"
+        :ratings-summary="ratingsSummary"
+        @reset-complete="soldOutCount = 0"
+      />
+
+      <!-- Dish availability — pre-seeded with data from readiness to skip double-fetch -->
+      <OwnerDashboardDishPanel
+        ref="dishPanelRef"
+        :initial-sold-out-count="soldOutCount"
+        :preloaded-dishes="preloadedDishesData"
+      />
+
       </div>
+    </details>
 
-      <!-- B-03: a failed /owner/dashboard/ shows Retry instead of a false
-           0 / MAD 0 day (same tileError button as the ratings/reservations
-           tiles). The v-else strip below is unchanged, so a genuinely empty
-           day still renders exactly as before. -->
-      <button
-        v-else-if="revenueSummaryError"
-        type="button"
-        class="flex w-full items-center gap-2.5 rounded-2xl border border-red-500/25 bg-red-500/5 px-4 py-3 text-start transition hover:bg-red-500/10"
-        @click="fetchDashboardSummary"
-      >
-        <AppIcon name="info" class="h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
-        <span class="text-xs font-semibold text-red-300">{{ t('ownerHome.tileError') }}</span>
-      </button>
-
-      <!-- Today's snapshot — unified stat strip with hairline dividers -->
-      <div v-else class="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-slate-800 bg-slate-800/70 sm:grid-cols-4" role="region" :aria-label="t('ownerHome.todayOrders')">
-        <!-- Today's orders -->
-        <div class="space-y-1.5 bg-slate-950/60 px-4 py-3.5">
-          <p class="ui-stat-label">{{ t("ownerHome.todayOrders") }}</p>
-          <div class="flex items-end gap-1.5">
-            <p class="ui-stat-value text-slate-100">{{ todayStats.count }}</p>
-            <span
-              v-if="yesterdayStats.count > 0"
-              class="mb-1.5 text-[10px] tabular-nums"
-              :class="todayStats.count >= yesterdayStats.count ? 'text-emerald-500' : 'text-slate-500'"
-            >{{ todayStats.count >= yesterdayStats.count ? '+' : '' }}{{ todayStats.count - yesterdayStats.count }}</span>
-          </div>
-        </div>
-
-        <!-- Today's revenue -->
-        <div class="space-y-1.5 bg-slate-950/60 px-4 py-3.5">
-          <p class="ui-stat-label">{{ t("ownerHome.todayRevenue") }}</p>
-          <div class="flex items-end gap-1.5">
-            <p class="ui-stat-value text-[var(--color-secondary)]">{{ todayStats.revenue }}</p>
-            <span
-              v-if="yesterdayStats.revenue > 0"
-              class="mb-1.5 text-[10px] tabular-nums"
-              :class="todayStats.revenueRaw >= yesterdayStats.revenue ? 'text-emerald-500' : 'text-slate-500'"
-            >{{ todayStats.revenueRaw >= yesterdayStats.revenue ? '+' : '' }}{{ Math.round((todayStats.revenueRaw - yesterdayStats.revenue) / yesterdayStats.revenue * 100) }}%</span>
-          </div>
-          <p v-if="todayStats.cashLabel !== null" class="text-[10px] tabular-nums text-slate-400">{{ t("ownerHome.todayCashCollected") }} {{ todayStats.cashLabel }} · {{ t("ownerHome.todayWalletCollected") }} {{ todayStats.walletLabel }}</p>
-        </div>
-
-        <!-- Avg ticket today -->
-        <div class="space-y-1.5 bg-slate-950/60 px-4 py-3.5">
-          <p class="ui-stat-label">{{ t("ownerHome.kpiAvgTicket") }}</p>
-          <p class="ui-stat-value text-slate-100">{{ avgTicketLabel }}</p>
-        </div>
-
-        <!-- Pending orders — tinted + clickable when there's a queue -->
-        <RouterLink
-          v-if="todayStats.pending > 0"
-          :to="{ name: 'owner-orders' }"
-          class="group space-y-1.5 bg-amber-500/10 px-4 py-3.5 transition-colors hover:bg-amber-500/18 focus-visible:outline-none focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-amber-400/50"
-          :aria-label="`${t('ownerOrders.todayPending')}: ${todayStats.pending}`"
-        >
-          <p class="ui-stat-label flex items-center gap-1">
-            {{ t("ownerOrders.todayPending") }}
-            <AppIcon name="chevronRight" class="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-60 rtl:scale-x-[-1]" aria-hidden="true" />
-          </p>
-          <p class="ui-stat-value text-amber-400">{{ todayStats.pending }}</p>
-          <p v-if="oldestPendingMinutes !== null" class="mt-0.5 text-[10px] tabular-nums text-amber-300/60">
-            {{ t('ownerHome.oldestPending', { min: oldestPendingMinutes }) }}
-          </p>
-        </RouterLink>
-        <div v-else class="space-y-1 bg-slate-950/60 px-4 py-3.5">
-          <p class="ui-stat-label">{{ t("ownerOrders.todayPending") }}</p>
-          <p class="ui-stat-value text-slate-100">0</p>
-          <p class="text-[10px] text-emerald-400/70">{{ t("ownerHome.allClear") }}</p>
-        </div>
-      </div>
-
+    <!-- Grouped secondary: insights. Collapsed unless auto-surfaced
+         (something inside needs the owner today). Routes preserved. -->
+    <details
+      v-if="!isMenuOnly"
+      class="ui-command-deck ui-reveal p-4 sm:p-5"
+      :open="homeGroup('insights').autoOpen || undefined"
+      data-testid="owner-home-group-insights"
+    >
+      <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-3 text-base font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/50">
+        <span>{{ t('ownerLayout.groupReports') }}</span>
+          <span v-if="todayReservationsNew > 0" class="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-black tabular-nums" aria-hidden="true">{{ todayReservationsNew }}</span>
+      </summary>
+      <div class="mt-3 space-y-3">
       <!-- Marketplace commission (D-10) — the dashboard aggregate already
            ships revenue_summary.marketplace / .statement on every load; render
            them instead of throwing them away. 7-day window (days=7 fetch). -->
@@ -461,20 +671,6 @@
         <span class="shrink-0 text-xs font-semibold text-[var(--color-secondary)]/70 hover:text-[var(--color-secondary)]">{{ t('ownerHome.goalSet') }}</span>
       </button>
 
-      <!-- Alerts strip — shown below KPIs, above ratings -->
-      <OwnerDashboardAlerts
-        :sold-out-count="soldOutCount"
-        :ratings-summary="ratingsSummary"
-        @reset-complete="soldOutCount = 0"
-      />
-
-      <!-- Dish availability — pre-seeded with data from readiness to skip double-fetch -->
-      <OwnerDashboardDishPanel
-        ref="dishPanelRef"
-        :initial-sold-out-count="soldOutCount"
-        :preloaded-dishes="preloadedDishesData"
-      />
-
       <!-- Ratings strip — a passive metric, kept below the operational controls -->
       <template v-if="ratingsSummary">
         <RouterLink
@@ -551,6 +747,21 @@
       </button>
       <div v-else-if="todayReservations === null" class="h-11 animate-pulse rounded-2xl bg-slate-800/30" aria-hidden="true" />
 
+      </div>
+    </details>
+
+    <!-- Grouped secondary: more. Collapsed unless auto-surfaced
+         (something inside needs the owner today). Routes preserved. -->
+    <details
+      v-if="!isMenuOnly"
+      class="ui-command-deck ui-reveal p-4 sm:p-5"
+      :open="homeGroup('more').autoOpen || undefined"
+      data-testid="owner-home-group-more"
+    >
+      <summary class="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-3 text-base font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-secondary)]/50">
+        <span>{{ t('ownerHome.quickActions') }}</span>
+      </summary>
+      <div class="mt-3 space-y-3">
       <!-- Quick actions (Analytics lives in the top nav now, so it's not duplicated here) -->
       <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:gap-2.5">
         <RouterLink :to="{ name: 'owner-menu-builder' }" class="ui-btn-primary ui-press col-span-2 w-full gap-2 px-5 py-2.5 text-sm sm:w-auto">
@@ -596,165 +807,6 @@
           {{ t("zReport.navLabel") }}
         </RouterLink>
       </div>
-    </article>
-
-    <!-- ── READINESS: independent fetch for categories + dishes ─────────────── -->
-    <div class="ui-reveal" style="--ui-delay: 40ms">
-      <OwnerDashboardReadiness ref="readinessRef" @loaded="onReadinessLoaded" />
-    </div>
-
-    <!-- ── LIVE ORDERS: from order store ───────────────────────────────────── -->
-    <article class="ui-command-deck ui-reveal space-y-4 p-4 sm:p-5" style="--ui-delay: 80ms">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="space-y-0.5">
-          <p class="ui-kicker">{{ t("ownerHome.kicker") }}</p>
-          <h2 class="inline-flex items-center gap-2 text-base font-semibold tracking-tight text-white">
-            <AppIcon name="cart" class="owner-home-section-icon" aria-hidden="true" />
-            <span>{{ t("ownerHome.liveOrders") }}</span>
-            <span v-if="order.ordersLoading" class="ui-live-dot ms-0.5 bg-slate-500" aria-hidden="true" />
-          </h2>
-        </div>
-        <RouterLink :to="{ name: 'owner-orders' }" class="ui-btn-outline px-3 py-1.5 text-xs">
-          {{ t("ownerHome.viewAllOrders") }}
-        </RouterLink>
-      </div>
-
-      <!-- New-order flash banner -->
-      <Transition name="ui-fade">
-        <div
-          v-if="newOrderFlash"
-          class="flex items-center gap-2.5 rounded-xl border border-amber-500/50 bg-amber-500/12 px-4 py-2.5"
-          role="alert"
-          aria-live="assertive"
-        >
-          <span class="relative inline-flex shrink-0" aria-hidden="true">
-            <span class="animate-ping absolute inline-flex h-2 w-2 rounded-full bg-amber-400 opacity-70" />
-            <span class="relative inline-flex h-2 w-2 rounded-full bg-amber-400" />
-          </span>
-          <p class="flex-1 text-sm font-semibold text-amber-200">{{ t('ownerHome.newOrderArrived') }}</p>
-          <RouterLink :to="{ name: 'owner-orders' }" class="text-xs font-semibold text-amber-300 underline hover:no-underline">{{ t('ownerHome.viewAllOrders') }}</RouterLink>
-          <button type="button" class="shrink-0 rounded-full px-2 py-0.5 text-sm font-semibold text-amber-300/80 hover:bg-amber-500/20 hover:text-amber-200" :aria-label="t('common.dismiss')" @click="newOrderFlash = false">✕</button>
-        </div>
-      </Transition>
-
-      <!-- Status summary chips -->
-      <div class="flex flex-wrap gap-2" aria-live="polite" aria-atomic="true">
-        <div
-          class="flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 transition-colors"
-          :class="pendingOrders.length ? 'border-amber-500/60 bg-amber-500/10' : 'border-slate-700 bg-slate-900/40'"
-        >
-          <span class="text-xl font-bold tabular-nums" :class="pendingOrders.length ? 'text-amber-300' : 'text-slate-400'">{{ pendingOrders.length }}</span>
-          <span class="text-xs font-medium" :class="pendingOrders.length ? 'text-amber-200' : 'text-slate-500'">{{ t("ownerOrders.statusPending") }}</span>
-          <span v-if="pendingOrders.length" class="ui-live-dot bg-amber-400" aria-hidden="true" />
-        </div>
-        <div class="flex items-center gap-2.5 rounded-2xl border border-slate-700 bg-slate-900/40 px-3.5 py-2.5">
-          <span class="text-xl font-bold tabular-nums text-slate-300">{{ activeOrders.length }}</span>
-          <span class="text-xs font-medium text-slate-500">{{ t("ownerHome.inProgress") }}</span>
-        </div>
-        <div
-          v-if="!pendingOrders.length && !activeOrders.length && recentOrders.length"
-          class="flex items-center gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-3.5 py-2.5"
-        >
-          <AppIcon name="check" class="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-          <span class="text-xs font-medium text-emerald-300/70">{{ t("ownerHome.allClear") }}</span>
-        </div>
-      </div>
-
-      <!-- Upcoming / advance orders strip — scheduled or near-due pre-orders so a
-           pre-ordered lunch isn't invisible until it's late. -->
-      <div v-if="upcoming.length" class="space-y-2">
-        <p class="ui-kicker inline-flex items-center gap-1.5">
-          <span aria-hidden="true">🗓️</span>{{ t("ownerHome.upcomingTitle") }}
-        </p>
-        <div
-          v-for="o in upcoming"
-          :key="o.id"
-          class="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs transition-colors"
-          :class="upcomingMinutes(o) <= 0
-            ? 'border-violet-500/50 bg-violet-500/10'
-            : 'border-slate-700 bg-slate-950/40'"
-        >
-          <div class="flex min-w-0 items-center gap-2.5">
-            <span class="font-mono font-bold tabular-nums text-slate-100">{{ o.order_number }}</span>
-            <span v-if="o.fulfillment_type" class="hidden text-slate-400 sm:inline">{{ fulfillmentLabel(o) }}</span>
-            <span
-              class="rounded-full px-2 py-0.5 text-[10px] font-bold"
-              :class="upcomingMinutes(o) <= 0
-                ? 'bg-violet-500/25 text-violet-200'
-                : upcomingMinutes(o) <= 30
-                  ? 'bg-amber-500/20 text-amber-300'
-                  : 'bg-slate-700/70 text-slate-300'"
-            >
-              <span aria-hidden="true">⏱</span>
-              {{ upcomingMinutes(o) <= 0
-                ? t('ownerHome.upcomingDueNow')
-                : t('ownerHome.upcomingFiresIn', { min: upcomingMinutes(o) }) }}
-            </span>
-          </div>
-          <button
-            v-if="o.status === 'scheduled'"
-            type="button"
-            class="ui-press shrink-0 rounded-full border border-[var(--color-secondary)]/50 bg-[var(--color-secondary)]/10 px-3 py-1 text-[11px] font-semibold text-[var(--color-secondary)] transition-colors hover:bg-[var(--color-secondary)]/20 disabled:opacity-50"
-            :disabled="releasingId === o.id"
-            @click="releaseUpcoming(o)"
-          >
-            {{ releasingId === o.id ? t('common.loading') : t('ownerHome.upcomingStartNow') }}
-          </button>
-        </div>
-      </div>
-
-      <!-- Recent orders list -->
-      <div v-if="recentOrders.length" class="space-y-2">
-        <p class="ui-kicker">{{ t("ownerHome.recentOrdersList") }}</p>
-        <RouterLink
-          v-for="(o, index) in recentOrders"
-          :key="o.id"
-          :to="{ name: 'owner-orders', query: { q: o.order_number } }"
-          class="ui-reveal flex items-center justify-between gap-3 rounded-xl border bg-slate-950/40 px-3.5 py-2.5 text-xs transition-colors hover:bg-slate-900/60"
-          :class="isUrgentOrder(o)
-            ? 'border-red-500/50 bg-red-500/5 hover:border-red-500/70'
-            : ['pending','confirmed','preparing','ready'].includes(o.status)
-              ? 'border-slate-700 hover:border-slate-600'
-              : 'border-slate-800 hover:border-slate-700'"
-          :style="{ '--ui-delay': `${Math.min(index, 9) * 28}ms` }"
-          :title="isUrgentOrder(o) ? t('ownerHome.orderUrgentTitle', { min: Math.round((Date.now() - new Date(o.created_at).getTime()) / 60000) }) : undefined"
-        >
-          <div class="flex min-w-0 items-center gap-2.5">
-            <span class="font-mono font-bold tabular-nums" :class="isUrgentOrder(o) ? 'text-red-300' : 'text-slate-100'">{{ o.order_number }}</span>
-            <span class="rounded-full px-2 py-0.5 font-semibold" :class="orderStatusClass(o.status)">{{ orderStatusLabel(o.status) }}</span>
-            <span v-if="o.fulfillment_type" class="hidden text-slate-400 sm:inline">{{ fulfillmentLabel(o) }}</span>
-            <!-- Urgency dot — shown when order is overdue -->
-            <span v-if="isUrgentOrder(o)" class="ui-live-dot bg-red-400" aria-hidden="true" />
-          </div>
-          <div class="flex shrink-0 items-center gap-3 tabular-nums">
-            <span class="font-semibold text-[var(--color-secondary)]">{{ formatOrderTotal(o) }}</span>
-            <span :class="isUrgentOrder(o) ? 'font-semibold text-red-400' : 'text-slate-500'">{{ formatTimeAgo(o.created_at) }}</span>
-          </div>
-        </RouterLink>
-      </div>
-      <div v-else-if="!order.ordersLoading" class="ui-empty-state text-center space-y-2.5">
-        <p class="text-sm font-semibold text-slate-100">{{ t("ownerHome.noOrdersYet") }}</p>
-        <p class="text-xs text-slate-500">{{ t("ownerHome.openToggleHint") }}</p>
-        <!-- Heavy24 D: sharing before publish sends the first client
-             to a dead menu; until published the next step is setup. -->
-        <button
-          v-if="published"
-          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/60 bg-slate-800/50 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:text-slate-100"
-          @click="copyMenuUrl"
-        >
-          <AppIcon name="link" class="h-3 w-3 shrink-0" aria-hidden="true" />
-          {{ copied ? t("ownerHome.menuUrlCopied") : t("ownerHome.noOrdersShareHint") }}
-        </button>
-        <RouterLink
-          v-else
-          :to="{ name: 'onboarding' }"
-          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/60 bg-slate-800/50 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:text-slate-100"
-        >
-          {{ t("ownerHome.setupContinue") }}
-        </RouterLink>
-      </div>
-    </article>
-
     <!-- ── PLAN CARD ────────────────────────────────────────────────────────── -->
     <article class="ui-command-deck ui-reveal p-4 sm:p-5" style="--ui-delay: 160ms">
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -771,7 +823,8 @@
         </RouterLink>
       </div>
     </article>
-
+      </div>
+    </details>
   </section>
 </template>
 
@@ -789,6 +842,7 @@ import { useConfirmModal } from "../composables/useConfirmModal";
 import { useEscapeDismiss } from "../composables/useFocusTrap";
 import { useNowTicker } from "../composables/useNowTicker";
 import { upcomingOrders, minutesUntilScheduled } from "../lib/ownerLiveFocus";
+import { deriveOwnerHome } from "../lib/ownerHomeSimple";
 import { openState } from '../lib/dailyReadiness';
 import api from "../lib/api";
 import { boundIdempotencyKey } from "../lib/idempotency";
@@ -830,6 +884,70 @@ const onReadinessLoaded = ({ soldOutCount: n, dishesData }) => {
   soldOutCount.value = n ?? 0;
   if (dishesData) preloadedDishesData.value = dishesData;
 };
+
+// ── Simple home: ONE next action + 4 primary cards + grouped rest ──────────
+// The readiness card owns the checklist derivation and emits its summary;
+// while setup is unsettled its next step IS the one next action, and once
+// settled setup disappears and OwnerNextAction (operational) takes over.
+const isMenuOnly = computed(() => tenant.isMenuOnlyMode);
+const setupNext = ref(null);
+const setupSettled = ref(false);
+const onChecklist = ({ settled, next }) => {
+  setupSettled.value = settled === true;
+  setupNext.value = settled ? null : next || null;
+};
+// todayReservationsNew / drawerOpen / acceptingDelivery / menuActive are
+// declared below; this computed only reads them after setup completes.
+const simpleHome = computed(() =>
+  deriveOwnerHome({
+    isMenuOnly: isMenuOnly.value,
+    setupSettled: setupSettled.value,
+    pendingOrders: order.orders.filter((o) => o.status === "pending").length,
+    soldOutCount: soldOutCount.value,
+    newReservations: todayReservationsNew.value,
+    deliveryPaused: !acceptingDelivery.value,
+    menuDisabled: !menuActive.value,
+    drawerOpen: drawerOpen.value,
+  })
+);
+const homeGroup = (key) =>
+  simpleHome.value.groups.find((g) => g.key === key) || { autoOpen: false, badge: 0 };
+const primaryCards = computed(() =>
+  simpleHome.value.primaryCards.map((card) => {
+    const doors = {
+      menu: {
+        label: t("ownerHome.openMenuBuilder"),
+        icon: "menu",
+        to: { name: "owner-menu-builder" },
+      },
+      orders: {
+        label: t("ownerLayout.orders"),
+        icon: "receipt",
+        to: { name: "owner-orders" },
+      },
+      whatsapp: {
+        label: t("ownerLayout.whatsapp"),
+        icon: "chat",
+        to: { name: "owner-profile" },
+      },
+      qr: {
+        label: isMenuOnly.value
+          ? t("ownerMenuBuilder.qrTitle")
+          : t("ownerLayout.tablesQr"),
+        icon: "qr",
+        to: isMenuOnly.value
+          ? { name: "owner-menu-pro", hash: "#menu-pro-qr" }
+          : { name: "owner-tables" },
+      },
+      design: {
+        label: t("common.profile"),
+        icon: "settings",
+        to: { name: "owner-profile", query: { tab: "theme" } },
+      },
+    };
+    return { ...card, ...doors[card.key] };
+  })
+);
 
 // ── Ratings — fetched independently after first paint ────────────────────────
 const ratingsSummary = ref(null); // null = loading, {} = loaded
@@ -1222,23 +1340,9 @@ const releaseUpcoming = async (o) => {
   }
 };
 
-// ── Focus mode: single next-action surface for a solo owner ───────────────────
-// Defaults ON for new accounts (no explicit preference stored yet) so the
-// simplified action-first UI is the first thing a new owner sees. Once the
-// owner toggles it off via the chip or the opt-out link, that choice is persisted.
-const FOCUS_KEY = typeof window === "undefined" ? "owner:focus" : `owner:focus:${window.location.hostname}`;
-const focusMode = ref((() => {
-  try {
-    const stored = localStorage.getItem(FOCUS_KEY);
-    // null → never explicitly set → default ON (new owner experience)
-    if (stored === null) return true;
-    return stored === "on";
-  } catch { return true; }
-})());
-const toggleFocusMode = () => {
-  focusMode.value = !focusMode.value;
-  try { localStorage.setItem(FOCUS_KEY, focusMode.value ? "on" : "off"); } catch { /* ignore */ }
-};
+// ── One next action: always on (setup step first, then operational).
+// The old focus-mode toggle/opt-out is gone — a solo owner should not
+// have to find a switch to see the single most important thing.
 
 // Orders the owner has skipped this session — removed from the focus candidate
 // pool so "Next" can cycle past one to the following action.
@@ -1520,12 +1624,14 @@ const copyMenuUrl = async () => {
 
 // ── Manual refresh ────────────────────────────────────────────────────────────
 const manualRefresh = () => {
-  void order.fetchOrders("", { silent: false });
   void tenant.fetchMeta();
-  void fetchRatings();
-  void fetchTodayReservations();
-  void fetchDrawerState();
-  void fetchDashboardSummary();
+  if (!isMenuOnly.value) {
+    void order.fetchOrders("", { silent: false });
+    void fetchRatings();
+    void fetchTodayReservations();
+    void fetchDrawerState();
+    void fetchDashboardSummary();
+  }
   // Re-fetch readiness data (counts, sold-out count) so the readiness card and
   // the alerts that depend on it stay in sync.
   readinessRef.value?.load();
@@ -1536,7 +1642,7 @@ const POLL_INTERVAL_S = 30;
 let pollTimer = null;
 
 const onVisibilityChange = () => {
-  if (typeof document !== "undefined" && document.visibilityState === "visible") {
+  if (!isMenuOnly.value && typeof document !== "undefined" && document.visibilityState === "visible") {
     void order.fetchOrders("", { silent: true });
   }
 };
@@ -1545,14 +1651,16 @@ const onVisibilityChange = () => {
 onMounted(async () => {
   // 1. Critical path — both calls hit the store cache if data is fresh.
   //    No global loading flag: each section has its own skeleton.
-  await Promise.all([
-    tenant.fetchMeta(),
-    order.fetchOrders(),
-  ]);
+  await tenant.fetchMeta();
+  // P1 (menu + WhatsApp) has no in-system orders/ratings/reservations/
+  // dashboard aggregate: never call POS endpoints off-plan (403 noise,
+  // error tiles). Its home is setup + today status + primary cards.
+  if (!isMenuOnly.value) await order.fetchOrders();
 
   // 2. Deferred — run after the first paint so the critical sections are visible
   //    before these additional calls hit the network.
   nextTick(() => {
+    if (isMenuOnly.value) return;
     void fetchRatings();
     void fetchTodayReservations();
     void fetchDrawerState();
@@ -1564,6 +1672,7 @@ onMounted(async () => {
     document.addEventListener("visibilitychange", onVisibilityChange);
   }
   pollTimer = setInterval(() => {
+    if (isMenuOnly.value) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     void order.fetchOrders("", { silent: true });
   }, POLL_INTERVAL_S * 1000);
