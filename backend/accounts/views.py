@@ -1017,6 +1017,26 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"
                     r"(?:/[^\s#\\]*)?", _picture):
             return None
+        # Next116 B fresh: picture scheme/host judged above,
+        # but the path/query shape was never judged -- a
+        # garbage percent escape ("%zz"), an encoded or
+        # literal traversal ("../", "%2e%2e"), or a literal/
+        # encoded control character verified. Every "%" is a
+        # hex escape, no decoded control character, no
+        # "." / ".." path segment; sound escapes and query
+        # strings keep their pinned shapes.
+        if any(ord(_c) < 32 or ord(_c) == 127
+               for _c in _picture) or _re_pic.search(
+                r"%(?![0-9A-Fa-f]{2})", _picture):
+            return None
+        from urllib.parse import unquote as _unquote_pic
+
+        _decoded_pic = _unquote_pic(_picture)
+        if any(ord(_c) < 32 or ord(_c) == 127
+               for _c in _decoded_pic) or any(
+                _seg in (".", "..") for _seg in
+                _decoded_pic.split("?", 1)[0].split("/")):
+            return None
     if "locale" in data:
         import re as _re_loc
 
