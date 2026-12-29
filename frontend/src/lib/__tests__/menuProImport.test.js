@@ -142,3 +142,38 @@ describe("bulk photos", () => {
     expect(planBulkPhotos([dish(1, 1)], []).assignments).toEqual([]);
   });
 });
+
+describe("batch ZIP + one-item multilingual (29 Dec)", () => {
+  it("maps structured ZIP errors and keeps unknown visible", async () => {
+    const { mapZipErrorDetail } = await import("../menuProImport");
+    expect(mapZipErrorDetail({ code: "photoMissing", row: 3, file: "a.jpg" }))
+      .toMatchObject({ code: "photoMissing", row: 3 });
+    expect(mapZipErrorDetail({ code: "weird" }).code).toBe("unknown");
+    expect(mapZipErrorDetail(null).code).toBe("unknown");
+  });
+
+  it("builds a multilingual payload, blanks omitted, FR primary", async () => {
+    const { buildManualPayload } = await import("../menuProImport");
+    expect(buildManualPayload({
+      name_fr: "Tajine", name_ar: "طاجين", name_en: " ",
+      description_en: "Slow cooked",
+    })).toEqual({
+      name: "Tajine",
+      name_i18n: { fr: "Tajine", ar: "طاجين" },
+      description: "Slow cooked",
+      description_i18n: { en: "Slow cooked" },
+    });
+    expect(buildManualPayload({ name_ar: "طاجين" }).name).toBe("طاجين");
+  });
+
+  it("review search finds an item by any language, accent-forgiving", async () => {
+    const { filterReviewDishes } = await import("../menuProImport");
+    const rows = [
+      dish(1, 1, { name: "Tajine poulet", name_i18n: { ar: "طاجين دجاج" } }),
+      dish(2, 1, { name: "Café crème" }),
+    ];
+    expect(filterReviewDishes(rows, "cafe").map((d) => d.id)).toEqual([2]);
+    expect(filterReviewDishes(rows, "طاجين").map((d) => d.id)).toEqual([1]);
+    expect(filterReviewDishes(rows, "")).toHaveLength(2);
+  });
+});

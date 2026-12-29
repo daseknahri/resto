@@ -164,7 +164,69 @@ export const planBulkPhotos = (dishes = [], fileNames = []) => {
   return { assignments, unmatched };
 };
 
+
+/**
+ * Batch ZIP door (29 Dec 2026). The app hands the owner a ZIP form
+ * (README + menu.csv + photos/) to fill by hand or give to an AI; the
+ * upload lands as drafts in this same review. Backend answers with
+ * structured error_details; this maps one to a stable code + params
+ * for owner-word rendering. Unknown codes stay visible, never dropped.
+ */
+export const ZIP_ERROR_CODES = [
+  "invalidPrice", "duplicate", "missingNameOrCategory", "rowCap",
+  "exampleSkipped", "photoMissing", "photoInvalid", "photoTooLarge",
+  "fileIgnored", "availableUnreadable", "translationsTrimmed",
+];
+
+export const mapZipErrorDetail = (detail) => {
+  if (!detail || typeof detail !== "object") {
+    return { code: "unknown", raw: String(detail || "") };
+  }
+  if (ZIP_ERROR_CODES.includes(detail.code)) return { ...detail };
+  return { code: "unknown", raw: detail.code || JSON.stringify(detail) };
+};
+
+/**
+ * One-item door payload: FR/AR/EN names + descriptions, primary =
+ * French else Arabic else English, every filled language kept in
+ * name_i18n / description_i18n. Blank languages are omitted, never
+ * guessed. Price/category validation stays validateManual's job.
+ */
+export const buildManualPayload = (manual = {}) => {
+  const pick = (prefix) => {
+    const out = {};
+    for (const loc of ["fr", "ar", "en"]) {
+      const value = String(manual[`${prefix}_${loc}`] ?? "").trim();
+      if (value) out[loc] = value;
+    }
+    return out;
+  };
+  const nameI18n = pick("name");
+  const descI18n = pick("description");
+  const primary = (map) => map.fr || map.ar || map.en || "";
+  return {
+    name: primary(nameI18n),
+    name_i18n: nameI18n,
+    description: primary(descI18n),
+    description_i18n: descI18n,
+  };
+};
+
+/** Daily edit: find one item in seconds among many, in any language. */
+export const filterReviewDishes = (dishes = [], query = "") => {
+  const key = photoKey(query);
+  if (!key) return dishes || [];
+  return (dishes || []).filter((dish) => {
+    const haystacks = [
+      dish?.name,
+      ...Object.values(dish?.name_i18n || {}),
+    ].map(photoKey);
+    return haystacks.some((h) => h.includes(key));
+  });
+};
+
 export default {
   isReadyDish, groupReview, reviewCounts, mapCsvError, validateManual,
   buildCsvExample, photoKey, dishesMissingPhoto, planBulkPhotos,
+  mapZipErrorDetail, buildManualPayload, filterReviewDishes,
 };

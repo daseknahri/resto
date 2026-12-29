@@ -17,37 +17,228 @@
       </RouterLink>
     </section>
 
-    <!-- One door at a time, wedge-first order (29 Dec): photo of the
-         paper menu, type quickly, CSV, template pack LAST — the 38-pack
-         gallery was the default door and buried review under a
-         phone-length scroll of example packs. -->
-    <div class="grid grid-cols-2 gap-2 sm:grid-cols-4" role="tablist" :aria-label="t('menuProImport.doorsLabel')">
+    <!-- Two ways first (29 Dec, user ruling): batch ZIP for the whole
+         menu, or one item at a time for daily adds. First time (empty
+         menu) batch is preselected; with items already there the page
+         opens on one-item so a daily add takes seconds. Photo / CSV /
+         template stay available below, collapsed - not deleted. -->
+    <div class="grid grid-cols-2 gap-2" role="tablist" :aria-label="t('menuProImport.doorsLabel')">
       <button
-        v-for="door in doors"
-        :key="door.key"
         type="button"
         role="tab"
-        :aria-selected="activeDoor === door.key"
-        class="ui-touch-target ui-press rounded-2xl border px-2 text-xs font-semibold"
-        :class="activeDoor === door.key
-          ? 'border-brand-secondary bg-brand-secondary/10 text-brand-secondary'
-          : 'border-slate-700 text-slate-200'"
-        :data-testid="`menu-pro-door-tab-${door.key}`"
-        @click="activeDoor = door.key"
+        :aria-selected="activeMode === 'batch'"
+        class="ui-touch-target ui-press rounded-2xl border p-3 text-left"
+        :class="activeMode === 'batch'
+          ? 'border-brand-secondary bg-brand-secondary/10'
+          : 'border-slate-700'"
+        data-testid="menu-pro-mode-batch"
+        @click="chooseMode('batch')"
       >
-        {{ door.label }}
+        <span class="block text-sm font-bold text-white">{{ t("menuProImport.modeBatchTitle") }}</span>
+        <span class="mt-0.5 block text-xs leading-relaxed text-slate-400">{{ t("menuProImport.modeBatchBody") }}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="activeMode === 'one'"
+        class="ui-touch-target ui-press rounded-2xl border p-3 text-left"
+        :class="activeMode === 'one'
+          ? 'border-brand-secondary bg-brand-secondary/10'
+          : 'border-slate-700'"
+        data-testid="menu-pro-mode-one"
+        @click="chooseMode('one')"
+      >
+        <span class="block text-sm font-bold text-white">{{ t("menuProImport.modeOneTitle") }}</span>
+        <span class="mt-0.5 block text-xs leading-relaxed text-slate-400">{{ t("menuProImport.modeOneBody") }}</span>
       </button>
     </div>
 
-
-    <!-- Door D (last): template pack (existing gallery; confirm + draft
-         note are already honest there). -->
-    <section v-if="activeDoor === 'template'" class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-template">
+    <!-- Batch: download the app-given ZIP form, fill it (or give it to
+         an AI - the README inside explains the form), upload it back.
+         Rows + photos land as drafts in the review below. -->
+    <section v-if="activeMode === 'batch'" class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-zip">
       <div>
-        <h3 class="text-sm font-semibold text-white">{{ t("menuProImport.doorTemplateTitle") }}</h3>
-        <p class="mt-0.5 text-[13px] leading-relaxed text-slate-400">{{ t("menuProImport.doorTemplateBody") }}</p>
+        <h3 class="text-sm font-semibold text-white">{{ t("menuProImport.zipTitle") }}</h3>
+        <p class="mt-0.5 text-[13px] leading-relaxed text-slate-400">{{ t("menuProImport.zipBody") }}</p>
       </div>
-      <TemplateGallery @applied="onDoorApplied" />
+      <ol class="list-none space-y-2 p-0 text-[13px] leading-relaxed text-slate-300">
+        <li class="flex flex-wrap items-center gap-2">
+          <span class="font-bold text-brand-secondary">1.</span>
+          <span class="min-w-0 flex-1">{{ t("menuProImport.zipStep1") }}</span>
+          <button type="button" class="ui-btn-outline ui-touch-target ui-press px-4 text-xs font-semibold" data-testid="menu-pro-zip-download" @click="downloadZipForm">
+            {{ t("menuProImport.zipDownload") }}
+          </button>
+        </li>
+        <li class="flex gap-2">
+          <span class="font-bold text-brand-secondary">2.</span>
+          <span>{{ t("menuProImport.zipStep2") }}</span>
+        </li>
+        <li class="flex flex-wrap items-center gap-2">
+          <span class="font-bold text-brand-secondary">3.</span>
+          <span class="min-w-0 flex-1">{{ t("menuProImport.zipStep3") }}</span>
+          <label class="ui-btn-outline ui-touch-target ui-press inline-flex cursor-pointer items-center px-4 text-xs font-semibold">
+            {{ zipFileName || t("menuProImport.zipChoose") }}
+            <input type="file" accept=".zip,application/zip" class="sr-only" data-testid="menu-pro-zip-file" @change="onZipFile" />
+          </label>
+          <button
+            type="button"
+            class="ui-btn-primary ui-touch-target ui-press px-4 text-xs font-semibold disabled:opacity-50"
+            :disabled="!zipFile || importingZip"
+            data-testid="menu-pro-zip-import"
+            @click="runZipImport"
+          >
+            {{ importingZip ? t("menuProImport.csvImporting") : t("menuProImport.zipImport") }}
+          </button>
+        </li>
+      </ol>
+      <p class="text-xs text-slate-500">{{ t("menuProImport.csvDraftNote") }}</p>
+      <div v-if="zipResult" class="space-y-1" role="status" data-testid="menu-pro-zip-result">
+        <p class="text-sm font-semibold text-emerald-300">
+          {{ t("menuProImport.zipResult", { created: zipResult.created_dishes, photos: zipResult.photos_attached || 0, skipped: zipResult.skipped }) }}
+        </p>
+        <p v-for="(err, i) in zipErrors" :key="i" class="text-xs text-amber-200">{{ err }}</p>
+      </div>
+      <p v-if="zipError" class="text-xs text-red-300" role="alert">{{ zipError }}</p>
+    </section>
+
+    <!-- Door B: manual rapide — name + price + category, add-and-continue. -->
+    <section v-else-if="activeMode === 'one'" class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-manual">
+      <div>
+        <h3 class="text-sm font-semibold text-white">{{ t("menuProImport.modeOneTitle") }}</h3>
+        <p class="mt-0.5 text-[13px] leading-relaxed text-slate-400">{{ t("menuProImport.manualBody") }}</p>
+      </div>
+      <form class="grid gap-2 sm:grid-cols-[1fr_8rem_1fr_auto]" @submit.prevent="addManual">
+        <label class="block">
+          <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualNameFr") }}</span>
+          <input
+            ref="manualNameRef"
+            v-model="manual.name_fr"
+            type="text"
+            class="ui-input mt-1 w-full"
+            :placeholder="t('menuProImport.manualNamePh')"
+            data-testid="menu-pro-manual-name"
+          />
+        </label>
+        <label class="block">
+          <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualPrice") }}</span>
+          <input
+            v-model="manual.price"
+            type="text"
+            inputmode="decimal"
+            class="ui-input mt-1 w-full"
+            :placeholder="t('menuProImport.manualPricePh')"
+            data-testid="menu-pro-manual-price"
+          />
+        </label>
+        <label class="block">
+          <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualCategory") }}</span>
+          <select v-model="manual.categoryId" class="ui-input mt-1 w-full" data-testid="menu-pro-manual-category">
+            <option value="">{{ t("menuProImport.manualNewCategory") }}</option>
+            <option v-for="cat in categories" :key="cat.id" :value="String(cat.id)">{{ cat.name }}</option>
+          </select>
+        </label>
+        <button
+          type="submit"
+          class="ui-btn-primary ui-touch-target ui-press self-end px-4 text-xs font-semibold disabled:opacity-50"
+          :disabled="addingManual"
+          data-testid="menu-pro-manual-add"
+        >
+          {{ t("menuProImport.manualAddContinue") }}
+        </button>
+        <details class="sm:col-span-4" data-testid="menu-pro-manual-languages">
+          <summary class="ui-touch-target cursor-pointer text-xs font-semibold text-slate-300">
+            {{ t("menuProImport.manualLanguages") }}
+          </summary>
+          <div class="mt-2 grid gap-2 sm:grid-cols-2">
+            <label class="block">
+              <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualNameAr") }}</span>
+              <input v-model="manual.name_ar" type="text" dir="rtl" class="ui-input mt-1 w-full" data-testid="menu-pro-manual-name-ar" />
+            </label>
+            <label class="block">
+              <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualNameEn") }}</span>
+              <input v-model="manual.name_en" type="text" class="ui-input mt-1 w-full" data-testid="menu-pro-manual-name-en" />
+            </label>
+            <label class="block">
+              <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualDescFr") }}</span>
+              <input v-model="manual.description_fr" type="text" class="ui-input mt-1 w-full" data-testid="menu-pro-manual-desc-fr" />
+            </label>
+            <label class="block">
+              <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualDescAr") }}</span>
+              <input v-model="manual.description_ar" type="text" dir="rtl" class="ui-input mt-1 w-full" data-testid="menu-pro-manual-desc-ar" />
+            </label>
+            <label class="block sm:col-span-2">
+              <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualDescEn") }}</span>
+              <input v-model="manual.description_en" type="text" class="ui-input mt-1 w-full" data-testid="menu-pro-manual-desc-en" />
+            </label>
+          </div>
+        </details>
+        <label v-if="!manual.categoryId" class="block sm:col-span-4">
+          <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualNewCategory") }}</span>
+          <input
+            v-model="manual.newCategory"
+            type="text"
+            class="ui-input mt-1 w-full"
+            :placeholder="t('menuProImport.manualNewCategoryPh')"
+            data-testid="menu-pro-manual-new-category"
+          />
+        </label>
+      </form>
+      <button
+        type="button"
+        class="ui-btn-outline ui-touch-target ui-press px-4 text-xs font-semibold disabled:opacity-50"
+        :disabled="addingManual"
+        data-testid="menu-pro-manual-add-publish"
+        @click="addManual(true)"
+      >
+        {{ t("menuProImport.manualAddPublish") }}
+      </button>
+      <p v-if="manualError" class="text-xs text-red-300" role="alert">{{ manualError }}</p>
+      <p v-if="manualAdded" class="text-xs font-semibold text-emerald-300" role="status">
+        {{ t("menuProImport.manualAdded", { n: manualAdded }) }}
+      </p>
+    </section>
+
+    <details class="ui-panel p-4 sm:p-5" data-testid="menu-pro-other-ways">
+      <summary class="ui-touch-target cursor-pointer text-sm font-semibold text-slate-200">
+        {{ t("menuProImport.otherWays") }}
+      </summary>
+      <div class="mt-3 space-y-3">
+        <div class="grid grid-cols-3 gap-2" role="tablist" :aria-label="t('menuProImport.otherWays')">
+          <button
+            v-for="door in doors"
+            :key="door.key"
+            type="button"
+            role="tab"
+            :aria-selected="activeDoor === door.key"
+            class="ui-touch-target ui-press rounded-2xl border px-2 text-xs font-semibold"
+            :class="activeDoor === door.key
+              ? 'border-brand-secondary bg-brand-secondary/10 text-brand-secondary'
+              : 'border-slate-700 text-slate-200'"
+            :data-testid="`menu-pro-door-tab-${door.key}`"
+            @click="activeDoor = door.key"
+          >
+            {{ door.label }}
+          </button>
+        </div>
+    <!-- Door A (default): photo of the paper menu (MenuPhotoImportDialog,
+         same door as the builder toolbar — extraction lands as drafts
+         the owner confirms; blank price is asked, never invented; an
+         unconfigured vision key answers honestly inside the dialog).
+         It belongs here, in the guided path, not only buried in the
+         builder toolbar among four equal buttons. -->
+    <section v-if="activeDoor === 'photo'" class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-photo">
+      <div>
+        <h3 class="text-sm font-semibold text-white">{{ t("photoImport.title") }}</h3>
+        <p class="mt-0.5 text-[13px] leading-relaxed text-slate-400">{{ t("photoImport.subtitle") }}</p>
+      </div>
+      <button
+        type="button"
+        class="ui-btn-primary ui-touch-target ui-press px-4 text-xs font-semibold"
+        data-testid="menu-pro-door-photo-open"
+        @click="showPhotoImport = true"
+      >
+        {{ t("photoImport.button") }}
+      </button>
     </section>
 
     <!-- Door C: CSV import, draft landing + owner-word row errors. -->
@@ -84,87 +275,18 @@
       <p v-if="csvError" class="text-xs text-red-300" role="alert">{{ csvError }}</p>
     </section>
 
-    <!-- Door B: manual rapide — name + price + category, add-and-continue. -->
-    <section v-else-if="activeDoor === 'manual'" class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-manual">
+    <!-- Door D (last): template pack (existing gallery; confirm + draft
+         note are already honest there). -->
+    <section v-else-if="activeDoor === 'template'" class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-template">
       <div>
-        <h3 class="text-sm font-semibold text-white">{{ t("menuProImport.doorManualTitle") }}</h3>
-        <p class="mt-0.5 text-[13px] leading-relaxed text-slate-400">{{ t("menuProImport.doorManualBody") }}</p>
+        <h3 class="text-sm font-semibold text-white">{{ t("menuProImport.doorTemplateTitle") }}</h3>
+        <p class="mt-0.5 text-[13px] leading-relaxed text-slate-400">{{ t("menuProImport.doorTemplateBody") }}</p>
       </div>
-      <form class="grid gap-2 sm:grid-cols-[1fr_8rem_1fr_auto]" @submit.prevent="addManual">
-        <label class="block">
-          <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualName") }}</span>
-          <input
-            ref="manualNameRef"
-            v-model="manual.name"
-            type="text"
-            class="ui-input mt-1 w-full"
-            :placeholder="t('menuProImport.manualNamePh')"
-            data-testid="menu-pro-manual-name"
-          />
-        </label>
-        <label class="block">
-          <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualPrice") }}</span>
-          <input
-            v-model="manual.price"
-            type="text"
-            inputmode="decimal"
-            class="ui-input mt-1 w-full"
-            :placeholder="t('menuProImport.manualPricePh')"
-            data-testid="menu-pro-manual-price"
-          />
-        </label>
-        <label class="block">
-          <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualCategory") }}</span>
-          <select v-model="manual.categoryId" class="ui-input mt-1 w-full" data-testid="menu-pro-manual-category">
-            <option value="">{{ t("menuProImport.manualNewCategory") }}</option>
-            <option v-for="cat in categories" :key="cat.id" :value="String(cat.id)">{{ cat.name }}</option>
-          </select>
-        </label>
-        <button
-          type="submit"
-          class="ui-btn-primary ui-touch-target ui-press self-end px-4 text-xs font-semibold disabled:opacity-50"
-          :disabled="addingManual"
-          data-testid="menu-pro-manual-add"
-        >
-          {{ t("menuProImport.manualAddContinue") }}
-        </button>
-        <label v-if="!manual.categoryId" class="block sm:col-span-4">
-          <span class="text-xs font-medium text-slate-400">{{ t("menuProImport.manualNewCategory") }}</span>
-          <input
-            v-model="manual.newCategory"
-            type="text"
-            class="ui-input mt-1 w-full"
-            :placeholder="t('menuProImport.manualNewCategoryPh')"
-            data-testid="menu-pro-manual-new-category"
-          />
-        </label>
-      </form>
-      <p v-if="manualError" class="text-xs text-red-300" role="alert">{{ manualError }}</p>
-      <p v-if="manualAdded" class="text-xs font-semibold text-emerald-300" role="status">
-        {{ t("menuProImport.manualAdded", { n: manualAdded }) }}
-      </p>
+      <TemplateGallery @applied="onDoorApplied" />
     </section>
 
-    <!-- Door A (default): photo of the paper menu (MenuPhotoImportDialog,
-         same door as the builder toolbar — extraction lands as drafts
-         the owner confirms; blank price is asked, never invented; an
-         unconfigured vision key answers honestly inside the dialog).
-         It belongs here, in the guided path, not only buried in the
-         builder toolbar among four equal buttons. -->
-    <section v-else class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-photo">
-      <div>
-        <h3 class="text-sm font-semibold text-white">{{ t("photoImport.title") }}</h3>
-        <p class="mt-0.5 text-[13px] leading-relaxed text-slate-400">{{ t("photoImport.subtitle") }}</p>
       </div>
-      <button
-        type="button"
-        class="ui-btn-primary ui-touch-target ui-press px-4 text-xs font-semibold"
-        data-testid="menu-pro-door-photo-open"
-        @click="showPhotoImport = true"
-      >
-        {{ t("photoImport.button") }}
-      </button>
-    </section>
+    </details>
 
     <!-- Review: every door lands here. Grouped by category, inline
          name/price edit, availability + publish toggles, delete. -->
@@ -257,6 +379,16 @@
         </label>
       </div>
 
+      <label v-if="counts.total > 6" class="block">
+        <span class="sr-only">{{ t("menuProImport.reviewSearch") }}</span>
+        <input
+          v-model="reviewQuery"
+          type="search"
+          class="ui-input w-full"
+          :placeholder="t('menuProImport.reviewSearch')"
+          data-testid="menu-pro-review-search"
+        />
+      </label>
       <p v-if="loading" class="text-sm text-slate-400" aria-busy="true">{{ t("menuProImport.loading") }}</p>
       <div v-else-if="loadError" class="ui-empty-state space-y-2 text-center" role="alert">
         <p class="text-sm font-semibold text-slate-100">{{ t("menuProImport.loadFailed") }}</p>
@@ -434,9 +566,12 @@ import { useTenantStore } from "../stores/tenant";
 import { categoryApi, dishApi, superCategoryApi, uploadApi } from "../lib/onboardingApi";
 import {
   buildCsvExample,
+  buildManualPayload,
+  filterReviewDishes,
   groupReview,
   isReadyDish,
   mapCsvError,
+  mapZipErrorDetail,
   planBulkPhotos,
   reviewCounts,
   validateManual,
@@ -444,12 +579,19 @@ import {
 
 const { t } = useI18n();
 const tenant = useTenantStore();
-// Wedge-first: a real owner has a paper menu or knows their best items;
-// the template gallery is the fallback, not the front door.
+// Two ways first (29 Dec): batch ZIP or one item. Empty menu opens on
+// batch (first time, whole menu); a menu with items opens on one-item
+// (daily add in seconds) until the owner picks otherwise. Photo / CSV /
+// template are secondary, collapsed under "other ways".
+const activeMode = ref("batch");
+const modeChosen = ref(false);
+const chooseMode = (mode) => {
+  activeMode.value = mode;
+  modeChosen.value = true;
+};
 const activeDoor = ref("photo");
 const doors = computed(() => [
   { key: "photo", label: t("menuProImport.doorPhotoShort") },
-  { key: "manual", label: t("menuProImport.doorManualShort") },
   { key: "csv", label: t("menuProImport.doorCsvShort") },
   { key: "template", label: t("menuProImport.doorTemplateShort") },
 ]);
@@ -462,7 +604,10 @@ const loading = ref(true);
 const loadError = ref(false);
 const reviewError = ref("");
 
-const groups = computed(() => groupReview(categories.value, dishes.value));
+const reviewQuery = ref("");
+const groups = computed(() =>
+  groupReview(categories.value, filterReviewDishes(dishes.value, reviewQuery.value))
+);
 const counts = computed(() => reviewCounts(categories.value, dishes.value));
 
 // Completion next-action: only at the win moment (ready items, no
@@ -509,6 +654,7 @@ const load = async () => {
     categories.value = Array.isArray(cats.data) ? cats.data : [];
     superCategories.value = Array.isArray(supers) ? supers : [];
     dishes.value = Array.isArray(dishList.data) ? dishList.data : [];
+    if (!modeChosen.value && dishes.value.length) activeMode.value = "one";
   } catch {
     loadError.value = true;
   } finally {
@@ -527,6 +673,85 @@ const showPhotoImport = ref(false);
 const onPhotoImported = () => {
   showPhotoImport.value = false;
   load();
+};
+
+// ── Batch ZIP door ────────────────────────────────────────────────────
+// Download the app-given form (README + menu.csv + photos/), fill it by
+// hand or give it to an AI, upload it back: rows + photos land as
+// drafts in the review. The backend never publishes from a ZIP.
+const zipFile = ref(null);
+const zipFileName = ref("");
+const importingZip = ref(false);
+const zipResult = ref(null);
+const zipError = ref("");
+
+const zipErrors = computed(() =>
+  (zipResult.value?.error_details || []).map((raw) => {
+    const e = mapZipErrorDetail(raw);
+    const params = { row: e.row, name: e.name, file: e.file, category: e.category };
+    const keys = {
+      invalidPrice: "errInvalidPrice",
+      duplicate: "errDuplicate",
+      missingNameOrCategory: "errMissing",
+      rowCap: "errRowCap",
+      exampleSkipped: "errExampleSkipped",
+      photoMissing: "errPhotoMissing",
+      photoInvalid: "errPhotoInvalid",
+      photoTooLarge: "errPhotoTooLarge",
+      fileIgnored: "errFileIgnored",
+      availableUnreadable: "errAvailableUnreadable",
+      translationsTrimmed: "errTranslationsTrimmed",
+    };
+    if (keys[e.code]) return t(`menuProImport.${keys[e.code]}`, params);
+    return t("menuProImport.errUnknown", { raw: e.raw });
+  })
+);
+
+const downloadZipForm = async () => {
+  try {
+    const res = await api.get("/owner/menu/import/", {
+      params: { format: "zip" },
+      responseType: "blob",
+      timeout: 15000,
+    });
+    const url = URL.createObjectURL(res.data);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "kepoli-menu-form.zip";
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch {
+    zipError.value = t("menuProImport.zipDownloadFailed");
+  }
+};
+
+const onZipFile = (event) => {
+  zipFile.value = event.target.files?.[0] || null;
+  zipFileName.value = zipFile.value?.name || "";
+  zipResult.value = null;
+  zipError.value = "";
+};
+
+const runZipImport = async () => {
+  if (!zipFile.value || importingZip.value) return;
+  importingZip.value = true;
+  zipError.value = "";
+  try {
+    const formData = new FormData();
+    formData.append("file", zipFile.value);
+    formData.append("draft", "1");
+    const res = await api.post("/owner/menu/import/", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+      timeout: 120000,
+    });
+    zipResult.value = res.data;
+    await load();
+  } catch (err) {
+    zipError.value =
+      err?.response?.data?.detail || t("menuProImport.zipFailed");
+  } finally {
+    importingZip.value = false;
+  }
 };
 
 // ── CSV door ──────────────────────────────────────────────────────────
@@ -587,7 +812,11 @@ const runCsvImport = async () => {
 };
 
 // ── Manual rapide door ────────────────────────────────────────────────
-const manual = ref({ name: "", price: "", categoryId: "", newCategory: "" });
+const manual = ref({
+  name_fr: "", name_ar: "", name_en: "",
+  description_fr: "", description_ar: "", description_en: "",
+  price: "", categoryId: "", newCategory: "",
+});
 const manualError = ref("");
 const manualAdded = ref(0);
 const addingManual = ref(false);
@@ -600,9 +829,10 @@ const manualErrorText = (code) => {
   return t("menuProImport.valCategoryRequired");
 };
 
-const addManual = async () => {
+const addManual = async (publish = false) => {
   if (addingManual.value) return;
-  const check = validateManual(manual.value);
+  const payload = buildManualPayload(manual.value);
+  const check = validateManual({ ...manual.value, name: payload.name });
   if (!check.ok) {
     manualError.value = manualErrorText(check.code);
     return;
@@ -630,15 +860,29 @@ const addManual = async () => {
       manual.value.categoryId = categoryId;
       manual.value.newCategory = "";
     }
+    if (publish) {
+      // Explicit owner action: make sure the category is visible too,
+      // else the item publishes into a hidden section.
+      const cat = categories.value.find((c) => String(c.id) === String(categoryId));
+      if (cat && cat.is_published !== true) {
+        await api.patch(`/categories/${cat.id}/`, { is_published: true });
+      }
+    }
     await dishApi.upsert({
+      ...payload,
       name: check.name,
       price: check.price,
       category: Number(categoryId),
-      is_published: false,
+      is_published: publish === true,
       is_available: true,
     });
     manualAdded.value += 1;
-    manual.value.name = "";
+    manual.value.name_fr = "";
+    manual.value.name_ar = "";
+    manual.value.name_en = "";
+    manual.value.description_fr = "";
+    manual.value.description_ar = "";
+    manual.value.description_en = "";
     manual.value.price = "";
     await load();
     await nextTick();

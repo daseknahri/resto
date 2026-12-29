@@ -79,15 +79,24 @@ const mount = async () => {
 };
 
 describe("OwnerMenuProImport", () => {
-  it("renders four doors wedge-first and a truthful review counter", async () => {
+  it("renders two primary ways + collapsed other ways, truthful counter", async () => {
     await mount();
-    // Wedge-first order, photo default, template last (29 Dec).
+    // Two ways first (29 Dec): batch ZIP / one item. Items already exist
+    // in this fixture, so the page opens on one-item (daily add).
+    expect(wrapper.find('[data-testid="menu-pro-mode-batch"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="menu-pro-mode-one"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="menu-pro-door-manual"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="menu-pro-door-zip"]').exists()).toBe(false);
+    await wrapper.find('[data-testid="menu-pro-mode-batch"]').trigger("click");
+    expect(wrapper.find('[data-testid="menu-pro-door-zip"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="menu-pro-zip-download"]').exists()).toBe(true);
+    // Other ways collapsed, functionality kept: photo / CSV / template.
     const tabs = wrapper
       .findAll('[role="tab"]')
-      .map((b) => b.attributes("data-testid"));
+      .map((b) => b.attributes("data-testid"))
+      .filter((id) => id.startsWith("menu-pro-door-tab-"));
     expect(tabs).toEqual([
       "menu-pro-door-tab-photo",
-      "menu-pro-door-tab-manual",
       "menu-pro-door-tab-csv",
       "menu-pro-door-tab-template",
     ]);
@@ -105,8 +114,6 @@ describe("OwnerMenuProImport", () => {
     expect(wrapper.find('[data-testid="menu-pro-door-template"]').exists()).toBe(true);
     await wrapper.find('[data-testid="menu-pro-door-tab-csv"]').trigger("click");
     expect(wrapper.find('[data-testid="menu-pro-door-csv"]').exists()).toBe(true);
-    await wrapper.find('[data-testid="menu-pro-door-tab-manual"]').trigger("click");
-    expect(wrapper.find('[data-testid="menu-pro-door-manual"]').exists()).toBe(true);
     // Photo door: same dialog as the builder toolbar, closed until opened.
     await wrapper.find('[data-testid="menu-pro-door-tab-photo"]').trigger("click");
     expect(wrapper.find('[data-testid="menu-pro-door-photo"]').exists()).toBe(true);
@@ -120,7 +127,7 @@ describe("OwnerMenuProImport", () => {
 
   it("manual rapide creates an unpublished draft and clears for the next item", async () => {
     await mount();
-    await wrapper.find('[data-testid="menu-pro-door-tab-manual"]').trigger("click");
+    await wrapper.find('[data-testid="menu-pro-mode-one"]').trigger("click");
     await wrapper.find('[data-testid="menu-pro-manual-name"]').setValue("Couscous");
     await wrapper.find('[data-testid="menu-pro-manual-price"]').setValue("40,50");
     await wrapper.find('[data-testid="menu-pro-manual-category"]').setValue("1");
@@ -134,7 +141,7 @@ describe("OwnerMenuProImport", () => {
 
   it("manual rapide new category attaches to the first section (super_category NOT NULL)", async () => {
     await mount();
-    await wrapper.find('[data-testid="menu-pro-door-tab-manual"]').trigger("click");
+    await wrapper.find('[data-testid="menu-pro-mode-one"]').trigger("click");
     await wrapper.find('[data-testid="menu-pro-manual-name"]').setValue("Soupe");
     await wrapper.find('[data-testid="menu-pro-manual-price"]').setValue("20");
     await wrapper.find('[data-testid="menu-pro-manual-new-category"]').setValue("Entrees");
@@ -148,7 +155,7 @@ describe("OwnerMenuProImport", () => {
 
   it("manual rapide refuses a blank price instead of inventing one", async () => {
     await mount();
-    await wrapper.find('[data-testid="menu-pro-door-tab-manual"]').trigger("click");
+    await wrapper.find('[data-testid="menu-pro-mode-one"]').trigger("click");
     await wrapper.find('[data-testid="menu-pro-manual-name"]').setValue("Couscous");
     await wrapper.find('[data-testid="menu-pro-manual-category"]').setValue("1");
     await wrapper.find('[data-testid="menu-pro-door-manual"] form').trigger("submit");
@@ -244,5 +251,51 @@ describe("OwnerMenuProImport", () => {
     expect(stickyNext.exists()).toBe(true);
     expect(stickyNext.attributes("href")).toBe("/owner/profile?tab=publish");
     expect(wrapper.find('[data-testid="menu-pro-sticky-publish-all"]').exists()).toBe(false);
+  });
+
+  it("ZIP batch import sends draft=1 and renders owner-word errors", async () => {
+    apiPost.mockResolvedValue({
+      data: {
+        created_dishes: 2, created_categories: 1, skipped: 1,
+        photos_attached: 1, drafts: true, errors: [],
+        error_details: [
+          { code: "invalidPrice", row: 4, name: "Soupe" },
+          { code: "photoMissing", row: 2, name: "Tajine", file: "tajine.jpg" },
+        ],
+      },
+    });
+    await mount();
+    await wrapper.find('[data-testid="menu-pro-mode-batch"]').trigger("click");
+    const input = wrapper.find('[data-testid="menu-pro-zip-file"]');
+    const file = new File(["zip"], "menu.zip", { type: "application/zip" });
+    Object.defineProperty(input.element, "files", { value: [file] });
+    await input.trigger("change");
+    await wrapper.find('[data-testid="menu-pro-zip-import"]').trigger("click");
+    await flushPromises();
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    expect(apiPost.mock.calls[0][1].get("draft")).toBe("1");
+    const result = wrapper.find('[data-testid="menu-pro-zip-result"]');
+    expect(result.text()).toContain('"created":2');
+    expect(result.text()).toContain("menuProImport.errInvalidPrice");
+    expect(result.text()).toContain("menuProImport.errPhotoMissing");
+  });
+
+  it("one item keeps FR/AR/EN and add-and-publish publishes in one tap", async () => {
+    await mount();
+    await wrapper.find('[data-testid="menu-pro-mode-one"]').trigger("click");
+    await wrapper.find('[data-testid="menu-pro-manual-name"]').setValue("Tajine");
+    await wrapper.find('[data-testid="menu-pro-manual-name-ar"]').setValue("طاجين");
+    await wrapper.find('[data-testid="menu-pro-manual-name-en"]').setValue("Tajine EN");
+    await wrapper.find('[data-testid="menu-pro-manual-price"]').setValue("45");
+    await wrapper.find('[data-testid="menu-pro-manual-category"]').setValue("1");
+    await wrapper.find('[data-testid="menu-pro-manual-add-publish"]').trigger("click");
+    await flushPromises();
+    expect(dishUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Tajine",
+        name_i18n: { fr: "Tajine", ar: "طاجين", en: "Tajine EN" },
+        is_published: true,
+      })
+    );
   });
 });

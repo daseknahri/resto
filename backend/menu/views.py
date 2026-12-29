@@ -22891,8 +22891,9 @@ def _import_menu_rows(reader, default_super_cat, published=True):
 
 
 class OwnerMenuImportView(APIView):
-    """POST /api/owner/menu/import/   — import dishes from a CSV upload.
-       GET  /api/owner/menu/import/   — download a CSV template."""
+    """POST /api/owner/menu/import/   — import dishes from a CSV or ZIP upload.
+       GET  /api/owner/menu/import/   — download a CSV template, or the
+       Menu Pro ZIP form with ?format=zip (README + menu.csv + photos/)."""
 
     permission_classes = [IsAuthenticated]
 
@@ -22900,6 +22901,13 @@ class OwnerMenuImportView(APIView):
         """Return a ready-to-fill CSV template."""
         if not _can_edit_menu(request):
             return Response({"detail": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        if str(request.query_params.get("format") or "").strip().lower() == "zip":
+            from .zip_import import build_template_zip
+            response = HttpResponse(build_template_zip(),
+                                    content_type="application/zip")
+            response["Content-Disposition"] = \
+                'attachment; filename="kepoli-menu-form.zip"'
+            return response
         import io as _io
         buf = _io.StringIO()
         writer = csv.writer(buf)
@@ -22917,8 +22925,10 @@ class OwnerMenuImportView(APIView):
         uploaded = request.FILES.get("file")
         if not uploaded:
             return Response({"detail": "No file uploaded.", "code": "no_file"}, status=status.HTTP_400_BAD_REQUEST)
+        if uploaded.name.lower().endswith(".zip"):
+            return self._post_zip(request, uploaded)
         if not uploaded.name.lower().endswith(".csv"):
-            return Response({"detail": "Only CSV files are accepted.", "code": "bad_format"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "Only CSV or ZIP files are accepted.", "code": "bad_format"}, status=status.HTTP_400_BAD_REQUEST)
         if uploaded.size > 2 * 1024 * 1024:  # 2 MB hard cap
             return Response({"detail": "File too large (max 2 MB).", "code": "too_large"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -22992,6 +23002,68 @@ class OwnerMenuImportView(APIView):
             "created_dishes": created_dishes,
             "skipped": skipped,
             "errors": errors[:20],  # cap at 20 to avoid huge payloads
+        })
+
+    def _post_zip(self, request, uploaded):
+        """Menu Pro batch ZIP: filled form -> DRAFT items for review.
+        Never publishes, whatever fields the request carries. Same
+        tenant gate as CSV (_can_edit_menu in post) and same atomic
+        all-or-nothing row loop; per-row problems are reported back
+        as structured owner-word error details."""
+        from .zip_import import MAX_ZIP_BYTES, ZipImportError, import_zip
+        if uploaded.size > MAX_ZIP_BYTES:
+            return Response({"detail": "ZIP too large (max 30 MB).",
+                             "code": "too_large"},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            default_super_cat = get_or_create_default_super_category()
+        except Exception:
+            import logging as _logging
+            _logging.getLogger(__name__).exception(
+                "menu ZIP import: menu structure unreadable")
+            return Response(
+                {"detail": "Could not access the menu. Please try again later."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        tenant = getattr(request, "tenant", None)
+        try:
+            from tenancy.tiering import plan_limit
+            max_languages = max(1, plan_limit(
+                getattr(getattr(tenant, "plan", None), "max_languages", 3), 3))
+        except Exception:
+            max_languages = 3
+        try:
+            with transaction.atomic():
+                result = import_zip(
+                    uploaded.read(),
+                    default_super_cat=default_super_cat,
+                    make_slug=_make_unique_slug,
+                    tenant_slug=getattr(tenant, "slug", "public") or "public",
+                    build_absolute_uri=request.build_absolute_uri,
+                    max_languages=max_languages,
+                )
+        except ZipImportError as exc:
+            return Response({"detail": exc.detail, "code": exc.code},
+                            status=status.HTTP_400_BAD_REQUEST)
+        except Exception:
+            import logging as _logging
+            _logging.getLogger(__name__).exception(
+                "menu ZIP import failed; nothing saved")
+            return Response(
+                {"detail": "Import failed — nothing was saved. Please try again later.",
+                 "code": "failed"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        if result["created_categories"] or result["created_dishes"]:
+            if tenant is not None:
+                _bust_menu_cache(getattr(tenant, "slug",
+                                         str(getattr(tenant, "id", "0"))))
+        return Response({
+            "created_categories": result["created_categories"],
+            "created_dishes": result["created_dishes"],
+            "skipped": result["skipped"],
+            "photos_attached": result["photos_attached"],
+            "errors": [],
+            "error_details": result["errors"],
+            "drafts": True,
         })
 
 
