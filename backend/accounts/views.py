@@ -4865,12 +4865,15 @@ class AdminCashTopupView(APIView):
         # key strip-collapsed into the stored receipt and
         # the replay lane (FE trims the reference, sends a
         # generated exact key, no note). Exact text only.
+        # Next119 C fresh: payout/hand-in C1 controls
+        # refused (next118), but this door judged C0/DEL
+        # only -- a C1 reference/note/key stored verbatim.
         for _field in ("receipt_reference", "note",
                        "idempotency_key"):
             _raw_text = request.data.get(_field)
             if isinstance(_raw_text, str) and (
                     _raw_text != _raw_text.strip()
-                    or any(ord(_c) < 32 or ord(_c) == 127
+                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                            for _c in _raw_text)):
                 return Response(
                     {"detail": f"{_field} must be exact text."},
@@ -5058,11 +5061,13 @@ class AdminSettleCommissionView(APIView):
                     status=status.HTTP_400_BAD_REQUEST)
         # Next98 C fresh: same strip-collapse lane as the
         # cash-topup door above. Exact text only.
+        # Next119 C fresh: same C1 lane as the cash-topup
+        # door above. DEL/C1 refuse like C0.
         for _field in ("reference", "note", "idempotency_key"):
             _raw_text = request.data.get(_field)
             if isinstance(_raw_text, str) and (
                     _raw_text != _raw_text.strip()
-                    or any(ord(_c) < 32 or ord(_c) == 127
+                    or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                            for _c in _raw_text)):
                 return Response(
                     {"detail": f"{_field} must be exact text."},
