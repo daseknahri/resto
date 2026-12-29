@@ -7,7 +7,7 @@
     </div>
     <div class="h-2 rounded-full bg-slate-800" />
     <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-      <div v-for="i in 6" :key="i" class="ui-readiness-item flex items-center justify-between gap-3">
+      <div v-for="i in hub ? 7 : 6" :key="i" class="ui-readiness-item flex items-center justify-between gap-3">
         <div class="h-3 flex-1 rounded bg-slate-700/50" />
         <div class="h-5 w-14 shrink-0 rounded-full bg-slate-700/40" />
       </div>
@@ -31,12 +31,12 @@
     </button>
   </div>
 
-  <!-- Setup progress (amin 6-step): hidden once complete OR once the core
+  <!-- Setup progress (amin 7-step): hidden once complete OR once the core
        (published + product + WhatsApp + first order) is done, so an
        established tenant is not nagged forever for polish steps. The
        component stays mounted to keep feeding dish data upward. -->
   <article
-    v-else-if="!setupSettled"
+    v-else-if="!setupSettled || hub"
     class="ui-section-band ui-reveal space-y-3 p-3 sm:space-y-4 sm:p-4"
     aria-labelledby="readiness-heading"
     aria-live="polite"
@@ -73,7 +73,7 @@
       />
     </div>
 
-    <ul role="list" class="grid list-none gap-2 p-0 sm:grid-cols-2 lg:grid-cols-3">
+    <ul v-if="!hub" role="list" class="grid list-none gap-2 p-0 sm:grid-cols-2 lg:grid-cols-3">
       <li
         v-for="(item, index) in readinessItems"
         :key="item.key"
@@ -120,6 +120,80 @@
         </span>
       </li>
     </ul>
+
+    <!-- Hub variant (MenuPro, 29 Dec): ONE list, not checklist + a second
+         static step list with a different mapping. Same derivation as the
+         card, rendered as go-live rows: done / next / missing per row,
+         one primary CTA on the next step, text links elsewhere. The hub
+         keeps showing it when settled — it is the permanent map, and the
+         QR card below it is the share surface (firstOrder row anchors
+         there; analytics stays a secondary link on that row). -->
+    <ol
+      v-if="hub"
+      role="list"
+      class="list-none space-y-2 p-0"
+      :aria-label="t('menuPro.stepsLabel')"
+    >
+      <li
+        v-for="(item, index) in readinessItems"
+        :key="item.key"
+        class="flex flex-col gap-3 rounded-2xl border border-slate-700/60 bg-slate-900/40 p-3 sm:flex-row sm:items-center sm:p-4"
+        :class="item.isNext ? 'ring-1 ring-[var(--color-secondary)]' : ''"
+        :data-testid="`menu-pro-step-${item.key}`"
+        :data-complete="item.ready"
+        :data-next-step="item.isNext ? 'true' : undefined"
+        :aria-current="item.isNext ? 'step' : undefined"
+      >
+        <span
+          class="grid h-8 w-8 shrink-0 place-items-center rounded-full text-sm font-bold"
+          :class="item.ready
+            ? 'bg-emerald-500/20 text-emerald-300'
+            : 'bg-[var(--color-secondary)] text-black'"
+          aria-hidden="true"
+        >{{ item.ready ? "\u2713" : index + 1 }}</span>
+        <div class="min-w-0 flex-1">
+          <h3 class="text-sm font-semibold" :class="item.ready ? 'text-slate-300' : 'text-white'">
+            {{ item.label }}
+          </h3>
+          <p class="mt-0.5 text-[13px] leading-relaxed text-slate-400">{{ item.body }}</p>
+          <div class="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1">
+            <a
+              v-if="item.anchor"
+              :href="item.anchor"
+              :aria-label="item.isNext ? `${t('ownerHome.setupNextStep')}: ${item.actionLabel} \u2014 ${item.label}` : `${item.actionLabel} \u2014 ${item.label}`"
+              class="inline-flex min-h-[44px] items-center text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]"
+              :class="item.isNext
+                ? 'rounded-full bg-[var(--color-secondary)] px-3 font-semibold text-black hover:opacity-90'
+                : 'font-semibold text-brand-secondary hover:underline'"
+            >{{ item.actionLabel }}</a>
+            <RouterLink
+              v-else
+              :to="item.to"
+              :aria-label="item.isNext ? `${t('ownerHome.setupNextStep')}: ${item.actionLabel} \u2014 ${item.label}` : `${item.actionLabel} \u2014 ${item.label}`"
+              class="inline-flex min-h-[44px] items-center text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-secondary)]"
+              :class="item.isNext
+                ? 'rounded-full bg-[var(--color-secondary)] px-3 font-semibold text-black hover:opacity-90'
+                : 'font-semibold text-brand-secondary hover:underline'"
+            >{{ item.actionLabel }}</RouterLink>
+            <RouterLink
+              v-if="item.secondaryTo"
+              :to="item.secondaryTo"
+              class="inline-flex min-h-[44px] items-center text-xs font-semibold text-slate-300 underline"
+            >{{ item.secondaryLabel }}</RouterLink>
+          </div>
+        </div>
+        <span
+          class="ui-status-pill shrink-0 self-start sm:self-center"
+          :class="item.ready
+            ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+            : item.isNext
+              ? 'border-[var(--color-secondary)]/50 bg-[var(--color-secondary)]/15 text-[var(--color-secondary)]'
+              : 'border-amber-500/30 bg-amber-500/15 text-amber-300'"
+        >
+          {{ item.ready ? t("ownerHome.ready") : item.isNext ? t("ownerHome.setupNextStep") : t("ownerHome.missing") }}
+        </span>
+      </li>
+    </ol>
   </article>
 </template>
 
@@ -133,6 +207,11 @@ import { countCustomerVisible } from "../lib/menuVisibility";
 import { buildSetupChecklist, isSetupSettled, nextSetupStep } from "../lib/setupChecklist";
 import { useOrderStore } from "../stores/order";
 import { useTenantStore } from "../stores/tenant";
+
+// hub=true renders the single-list MenuPro hub variant (see template):
+// same derivation, go-live rows, never hides when settled.
+const props = defineProps({ hub: { type: Boolean, default: false } });
+const hub = props.hub;
 
 const { t } = useI18n();
 const tenant = useTenantStore();
@@ -159,6 +238,9 @@ const publishedOwnDishesCount = ref(0);
 // the analytics summary; P2/P3 any in-system order (history probe below,
 // plus the layout-polled order store read reactively in hasOrder).
 const ordersStarted30d = ref(0);
+// All-time handoffs for the first-order tick (never unticks); stays 0
+// when an older backend does not send it — checklist falls back to 30d.
+const ordersStartedEver = ref(0);
 const historyHasOrder = ref(false);
 
 // Expose counts so the parent can pass them to the dish availability panel
@@ -180,6 +262,7 @@ const checklist = computed(() =>
     visibleCategories: checklistCategories.value,
     isMenuOnly: tenant.isMenuOnlyMode,
     ordersStarted30d: ordersStarted30d.value,
+    ordersStartedEver: ordersStartedEver.value,
     hasOrder: hasOrder.value,
   })
 );
@@ -191,16 +274,18 @@ const setupSettled = computed(() => isSetupSettled(checklist.value));
 // owns ready/to, this map owns wording. firstOrder wording differs by
 // product: P1 shares the menu to start a WhatsApp order, P2/P3 view orders.
 const stepCopy = computed(() => ({
-  product: { label: t("ownerHome.setupStepProduct"), actionLabel: t("ownerHome.setupActionProduct") },
-  logo: { label: t("ownerHome.setupStepLogo"), actionLabel: t("ownerHome.setupActionLogo") },
-  design: { label: t("ownerHome.setupStepDesign"), actionLabel: t("ownerHome.setupActionDesign") },
-  about: { label: t("ownerHome.setupStepAbout"), actionLabel: t("ownerHome.setupActionAbout") },
-  whatsapp: { label: t("ownerHome.setupStepWhatsapp"), actionLabel: t("ownerHome.setupActionWhatsapp") },
+  product: { label: t("ownerHome.setupStepProduct"), actionLabel: t("ownerHome.setupActionProduct"), body: t("menuPro.stepProductsBody") },
+  logo: { label: t("ownerHome.setupStepLogo"), actionLabel: t("ownerHome.setupActionLogo"), body: t("menuPro.stepDesignBody") },
+  design: { label: t("ownerHome.setupStepDesign"), actionLabel: t("ownerHome.setupActionDesign"), body: t("menuPro.stepDesignBody") },
+  about: { label: t("ownerHome.setupStepAbout"), actionLabel: t("ownerHome.setupActionAbout"), body: t("menuPro.stepAboutWhatsappBody") },
+  whatsapp: { label: t("ownerHome.setupStepWhatsapp"), actionLabel: t("ownerHome.setupActionWhatsapp"), body: t("menuPro.stepAboutWhatsappBody") },
+  publish: { label: t("ownerHome.setupStepPublish"), actionLabel: t("ownerHome.setupActionPublish"), body: t("menuPro.stepPublishBody") },
   firstOrder: {
     label: t("ownerHome.setupStepFirstOrder"),
     actionLabel: tenant.isMenuOnlyMode
       ? t("ownerHome.setupActionFirstOrderShare")
       : t("ownerHome.setupActionFirstOrderOrders"),
+    body: t("menuPro.stepShareBody"),
   },
 }));
 
@@ -210,11 +295,21 @@ const readinessItems = computed(() =>
   checklist.value.steps.map((step) => ({
     key: step.key,
     label: stepCopy.value[step.key].label,
+    body: stepCopy.value[step.key].body,
     ready: step.ready,
     isNext: step.key === nextStepKey.value,
     // Deep-link every step (done steps too — the owner may still want to
-    // revisit the exact place, e.g. swap the logo).
+    // revisit the exact place, e.g. swap the logo). On the hub the
+    // first-order/share action anchors to the QR card on the same page
+    // instead of leaving for the launch page; analytics (the old hub
+    // step 6) stays reachable as a secondary link on that row.
     to: step.to,
+    anchor: hub && step.key === "firstOrder" && tenant.isMenuOnlyMode ? "#menu-pro-qr" : null,
+    secondaryTo:
+      hub && step.key === "firstOrder" && tenant.isMenuOnlyMode
+        ? "/owner/menu-analytics"
+        : null,
+    secondaryLabel: t("menuPro.stepFirstOrdersCta"),
     actionLabel: stepCopy.value[step.key].actionLabel,
   }))
 );
@@ -227,7 +322,9 @@ const probeFirstOrder = async () => {
         params: { days: 30 },
         timeout: 5000,
       });
-      ordersStarted30d.value = deriveMenuAnalytics(data).ordersStarted;
+      const derived = deriveMenuAnalytics(data);
+      ordersStarted30d.value = derived.ordersStarted;
+      ordersStartedEver.value = derived.ordersStartedEver ?? 0;
     } else if (!hasOrder.value) {
       // Store first (layout poll / orders page may already hold orders);
       // only probe history when the store is empty. limit=1: existence only.

@@ -72,7 +72,7 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
   // B-38 (published counts): 1 published + 1 draft category, 2 published +
   // 1 draft dish → the emitted counts are 1 / 2, not 2 / 3. With the empty
   // tenant profile only the amin product step ticks, so the score is
-  // 1 of 6 = 17% with 5 steps left.
+  // 1 of 7 = 14% with 6 steps left (publish step added 29 Dec).
   it("counts published items only — drafts do not score as added", async () => {
     api.get.mockImplementation((url) =>
       url.includes("/super-categories/")
@@ -101,8 +101,8 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
     expect(loaded[0][0].categoriesCount).toBe(1);
     expect(loaded[0][0].dishesCount).toBe(2);
     expect(wrapper.emitted("error")).toBeFalsy();
-    expect(wrapper.text()).toContain("17%");
-    expect(wrapper.text()).toContain('ownerHome.setupStepsLeft_other({"count":5})');
+    expect(wrapper.text()).toContain("14%");
+    expect(wrapper.text()).toContain('ownerHome.setupStepsLeft_other({"count":6})');
     expect(wrapper.text()).toContain("ownerHome.setupStepProduct");
   });
 
@@ -139,7 +139,7 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
     expect(wrapper.emitted("loaded")).toBeTruthy();
     expect(wrapper.emitted("loaded")[0][0].categoriesCount).toBe(1);
     expect(wrapper.text()).not.toContain("ownerHome.readinessLoadError");
-    expect(wrapper.text()).toContain("17%");
+    expect(wrapper.text()).toContain("14%");
   });
 
   // Draft-only menu → counts are 0 / 0 and the score is genuinely 0% (this is
@@ -168,7 +168,7 @@ describe("OwnerDashboardReadiness — G4b-E (B-38 error state + published counts
   });
 });
 
-describe("OwnerDashboardReadiness — amin 6-step fitting", () => {
+describe("OwnerDashboardReadiness — amin 7-step fitting", () => {
   let wrapper;
 
   beforeEach(() => {
@@ -212,12 +212,13 @@ describe("OwnerDashboardReadiness — amin 6-step fitting", () => {
 
     expect(wrapper.emitted("loaded")[0][0].dishesCount).toBe(1);
     expect(wrapper.text()).toContain("0%");
-    expect(wrapper.text()).toContain('ownerHome.setupStepsLeft_other({"count":6})');
+    expect(wrapper.text()).toContain('ownerHome.setupStepsLeft_other({"count":7})');
   });
 
   // Core complete (published + product + WhatsApp + first order) hides the
   // card even with polish steps missing — established tenants not nagged.
-  // P1 first order comes from the analytics summary (orders started 30d).
+  // P1 first order comes from the analytics summary (orders started ever;
+  // the 30d count remains a fallback signal).
   it("menu-only core-complete hides the card; first order from analytics", async () => {
     useTenantStore().$patch({
       meta: {
@@ -273,8 +274,8 @@ describe("OwnerDashboardReadiness — amin 6-step fitting", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("ownerHome.setupStepFirstOrder");
-    // product + whatsapp done = 2 of 6.
-    expect(wrapper.text()).toContain("33%");
+    // product + whatsapp + publish done = 3 of 7.
+    expect(wrapper.text()).toContain("43%");
   });
 });
 
@@ -353,9 +354,9 @@ describe("OwnerDashboardReadiness — deterministic next step (no duplicate bann
     expect(wrapper.text()).not.toContain("ownerHome.setupNextStep");
   });
 
-  // All six done but unpublished: card still shows (menu invisible) yet
-  // there is no next step to mark.
-  it("all six done (unpublished) shows card with no next step", async () => {
+  // Everything but publish done: card shows, publish IS the next step,
+  // and the score is 86% / 1 left — never 100% on an invisible menu.
+  it("all but publish done (unpublished) marks publish as next step", async () => {
     useTenantStore().$patch({
       meta: {
         profile: {
@@ -380,8 +381,72 @@ describe("OwnerDashboardReadiness — deterministic next step (no duplicate bann
     await flushPromises();
     await flushPromises();
 
+    expect(wrapper.text()).toContain("86%");
+    expect(wrapper.text()).not.toContain("100%");
+    const nextCards = wrapper.findAll('[data-next-step="true"]');
+    expect(nextCards).toHaveLength(1);
+    expect(nextCards[0].text()).toContain("ownerHome.setupStepPublish");
+    const links = nextCards[0].findAllComponents({ name: "RouterLink" });
+    expect(links[0].props("to")).toBe("/owner/profile?tab=publish");
+  });
+
+  // Hub variant: ONE list with done/next/missing rows, still shown when
+  // settled (permanent map), first-order row anchors to the QR card and
+  // keeps analytics as a secondary link.
+  it("hub variant renders single list and stays visible when settled", async () => {
+    useTenantStore().$patch({
+      meta: {
+        profile: {
+          menu_only_mode: true,
+          is_menu_published: true,
+          logo_url: "https://cdn.example/logo.png",
+          hero_url: "https://cdn.example/hero.jpg",
+          tagline: "Wood-fired since 1998",
+          description: "Family restaurant in the medina.",
+          whatsapp: "0612345678",
+        },
+      },
+    });
+    api.get.mockImplementation(
+      routes({
+        "/analytics/summary/": Promise.resolve({
+          data: { days: 30, counts: { order_handoff_click: 0 }, orders_started_ever: 2 },
+        }),
+      })
+    );
+
+    wrapper = mount(OwnerDashboardReadiness, {
+      props: { hub: true },
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    });
+    await flushPromises();
+    await flushPromises();
+
+    // Settled (all seven done incl. ever-handoff) yet hub list shows.
     expect(wrapper.text()).toContain("100%");
+    const rows = wrapper.findAll('[data-testid^="menu-pro-step-"]');
+    expect(rows).toHaveLength(7);
+    expect(rows.map((r) => r.attributes("data-testid"))).toEqual([
+      "menu-pro-step-product",
+      "menu-pro-step-logo",
+      "menu-pro-step-design",
+      "menu-pro-step-about",
+      "menu-pro-step-whatsapp",
+      "menu-pro-step-publish",
+      "menu-pro-step-firstOrder",
+    ]);
     expect(wrapper.findAll('[data-next-step="true"]')).toHaveLength(0);
-    expect(wrapper.text()).not.toContain("ownerHome.setupNextStep");
+    const firstOrder = wrapper.find('[data-testid="menu-pro-step-firstOrder"]');
+    expect(firstOrder.find('a[href="#menu-pro-qr"]').exists()).toBe(true);
+    const secondary = firstOrder
+      .findAllComponents({ name: "RouterLink" })
+      .map((l) => l.props("to"));
+    expect(secondary).toContain("/owner/menu-analytics");
+    // Product row uses the import-door mapping on P1.
+    const productLinks = wrapper
+      .find('[data-testid="menu-pro-step-product"]')
+      .findAllComponents({ name: "RouterLink" })
+      .map((l) => l.props("to"));
+    expect(productLinks).toContain("/owner/menu-pro/import");
   });
 });

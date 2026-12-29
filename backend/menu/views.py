@@ -2821,6 +2821,13 @@ class AnalyticsSummaryView(APIView):
         counts = {event_type: int(raw_counts.get(event_type, 0)) for event_type in ANALYTICS_EVENT_TYPES}
         menu_views = counts.get("menu_view", 0)
         order_actions = counts.get("order_handoff_click", 0) + counts.get("checkout_click", 0)
+        # All-time WhatsApp orders started (29 Dec): the setup checklist
+        # first-order tick is monotonic ("ever"), while `counts` stays the
+        # requested window for analytics/renewal. One extra indexed count
+        # on the tenant-schema event table; no customer data involved.
+        orders_started_ever = int(
+            AnalyticsEvent.objects.filter(event_type="order_handoff_click").count()
+        )
         interaction_rate = round((order_actions / menu_views) * 100, 2) if menu_views else 0.0
 
         top_categories = list(
@@ -2845,6 +2852,7 @@ class AnalyticsSummaryView(APIView):
                 "top_categories": top_categories,
                 "top_dishes": top_dishes,
                 "interaction_rate_pct": interaction_rate,
+                "orders_started_ever": orders_started_ever,
             },
             status=status.HTTP_200_OK,
         )

@@ -1,5 +1,6 @@
 /**
- * Amin 6-step setup checklist (fitting slice, 28 Dec 2026): pure derivation
+ * Amin 7-step setup checklist (fitting slice 28 Dec, publish-step truth
+ * 29 Dec 2026): pure derivation
  * behind OwnerDashboardReadiness. Matrix over each step's honest signal —
  * theme colour defaults must never count as design, a bare/invalid WhatsApp
  * number must never count as connected, and coreComplete is the anti-nag
@@ -26,22 +27,29 @@ const fullProfile = (over = {}) => ({
 const step = (checklist, key) => checklist.steps.find((s) => s.key === key);
 
 describe("buildSetupChecklist — shape", () => {
-  it("always returns the six amin steps in order, each deep-linked", () => {
+  it("always returns the seven amin steps in order, each deep-linked", () => {
     const c = buildSetupChecklist();
     expect(c.steps.map((s) => s.key)).toEqual(SETUP_STEP_KEYS);
-    expect(c.total).toBe(6);
+    expect(c.total).toBe(7);
     expect(c.steps.every((s) => s.to.startsWith("/owner/"))).toBe(true);
     expect(step(c, "product").to).toBe("/owner/menu-builder?tab=dishes");
     expect(step(c, "logo").to).toBe("/owner/profile?tab=theme");
     expect(step(c, "design").to).toBe("/owner/profile?tab=theme");
     expect(step(c, "about").to).toBe("/owner/profile");
     expect(step(c, "whatsapp").to).toBe("/owner/profile");
+    expect(step(c, "publish").to).toBe("/owner/profile?tab=publish");
+    expect(step(c, "publish").ready).toBe(false);
   });
 
-  it("empty input: nothing ready, 6 left, 0%, not settled", () => {
+  it("P1 product step lands on the MenuPro import doors (one mapping)", () => {
+    const c = buildSetupChecklist({ isMenuOnly: true });
+    expect(step(c, "product").to).toBe("/owner/menu-pro/import");
+  });
+
+  it("empty input: nothing ready, 7 left, 0%, not settled", () => {
     const c = buildSetupChecklist();
     expect(c.doneCount).toBe(0);
-    expect(c.stepsLeft).toBe(6);
+    expect(c.stepsLeft).toBe(7);
     expect(c.score).toBe(0);
     expect(c.complete).toBe(false);
     expect(c.coreComplete).toBe(false);
@@ -103,12 +111,20 @@ describe("buildSetupChecklist — step signals", () => {
 });
 
 describe("buildSetupChecklist — first order by product", () => {
-  it("P1 menu-only: orders started (30d) ticks it, deep-links to launch", () => {
+  it("P1 menu-only: orders started ever ticks it, deep-links to launch", () => {
     const none = buildSetupChecklist({ isMenuOnly: true, ordersStarted30d: 0, hasOrder: true });
     expect(step(none, "firstOrder").ready).toBe(false);
     expect(step(none, "firstOrder").to).toBe("/owner/launch");
     const some = buildSetupChecklist({ isMenuOnly: true, ordersStarted30d: 2 });
     expect(step(some, "firstOrder").ready).toBe(true);
+    // Ever, not 30d: an old handoff outside the window still ticks, and
+    // the tick never moves backwards when the window empties.
+    const ever = buildSetupChecklist({
+      isMenuOnly: true,
+      ordersStarted30d: 0,
+      ordersStartedEver: 1,
+    });
+    expect(step(ever, "firstOrder").ready).toBe(true);
   });
 
   it("P2/P3: an in-system order ticks it, deep-links to orders", () => {
@@ -121,7 +137,7 @@ describe("buildSetupChecklist — first order by product", () => {
 });
 
 describe("buildSetupChecklist — complete vs coreComplete", () => {
-  it("all six ready → complete, settled, 100%", () => {
+  it("all seven ready (incl. published) → complete, settled, 100%", () => {
     const c = buildSetupChecklist({
       profile: fullProfile(),
       visibleDishes: 4,
@@ -144,8 +160,23 @@ describe("buildSetupChecklist — complete vs coreComplete", () => {
     });
     expect(c.complete).toBe(false);
     expect(c.coreComplete).toBe(true);
+    // logo/design/about open; publish ticked (profile published).
     expect(c.stepsLeft).toBe(3);
     expect(isSetupSettled(c)).toBe(true);
+  });
+
+  it("everything but publish done is NOT 100% / 0 left (publish truth)", () => {
+    const c = buildSetupChecklist({
+      profile: fullProfile({ is_menu_published: false }),
+      visibleDishes: 4,
+      hasOrder: true,
+    });
+    expect(step(c, "publish").ready).toBe(false);
+    expect(c.complete).toBe(false);
+    expect(c.stepsLeft).toBe(1);
+    expect(c.score).toBe(86);
+    expect(nextSetupStep(c).key).toBe("publish");
+    expect(isSetupSettled(c)).toBe(false);
   });
 
   it("unpublished menu blocks coreComplete even with product/whatsapp/order", () => {
@@ -188,6 +219,21 @@ describe("nextSetupStep — deterministic assistant next step", () => {
       },
     ],
     [
+      "publish",
+      {
+        visibleDishes: 1,
+        hasOrder: false,
+        profile: {
+          logo_url: "l.png",
+          hero_url: "h.jpg",
+          tagline: "T",
+          description: "D",
+          whatsapp: "0612345678",
+          is_menu_published: false,
+        },
+      },
+    ],
+    [
       "firstOrder",
       {
         visibleDishes: 1,
@@ -198,6 +244,7 @@ describe("nextSetupStep — deterministic assistant next step", () => {
           tagline: "T",
           description: "D",
           whatsapp: "0612345678",
+          is_menu_published: true,
         },
       },
     ],
@@ -208,9 +255,9 @@ describe("nextSetupStep — deterministic assistant next step", () => {
     expect(next.to.startsWith("/owner/")).toBe(true);
   });
 
-  it("all six done → null (even unpublished, nothing left to do)", () => {
+  it("all seven done → null", () => {
     const c = buildSetupChecklist({
-      profile: fullProfile({ is_menu_published: false }),
+      profile: fullProfile(),
       visibleDishes: 1,
       hasOrder: true,
     });
@@ -235,10 +282,10 @@ describe("nextSetupStep — deterministic assistant next step", () => {
     expect(nextSetupStep(buildSetupChecklist({ visibleDishes: 0 })).key).toBe("product");
   });
 
-  it("first-order signal passes through: P1 30d window vs P2/P3 existence", () => {
+  it("first-order signal passes through: P1 ever vs P2/P3 existence", () => {
     const done = {
       visibleDishes: 1,
-      profile: fullProfile({ is_menu_published: false }),
+      profile: fullProfile(),
     };
     const p1 = nextSetupStep(
       buildSetupChecklist({ ...done, isMenuOnly: true, ordersStarted30d: 0, hasOrder: true })

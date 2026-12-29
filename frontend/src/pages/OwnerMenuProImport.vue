@@ -17,8 +17,10 @@
       </RouterLink>
     </section>
 
-    <!-- One door at a time: the 38-pack gallery must not bury the CSV
-         and manual doors (or the review) under a phone-length scroll. -->
+    <!-- One door at a time, wedge-first order (29 Dec): photo of the
+         paper menu, type quickly, CSV, template pack LAST — the 38-pack
+         gallery was the default door and buried review under a
+         phone-length scroll of example packs. -->
     <div class="grid grid-cols-2 gap-2 sm:grid-cols-4" role="tablist" :aria-label="t('menuProImport.doorsLabel')">
       <button
         v-for="door in doors"
@@ -37,8 +39,9 @@
       </button>
     </div>
 
-    <!-- Door A: template pack (existing gallery; confirm + draft note
-         are already honest there). -->
+
+    <!-- Door D (last): template pack (existing gallery; confirm + draft
+         note are already honest there). -->
     <section v-if="activeDoor === 'template'" class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-template">
       <div>
         <h3 class="text-sm font-semibold text-white">{{ t("menuProImport.doorTemplateTitle") }}</h3>
@@ -47,7 +50,7 @@
       <TemplateGallery @applied="onDoorApplied" />
     </section>
 
-    <!-- Door B: CSV import, draft landing + owner-word row errors. -->
+    <!-- Door C: CSV import, draft landing + owner-word row errors. -->
     <section v-else-if="activeDoor === 'csv'" class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-csv">
       <div>
         <h3 class="text-sm font-semibold text-white">{{ t("menuProImport.doorCsvTitle") }}</h3>
@@ -81,7 +84,7 @@
       <p v-if="csvError" class="text-xs text-red-300" role="alert">{{ csvError }}</p>
     </section>
 
-    <!-- Door C: manual rapide — name + price + category, add-and-continue. -->
+    <!-- Door B: manual rapide — name + price + category, add-and-continue. -->
     <section v-else-if="activeDoor === 'manual'" class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-door-manual">
       <div>
         <h3 class="text-sm font-semibold text-white">{{ t("menuProImport.doorManualTitle") }}</h3>
@@ -142,7 +145,7 @@
       </p>
     </section>
 
-    <!-- Door D: photo of the paper menu (existing MenuPhotoImportDialog,
+    <!-- Door A (default): photo of the paper menu (MenuPhotoImportDialog,
          same door as the builder toolbar — extraction lands as drafts
          the owner confirms; blank price is asked, never invented; an
          unconfigured vision key answers honestly inside the dialog).
@@ -165,7 +168,7 @@
 
     <!-- Review: every door lands here. Grouped by category, inline
          name/price edit, availability + publish toggles, delete. -->
-    <section class="ui-panel space-y-3 p-4 sm:p-5" data-testid="menu-pro-review">
+    <section id="menu-pro-review" class="ui-panel scroll-mt-24 space-y-3 p-4 sm:p-5" data-testid="menu-pro-review">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 class="text-sm font-semibold text-white">{{ t("menuProImport.reviewTitle") }}</h3>
@@ -190,6 +193,30 @@
             {{ t("menuProImport.publishAll") }}
           </button>
         </div>
+      </div>
+
+
+      <!-- Completion next-action (29 Dec): ready items + no drafts is the
+           win moment — route to the guide's next derived step (design /
+           WhatsApp / publish / share QR) instead of leaving the owner
+           to scroll back to "Back to the guide". -->
+      <div
+        v-if="nextAction"
+        class="flex flex-col gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-3 sm:flex-row sm:items-center"
+        role="status"
+        data-testid="menu-pro-import-next"
+      >
+        <div class="min-w-0 flex-1">
+          <h4 class="text-sm font-semibold text-emerald-200">{{ t("menuProImport.nextTitle") }}</h4>
+          <p class="mt-0.5 text-[13px] leading-relaxed text-slate-300">{{ t("menuProImport.nextBody") }}</p>
+        </div>
+        <RouterLink
+          :to="nextAction.to"
+          class="ui-btn-primary ui-touch-target ui-press inline-flex shrink-0 items-center justify-center px-4 text-xs font-semibold"
+          data-testid="menu-pro-import-next-cta"
+        >
+          {{ nextAction.label }}
+        </RouterLink>
       </div>
 
       <!-- Bulk photos: one picker, files matched to items by name
@@ -347,6 +374,49 @@
       </div>
       <p v-if="reviewError" class="text-xs text-red-300" role="alert">{{ reviewError }}</p>
     </section>
+    <!-- Sticky review summary (29 Dec): the review + publish-all must stay
+         reachable while scrolling a door (template gallery especially),
+         and the win moment must carry the next action instead of a dead
+         end. One bar, same counts/action as the review header. It lives
+         at the END of the page flow: sticky-bottom only pins an element
+         whose natural place is below the fold (verified by scroll probe
+         29 Dec — a top-placed bar scrolls away). -->
+    <div
+      v-if="counts.total && !loading"
+      class="sticky bottom-[5.5rem] z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-600/70 bg-slate-900/95 p-3 shadow-lg lg:bottom-4"
+      data-testid="menu-pro-review-sticky"
+    >
+      <p class="min-w-0 text-[13px] font-medium text-slate-200" role="status">
+        {{ t("menuProImport.reviewReady", { ready: counts.ready, total: counts.total }) }}
+        <span v-if="counts.drafts"> · {{ t("menuProImport.reviewDrafts", { n: counts.drafts }) }}</span>
+      </p>
+      <button
+        v-if="counts.drafts"
+        type="button"
+        class="ui-btn-primary ui-touch-target ui-press shrink-0 px-4 text-xs font-semibold disabled:opacity-50"
+        :disabled="publishingAll"
+        data-testid="menu-pro-sticky-publish-all"
+        @click="publishAllDrafts"
+      >
+        {{ t("menuProImport.publishAll") }}
+      </button>
+      <RouterLink
+        v-else-if="nextAction"
+        :to="nextAction.to"
+        class="ui-btn-primary ui-touch-target ui-press inline-flex shrink-0 items-center px-4 text-xs font-semibold"
+        data-testid="menu-pro-sticky-next"
+      >
+        {{ nextAction.label }}
+      </RouterLink>
+      <a
+        v-else
+        href="#menu-pro-review"
+        class="ui-btn-outline ui-touch-target ui-press inline-flex shrink-0 items-center px-4 text-xs font-semibold"
+      >
+        {{ t("menuProImport.reviewTitle") }}
+      </a>
+    </div>
+
     <MenuPhotoImportDialog :open="showPhotoImport" @close="showPhotoImport = false" @imported="onPhotoImported" />
   </div>
 </template>
@@ -359,6 +429,8 @@ import TemplateGallery from "../components/TemplateGallery.vue";
 import { useConfirmModal } from "../composables/useConfirmModal";
 import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
+import { buildSetupChecklist, nextSetupStep } from "../lib/setupChecklist";
+import { useTenantStore } from "../stores/tenant";
 import { categoryApi, dishApi, superCategoryApi, uploadApi } from "../lib/onboardingApi";
 import {
   buildCsvExample,
@@ -371,12 +443,15 @@ import {
 } from "../lib/menuProImport";
 
 const { t } = useI18n();
-const activeDoor = ref("template");
+const tenant = useTenantStore();
+// Wedge-first: a real owner has a paper menu or knows their best items;
+// the template gallery is the fallback, not the front door.
+const activeDoor = ref("photo");
 const doors = computed(() => [
-  { key: "template", label: t("menuProImport.doorTemplateShort") },
-  { key: "csv", label: t("menuProImport.doorCsvShort") },
-  { key: "manual", label: t("menuProImport.doorManualShort") },
   { key: "photo", label: t("menuProImport.doorPhotoShort") },
+  { key: "manual", label: t("menuProImport.doorManualShort") },
+  { key: "csv", label: t("menuProImport.doorCsvShort") },
+  { key: "template", label: t("menuProImport.doorTemplateShort") },
 ]);
 const { confirm } = useConfirmModal();
 
@@ -389,6 +464,38 @@ const reviewError = ref("");
 
 const groups = computed(() => groupReview(categories.value, dishes.value));
 const counts = computed(() => reviewCounts(categories.value, dishes.value));
+
+// Completion next-action: only at the win moment (ready items, no
+// drafts left). Derived from the same checklist as the hub so the two
+// surfaces can never name different next steps. Unknown profile meta
+// routes back to the guide instead of guessing a step.
+const nextAction = computed(() => {
+  if (loading.value || !(counts.value.ready > 0) || counts.value.drafts > 0) return null;
+  const profile = tenant.meta?.profile;
+  if (!profile) return { key: "guide", to: "/owner/menu-pro", label: t("menuProImport.backHub") };
+  const checklist = buildSetupChecklist({
+    profile,
+    visibleDishes: counts.value.ready,
+    isMenuOnly: true,
+  });
+  const next = nextSetupStep(checklist);
+  if (!next || next.key === "firstOrder") {
+    return {
+      key: "share",
+      to: "/owner/menu-pro#menu-pro-qr",
+      label: t("ownerHome.setupActionFirstOrderShare"),
+    };
+  }
+  const labels = {
+    product: t("ownerHome.setupActionProduct"),
+    logo: t("ownerHome.setupActionLogo"),
+    design: t("ownerHome.setupActionDesign"),
+    about: t("ownerHome.setupActionAbout"),
+    whatsapp: t("ownerHome.setupActionWhatsapp"),
+    publish: t("ownerHome.setupActionPublish"),
+  };
+  return { key: next.key, to: next.to, label: labels[next.key] || t("menuProImport.backHub") };
+});
 
 const load = async () => {
   loading.value = true;

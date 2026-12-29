@@ -28,7 +28,20 @@
       <p class="break-all rounded-xl border border-slate-700/60 bg-slate-900/60 px-3 py-2 text-sm font-medium text-slate-200" dir="ltr">
         {{ menuUrl }}
       </p>
+      <!-- Unpublished (or unknown) menu: publishing is the primary
+           action; copy/download/print stay possible only behind a
+           named confirm, so a printed QR never silently opens an
+           invisible menu. Open-menu preview stays unguarded — the
+           owner checking their own draft is legitimate. -->
       <div class="flex flex-wrap gap-2 pt-1">
+        <RouterLink
+          v-if="unpublished"
+          to="/owner/profile?tab=publish"
+          class="ui-touch-target ui-btn-primary ui-press inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold"
+          data-testid="qr-publish-first"
+        >
+          {{ t('ownerMenuBuilder.qrPublishFirst') }}
+        </RouterLink>
         <button
           type="button"
           class="ui-touch-target ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold"
@@ -37,15 +50,16 @@
           <AppIcon name="copy" class="h-3.5 w-3.5" aria-hidden="true" />
           {{ copied ? t('ownerMenuBuilder.qrCopied') : t('ownerMenuBuilder.qrCopyLink') }}
         </button>
-        <a
+        <button
           v-if="qrSrc"
-          :href="qrSrc"
-          download="menu-qr.png"
+          type="button"
           class="ui-touch-target ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold"
+          data-testid="qr-download"
+          @click="downloadQr"
         >
           <AppIcon name="download" class="h-3.5 w-3.5" aria-hidden="true" />
           {{ t('ownerMenuBuilder.qrDownload') }}
-        </a>
+        </button>
         <button
           v-if="qrSrc"
           type="button"
@@ -78,7 +92,9 @@
 // (dishes; auto-redirects when there is a single menu), NOT /menu (the
 // Infos/lead page — a scan must land on food, not a contact form).
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { RouterLink } from 'vue-router';
 import AppIcon from './AppIcon.vue';
+import { useConfirmModal } from '../composables/useConfirmModal';
 import { useI18n } from '../composables/useI18n';
 import { useToastStore } from '../stores/toast';
 import { useTenantStore } from '../stores/tenant';
@@ -86,11 +102,25 @@ import { useTenantStore } from '../stores/tenant';
 const { t } = useI18n();
 const toast = useToastStore();
 const tenant = useTenantStore();
-// Printing/sharing the QR before publishing sends scanners to an unpublished
-// menu — warn on the card itself. Unknown meta (not loaded) stays silent.
+const { confirm } = useConfirmModal();
+// Printing/sharing the QR before publishing sends scanners to an
+// unpublished menu — warn on the card itself and guard copy/download/
+// print behind a named confirm (29 Dec). Unknown meta counts as
+// unpublished: silence on missing state was the hole (stale/unloaded
+// meta showed a fully usable QR for an invisible menu).
 const unpublished = computed(
-  () => tenant.meta?.profile?.is_menu_published === false
+  () => tenant.meta?.profile?.is_menu_published !== true
 );
+
+// True = proceed. Published menus never see the confirm.
+const confirmShareIfUnpublished = async (confirmLabel) => {
+  if (!unpublished.value) return true;
+  return confirm({
+    title: t('ownerMenuBuilder.qrShareConfirmTitle'),
+    body: t('ownerMenuBuilder.qrShareConfirmBody'),
+    confirmLabel,
+  });
+};
 
 const menuUrl = computed(
   () => `${typeof window === 'undefined' ? '' : window.location.origin}/browse`
@@ -119,7 +149,16 @@ onBeforeUnmount(() => clearTimeout(copiedTimer));
 // Print sheet (menu-owner panel, 16 Dec): one clean page - name, big QR,
 // scan hint, URL - for the door/counter. Popup-blocked falls back to toast
 // pointing at the PNG download, never a silent no-op.
-const printQr = () => {
+const downloadQr = async () => {
+  if (!(await confirmShareIfUnpublished(t('ownerMenuBuilder.qrDownload')))) return;
+  const a = document.createElement('a');
+  a.href = qrSrc.value;
+  a.download = 'menu-qr.png';
+  a.click();
+};
+
+const printQr = async () => {
+  if (!(await confirmShareIfUnpublished(t('ownerMenuBuilder.qrPrint')))) return;
   const name = tenant.meta?.name || "";
   const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const w = window.open("", "_blank", "width=520,height=720");
@@ -138,6 +177,7 @@ const printQr = () => {
 };
 
 const copyLink = async () => {
+  if (!(await confirmShareIfUnpublished(t('ownerMenuBuilder.qrCopyLink')))) return;
   let ok;
   try {
     await navigator.clipboard.writeText(menuUrl.value);

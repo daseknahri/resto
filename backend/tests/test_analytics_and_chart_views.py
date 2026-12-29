@@ -279,8 +279,23 @@ class AnalyticsSummaryViewTests(SimpleTestCase):
             resp = self._get()
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        for field in ("days", "since", "total_events", "counts", "top_categories", "top_dishes", "interaction_rate_pct"):
+        for field in ("days", "since", "total_events", "counts", "top_categories", "top_dishes", "interaction_rate_pct", "orders_started_ever"):
             self.assertIn(field, resp.data, f"Missing field: {field}")
+
+    def test_orders_started_ever_is_all_time_handoff_count(self):
+        """Checklist first-order tick is monotonic: ever count is queried
+        without the window filter, by handoff event type only."""
+        with patch("menu.views.AnalyticsEvent") as mock_ae:
+            qs = MagicMock()
+            mock_ae.objects.filter.return_value = qs
+            qs.values.return_value.annotate.return_value = []
+            qs.count.return_value = 7
+            qs.exclude.return_value.values.return_value.annotate.return_value.order_by.return_value.__getitem__.return_value = []
+            resp = self._get(params={"days": "30"})
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["orders_started_ever"], 7)
+        mock_ae.objects.filter.assert_any_call(event_type="order_handoff_click")
 
     def test_days_clamped_to_90(self):
         with patch("menu.views.AnalyticsEvent") as mock_ae:

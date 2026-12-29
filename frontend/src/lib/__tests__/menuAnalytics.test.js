@@ -59,6 +59,19 @@ describe("deriveMenuAnalytics — menu-only renewal proof", () => {
     expect(kpis.topDishes[0].label).toBe("couscous royal");
   });
 
+  it("ordersStartedEver passes through; missing/garbage is null, not zero", () => {
+    expect(
+      deriveMenuAnalytics({ counts: {}, orders_started_ever: 4 }).ordersStartedEver
+    ).toBe(4);
+    expect(deriveMenuAnalytics({ counts: {} }).ordersStartedEver).toBeNull();
+    expect(
+      deriveMenuAnalytics({ counts: {}, orders_started_ever: "x" }).ordersStartedEver
+    ).toBeNull();
+    expect(
+      deriveMenuAnalytics({ counts: {}, orders_started_ever: 0 }).ordersStartedEver
+    ).toBe(0);
+  });
+
   it("ignores negative/garbage counts (privacy-safe aggregates only)", () => {
     const kpis = deriveMenuAnalytics({
       counts: { menu_view: -5, order_handoff_click: "x", dish_view: null },

@@ -24,6 +24,14 @@ export function deriveMenuAnalytics(summary) {
   };
   const menuViews = num("menu_view");
   const whatsappHandoffs = num("order_handoff_click");
+  // All-time handoffs (checklist first-order tick): null when the
+  // backend did not send it, so callers can fall back to the window
+  // count instead of reading a false zero.
+  const everRaw = Number(summary?.orders_started_ever);
+  const ordersStartedEver =
+    summary?.orders_started_ever == null || !Number.isFinite(everRaw) || everRaw < 0
+      ? null
+      : everRaw;
   return {
     days: Number(summary?.days || 30),
     menuViews,
@@ -31,6 +39,7 @@ export function deriveMenuAnalytics(summary) {
     categoryViews: num("category_view"),
     whatsappHandoffs,
     ordersStarted: whatsappHandoffs,
+    ordersStartedEver,
     // Repeat handoff taps can outnumber counted views; a >100% "share of
     // views" is impossible, so render null (UI shows an em dash) instead
     // of a fabricated rate. 0 views + 0 handoffs stays an honest 0.

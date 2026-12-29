@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { flushPromises, shallowMount } from "@vue/test-utils";
+import { setActivePinia, createPinia } from "pinia";
 
 vi.mock("../../composables/useI18n", () => ({
   useI18n: () => ({ t: (k, p) => (p ? `${k}:${JSON.stringify(p)}` : k) }),
@@ -42,8 +43,12 @@ import OwnerMenuProImport from "../OwnerMenuProImport.vue";
 
 let wrapper;
 afterEach(() => wrapper?.unmount());
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
+  setActivePinia(createPinia());
+  const { useTenantStore } = await import("../../stores/tenant");
+  // Unknown profile by default: completion next-action routes to guide.
+  useTenantStore().$patch({ meta: null });
   apiGet.mockImplementation(async (url) =>
     url === "/categories/"
       ? { data: [{ id: 1, name: "Plats", is_published: true }] }
@@ -74,11 +79,30 @@ const mount = async () => {
 };
 
 describe("OwnerMenuProImport", () => {
-  it("renders four doors and a truthful review counter", async () => {
+  it("renders four doors wedge-first and a truthful review counter", async () => {
     await mount();
-    // One door at a time (gallery must not bury the other doors).
-    expect(wrapper.find('[data-testid="menu-pro-door-template"]').exists()).toBe(true);
+    // Wedge-first order, photo default, template last (29 Dec).
+    const tabs = wrapper
+      .findAll('[role="tab"]')
+      .map((b) => b.attributes("data-testid"));
+    expect(tabs).toEqual([
+      "menu-pro-door-tab-photo",
+      "menu-pro-door-tab-manual",
+      "menu-pro-door-tab-csv",
+      "menu-pro-door-tab-template",
+    ]);
+    expect(wrapper.find('[data-testid="menu-pro-door-photo"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="menu-pro-door-template"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="menu-pro-door-csv"]').exists()).toBe(false);
+    // Sticky review summary carries counts + publish-all while drafts exist.
+    const sticky = wrapper.find('[data-testid="menu-pro-review-sticky"]');
+    expect(sticky.exists()).toBe(true);
+    expect(sticky.text()).toContain('"ready":1');
+    expect(wrapper.find('[data-testid="menu-pro-sticky-publish-all"]').exists()).toBe(true);
+    // No completion banner while drafts remain.
+    expect(wrapper.find('[data-testid="menu-pro-import-next"]').exists()).toBe(false);
+    await wrapper.find('[data-testid="menu-pro-door-tab-template"]').trigger("click");
+    expect(wrapper.find('[data-testid="menu-pro-door-template"]').exists()).toBe(true);
     await wrapper.find('[data-testid="menu-pro-door-tab-csv"]').trigger("click");
     expect(wrapper.find('[data-testid="menu-pro-door-csv"]').exists()).toBe(true);
     await wrapper.find('[data-testid="menu-pro-door-tab-manual"]').trigger("click");
@@ -183,5 +207,42 @@ describe("OwnerMenuProImport", () => {
     await flushPromises();
     expect(uploadImage).toHaveBeenCalledTimes(1);
     expect(apiPatch).toHaveBeenCalledWith("/dishes/2/", { image_url: "/media/soupe.png" });
+  });
+
+  it("completion banner + sticky next-action when ready and no drafts", async () => {
+    const { useTenantStore } = await import("../../stores/tenant");
+    useTenantStore().$patch({
+      meta: {
+        profile: {
+          logo_url: "https://cdn.example/logo.png",
+          hero_url: "https://cdn.example/hero.jpg",
+          tagline: "Wood-fired since 1998",
+          description: "Family restaurant in the medina.",
+          whatsapp: "0612345678",
+          is_menu_published: false,
+        },
+      },
+    });
+    apiGet.mockImplementation(async (url) =>
+      url === "/categories/"
+        ? { data: [{ id: 1, name: "Plats", is_published: true }] }
+        : {
+            data: [
+              { id: 1, category: 1, name: "Tajine", price: "45.00", is_published: true, is_available: true, is_demo: false },
+            ],
+          }
+    );
+    await mount();
+    const banner = wrapper.find('[data-testid="menu-pro-import-next"]');
+    expect(banner.exists()).toBe(true);
+    expect(banner.text()).toContain("menuProImport.nextTitle");
+    // Next derived step is publish (everything else done, unpublished).
+    const cta = wrapper.find('[data-testid="menu-pro-import-next-cta"]');
+    expect(cta.attributes("href")).toBe("/owner/profile?tab=publish");
+    expect(cta.text()).toContain("ownerHome.setupActionPublish");
+    const stickyNext = wrapper.find('[data-testid="menu-pro-sticky-next"]');
+    expect(stickyNext.exists()).toBe(true);
+    expect(stickyNext.attributes("href")).toBe("/owner/profile?tab=publish");
+    expect(wrapper.find('[data-testid="menu-pro-sticky-publish-all"]').exists()).toBe(false);
   });
 });
