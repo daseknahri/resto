@@ -691,15 +691,19 @@ def initiate_handin(driver_id, amount, *, tenant_id=None, idempotency_key=None,
     # Next103 C fresh: control characters in the hand-in
     # note/idempotency_key were stored verbatim (NUL crashes
     # the row create). Plain text only, payout-door shape.
+    # Next118 C fresh: hand-in note/key C0/DEL controls
+    # refused, but a C1 control (\x80-\x9f) stored
+    # verbatim; DEL/C1 refuse like C0, exact text passes.
     if not isinstance(note, str) or len(note) > 200 or any(
-            ord(_c) < 32 or ord(_c) == 127 for _c in note):
+            ord(_c) < 32 or 127 <= ord(_c) <= 159
+            for _c in note):
         raise CashHandInError(
             "note must be text of 200 characters or fewer.",
             code="bad_note")
     if idempotency_key:
         if not isinstance(idempotency_key, str) \
                 or len(idempotency_key) > 120 or any(
-                    ord(_c) < 32 or ord(_c) == 127
+                    ord(_c) < 32 or 127 <= ord(_c) <= 159
                     for _c in idempotency_key):
             raise CashHandInError(
                 "idempotency_key must be text of 120 characters "
