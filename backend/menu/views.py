@@ -8005,7 +8005,8 @@ class StaffVoidOrderItemView(APIView):
         _raw_void_reason = request.data.get("reason")
         if _raw_void_reason is not None and (
                 not isinstance(_raw_void_reason, str)
-                or len(_raw_void_reason) > 120):
+                or len(_raw_void_reason) > 120
+                or _bad_view_text(_raw_void_reason)):
             return Response(
                 {"detail": "reason must be text of 120 "
                            "characters or fewer.",
@@ -8527,7 +8528,8 @@ class StaffCompOrderItemView(APIView):
         _raw_comp_reason = request.data.get("reason")
         if _raw_comp_reason is not None and (
                 not isinstance(_raw_comp_reason, str)
-                or len(_raw_comp_reason) > 300):
+                or len(_raw_comp_reason) > 300
+                or _bad_view_text(_raw_comp_reason)):
             return Response(
                 {"detail": "reason must be text of 300 "
                            "characters or fewer.",
@@ -14273,7 +14275,8 @@ class OwnerOrderStatusUpdateView(APIView):
         _raw_cancel_note = request.data.get("cancel_note")
         if _raw_cancel_note is not None and (
                 not isinstance(_raw_cancel_note, str)
-                or len(_raw_cancel_note) > 300):
+                or len(_raw_cancel_note) > 300
+                or _bad_view_text(_raw_cancel_note)):
             return Response(
                 {"detail": "cancel_note must be text of 300 "
                            "characters or fewer.",
@@ -14281,7 +14284,8 @@ class OwnerOrderStatusUpdateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST)
         if owner_note is not None and (
                 not isinstance(owner_note, str)
-                or len(owner_note) > 500):
+                or len(owner_note) > 500
+                or _bad_view_text(owner_note)):
             return Response(
                 {"detail": "owner_note must be text of 500 "
                            "characters or fewer.",
@@ -17668,7 +17672,7 @@ class OwnerSectionListCreateView(APIView):
         name = (_raw_name or "").strip()
         if not name:
             return Response({"detail": "Name is required.", "code": "name_required"}, status=status.HTTP_400_BAD_REQUEST)
-        if len(name) > 60:
+        if len(name) > 60 or _bad_view_text(name):
             return Response(
                 {"detail": "name must be 60 characters or fewer.",
                  "code": "bad_name"},
@@ -17681,7 +17685,7 @@ class OwnerSectionListCreateView(APIView):
                  "code": "bad_color"},
                 status=status.HTTP_400_BAD_REQUEST)
         color = (_raw_color or "").strip()
-        if len(color) > 9:
+        if len(color) > 9 or _bad_view_text(color):
             return Response(
                 {"detail": "color must be 9 characters or fewer.",
                  "code": "bad_color"},
@@ -17744,7 +17748,8 @@ class OwnerSectionDetailView(APIView):
                      "code": "bad_name"},
                     status=status.HTTP_400_BAD_REQUEST)
             _strict_name = request.data.get("name").strip()
-            if len(_strict_name) > 60:
+            if len(_strict_name) > 60 \
+                    or _bad_view_text(_strict_name):
                 return Response(
                     {"detail": "name must be 60 characters "
                                "or fewer.",
@@ -17760,7 +17765,8 @@ class OwnerSectionDetailView(APIView):
                      "code": "bad_color"},
                     status=status.HTTP_400_BAD_REQUEST)
             _strict_color = (_raw_color or "").strip()
-            if len(_strict_color) > 9:
+            if len(_strict_color) > 9 \
+                    or _bad_view_text(_strict_color):
                 return Response(
                     {"detail": "color must be 9 characters "
                                "or fewer.",
@@ -18207,8 +18213,32 @@ class OwnerClosureDateListCreateView(APIView):
         return Response(data)
 
     def post(self, request, *args, **kwargs):
-        date_str = (request.data.get("date") or "").strip()
-        label = (request.data.get("label") or "").strip()[:100]
+        # Next125 C fresh (next124 residual lead): the
+        # closure label truncated [:100] and a non-string
+        # date/label crashed .strip(); control/invisible
+        # label text stored verbatim. Real text within
+        # cap only, refused before any create; absent
+        # label keeps "".
+        _raw_date = request.data.get("date")
+        _raw_label = request.data.get("label")
+        if _raw_date is not None and not isinstance(
+                _raw_date, str):
+            return Response(
+                {"detail": "Invalid date format. "
+                           "Use YYYY-MM-DD.",
+                 "code": "bad_date"},
+                status=status.HTTP_400_BAD_REQUEST)
+        if _raw_label is not None and (
+                not isinstance(_raw_label, str)
+                or len(_raw_label.strip()) > 100
+                or _bad_view_text(_raw_label)):
+            return Response(
+                {"detail": "label must be text of 100 "
+                           "characters or fewer.",
+                 "code": "bad_label"},
+                status=status.HTTP_400_BAD_REQUEST)
+        date_str = (_raw_date or "").strip()
+        label = (_raw_label or "").strip()
         if not date_str:
             return Response({"detail": "date is required (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         try:
@@ -18997,7 +19027,10 @@ class WaitlistJoinView(APIView):
             _raw_field = request.data.get(_field)
             if _raw_field is not None and (
                     not isinstance(_raw_field, str)
-                    or len(_raw_field) > _cap):
+                    or len(_raw_field) > _cap
+                    or _bad_view_text(
+                        _raw_field,
+                        multiline=(_field == "notes"))):
                 return Response(
                     {"detail": f"{_field} must be text of "
                                f"{_cap} characters or fewer.",
@@ -19679,7 +19712,8 @@ class OwnerCustomerLoyaltyGrantView(APIView):
         _raw_grant_reason = request.data.get("reason")
         if _raw_grant_reason is not None and (
                 not isinstance(_raw_grant_reason, str)
-                or len(_raw_grant_reason) > 500):
+                or len(_raw_grant_reason) > 500
+                or _bad_view_text(_raw_grant_reason)):
             return Response(
                 {"detail": "reason must be text of 500 "
                            "characters or fewer.",
