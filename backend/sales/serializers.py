@@ -193,7 +193,7 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
         # crashes Lead creation on Postgres. Signup names got
         # this belt in next103 A; the lead name missed it.
         # Plain text only; the edge-trim house shape stays.
-        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 for _c in value):
             raise serializers.ValidationError(
                 "Name must be plain text.")
         return value
@@ -206,13 +206,13 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
         # Lead creation on Postgres. Plain text only; the
         # edge-trim house shape stays. (OwnerReservation
         # Serializer is read-only on every field: no write lane.)
-        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 for _c in value):
             raise serializers.ValidationError(
                 "Source must be plain text.")
         return value
 
     def validate_phone(self, value):
-        if any(ord(_c) < 32 or ord(_c) == 127 for _c in value):
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159 for _c in value):
             raise serializers.ValidationError(
                 "Phone must be plain text.")
         return value
