@@ -848,6 +848,18 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     if not isinstance(data, dict):
         return None
     # Validate audience when client_id is configured
+    # Next125 B fresh (next124 residual lead): a present
+    # aud was unjudged when client_id was empty -- an
+    # empty/non-text/control aud verified. Present aud
+    # is a plain client id; the empty-client_id
+    # any-audience lane itself stays pinned.
+    if "aud" in data and (
+            not isinstance(data["aud"], str)
+            or not 1 <= len(data["aud"]) <= 255
+            or any(not (_c.isascii()
+                        and (_c.isalnum() or _c in "-_."))
+                   for _c in data["aud"])):
+        return None
     if client_id and data.get("aud") != client_id:
         return None
     # Require a sub claim
@@ -897,9 +909,14 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             "accounts.google.com",
             "https://accounts.google.com"):
         return None
-    if "azp" in data and (not isinstance(data["azp"], str)
-                          or (client_id
-                              and data["azp"] != client_id)):
+    if "azp" in data and (
+            not isinstance(data["azp"], str)
+            or not 1 <= len(data["azp"]) <= 255
+            or any(not (_c.isascii()
+                        and (_c.isalnum() or _c in "-_."))
+                   for _c in data["azp"])
+            or (client_id
+                and data["azp"] != client_id)):
         return None
     # Next109 B residual: present hd/at_hash claims were never
     # judged -- a garbage hd (scheme/port/path/underscore/
@@ -1145,6 +1162,56 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     r"[a-z]{2,3}(?:-[A-Z][a-z]{3})?"
                     r"(?:-(?:[A-Z]{2}|[0-9]{3}))?", _locale):
             return None
+        # Next125 B fresh (next124 residual lead): locale
+        # judged shape only -- a fake language/script/
+        # region (xx-XX, en-Xxxx, en-999) verified. Real
+        # ISO 639-1 language (+ Google fil/legacy codes),
+        # a known script, a non-fake region / real UN
+        # M49 numeric region only.
+        _loc_parts = _locale.split("-")
+        _loc_langs = set((
+            "aa ab ae af ak am an ar as av ay az ba be bg "
+            "bh bi bm bn bo br bs ca ce ch co cr cs cu cv "
+            "cy da de dv dz ee el en eo es et eu fa ff fi "
+            "fj fo fr fy ga gd gl gn gu gv ha he hi ho hr "
+            "ht hu hy ia id ie ig ii ik io is it iu ja jv "
+            "ka kg ki kj kk kl km kn ko kr ks ku kv kw ky "
+            "la lb lg li ln lo lt lu lv mg mh mi mk ml mn "
+            "mr ms mt my na nb nd ne ng nl nn no nr nv ny "
+            "oc oj om or os pa pi pl ps pt qu rm rn ro ru "
+            "rw sa sc sd se sg si sk sl sm sn so sq sr ss "
+            "st su sv sw ta te tg th ti tk tl tn to tr ts "
+            "tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo "
+            "za zh zu fil ceb haw hmn iw in jw").split())
+        if _loc_parts[0] not in _loc_langs:
+            return None
+        for _loc_part in _loc_parts[1:]:
+            if len(_loc_part) == 4 and _loc_part not in (
+                    "Latn", "Arab", "Hans", "Hant", "Cyrl",
+                    "Deva", "Beng", "Taml", "Telu", "Knda",
+                    "Mlym", "Gujr", "Guru", "Khmr", "Laoo",
+                    "Mymr", "Ethi", "Geor", "Armn", "Hebr",
+                    "Thai", "Hang", "Grek", "Jpan", "Kore",
+                    "Bopo", "Mong", "Tibt", "Sinh", "Cher",
+                    "Cans", "Ogam", "Runr", "Ital", "Goth",
+                    "Dsrt", "Shaw", "Osma", "Linb", "Tale",
+                    "Tfng", "Vaii", "Bamu", "Java", "Bali",
+                    "Sund", "Lana", "Olck", "Saur", "Kali",
+                    "Lepc", "Rjng", "Glag", "Copt", "Syrc",
+                    "Thaa", "Nkoo", "Phag", "Zanb", "Hira",
+                    "Kana", "Hrkt"):
+                return None
+            if len(_loc_part) == 2 and _loc_part in (
+                    "XX", "ZZ", "AA", "QQ", "XZ"):
+                return None
+            if len(_loc_part) == 3 and _loc_part not in (
+                    "001", "002", "009", "011", "013",
+                    "014", "015", "017", "018", "019",
+                    "021", "029", "030", "034", "035",
+                    "039", "053", "054", "057", "061",
+                    "142", "143", "145", "150", "151",
+                    "154", "155", "419", "830"):
+                return None
     # Next114 B residual: present given_name/family_name
     # profile claims were never judged -- a garbage given/
     # family name (non-text, empty, padded, control
@@ -1197,8 +1264,13 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 return None
     if "preferred_username" in data:
         _v = data["preferred_username"]
+        # Next125 B fresh: edge/consecutive dots and a
+        # repeated/edge @ verified (".karim", "a@b@c").
         if not isinstance(_v, str) \
                 or not 1 <= len(_v) <= 64 \
+                or not _v[0].isalnum() \
+                or not _v[-1].isalnum() \
+                or ".." in _v or _v.count("@") > 1 \
                 or any(not (_c.isascii()
                             and (_c.isalnum()
                                  or _c in "-_.@"))
@@ -1236,6 +1308,12 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 or not 1 <= len(_v) <= 64 \
                 or not _re_tz.fullmatch(
                     r"[A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*", _v):
+            return None
+        # Next125 B fresh: shape only -- Foo/Bar verified.
+        # A real IANA zone only (tzdata is a dependency).
+        from zoneinfo import available_timezones as _atz
+
+        if _v not in _atz():
             return None
     if "birthdate" in data:
         import re as _re_bd
@@ -1313,6 +1391,14 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     and _v.isdigit()
                     and str(int(_v)) == _v)) \
                 or not 0 <= int(_v) <= 86400:
+            return None
+        # Next125 B fresh: expires_in never cross-checked
+        # against exp -- 0 remaining on an hour-valid
+        # token (or 86400 on a 2-minute one) verified.
+        # Consistent within clock tolerance only; either
+        # claim alone keeps its pinned lane.
+        if "exp" in _ts and abs(
+                int(_v) - (_ts["exp"] - _now)) > 300:
             return None
     return data
 
