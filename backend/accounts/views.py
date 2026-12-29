@@ -1995,13 +1995,18 @@ class CustomerGoogleAuthView(APIView):
         _raw_email = payload.get("email", "")
         email = (_raw_email.strip().lower()
                  if isinstance(_raw_email, str) else "")
+        # Next119 B residual (next118 lead): tokeninfo
+        # picture/given/family C1 controls refused (next118),
+        # but these downstream provider lanes judged C0/DEL
+        # only -- a C1 control in sub/email stored a distinct
+        # identity. DEL/C1 refuse like C0, before any lookup.
         if not isinstance(google_sub, str) \
                 or not google_sub or google_sub != google_sub.strip() \
                 or len(google_sub) > 200 \
-                or any(ord(_c) < 32 or ord(_c) == 127
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                        for _c in google_sub) \
                 or not _email_shape_ok(email) \
-                or any(ord(_c) < 32 or ord(_c) == 127
+                or any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                        for _c in email):
             return Response(
                 {"detail": "Invalid or expired Google credential. Please try again.", "code": "invalid_credential"},
@@ -2025,8 +2030,11 @@ class CustomerGoogleAuthView(APIView):
         # non-string provider name reads absent too (next107).
         _raw_name = payload.get("name", "")
         name = _raw_name.strip() if isinstance(_raw_name, str) else ""
+        # Next119 B residual: a C1 provider name stored
+        # verbatim; it reads absent like C0/DEL (next105).
         if len(name) > 80 or any(
-                ord(_c) < 32 or ord(_c) == 127 for _c in name):
+                ord(_c) < 32 or 127 <= ord(_c) <= 159
+                for _c in name):
             name = ""
 
         # 1. Find by google_sub (returning user)
