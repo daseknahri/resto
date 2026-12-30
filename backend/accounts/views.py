@@ -1461,11 +1461,17 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         _v = data["preferred_username"]
         # Next125 B fresh: edge/consecutive dots and a
         # repeated/edge @ verified (".karim", "a@b@c").
+        # Next135 B fresh: the other consecutive
+        # separators ("a--b"/"a__b"/"a.-b"/"a@-b")
+        # verified -- separators are single only, the
+        # plain-token rule (next134).
         if not isinstance(_v, str) \
                 or not 1 <= len(_v) <= 64 \
                 or not _v[0].isalnum() \
                 or not _v[-1].isalnum() \
-                or ".." in _v or _v.count("@") > 1 \
+                or _v.count("@") > 1 \
+                or any(_a in "-_.@" and _b in "-_.@"
+                       for _a, _b in zip(_v, _v[1:])) \
                 or any(not (_c.isascii()
                             and (_c.isalnum()
                                  or _c in "-_.@"))
@@ -2002,6 +2008,15 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         # claim alone keeps its pinned lane.
         if "exp" in _ts and abs(
                 int(_v) - (_ts["exp"] - _now)) > 300:
+            return None
+        # Next135 B fresh: expires_in was never cross-
+        # checked against iat -- issued an hour ago with
+        # a full 86400s remaining (a >86400s lifetime,
+        # the exp-iat cap next130) verified with no exp
+        # present. Remaining + age stays within the cap
+        # (+300 tolerance); either claim alone pinned.
+        if "iat" in _ts and int(_v) + (
+                _now - _ts["iat"]) > 86400 + 300:
             return None
     return data
 
