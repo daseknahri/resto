@@ -6815,9 +6815,12 @@ class StaffOrderListView(APIView):
         except Exception:
             section_name_by_slug = None
         if section_name_by_slug is None:
-            section_name_by_slug = dict(
-                TableLink.objects.exclude(section__isnull=True).values_list("slug", "section__name")
-            )
+            section_name_by_slug = {
+                _slug: _plain_section_name(_name)
+                for _slug, _name in TableLink.objects
+                .exclude(section__isnull=True)
+                .values_list("slug", "section__name")
+            }
             try:
                 cache.set(_sn_cache_key, section_name_by_slug, 60)
             except Exception:
@@ -9357,18 +9360,32 @@ class StaffTableListView(APIView):
         )
         # R10-06: today's reservations per table (best-effort -- {} on error).
         _reservations_by_table = _today_table_reservations(request)
-        data = [
-            {
-                "id": t.id,
-                "slug": t.slug,
-                "label": t.label,
-                "section": t.section.name if t.section_id else None,
-                "status": t.status,
-                "capacity": t.capacity,
-                "reservations": _reservations_by_table.get(t.slug, []),
-            }
-            for t in tables
-        ]
+        # Next134 A: stored picker identity served plain
+        # only (see _serialize_section helpers); a garbage
+        # slug carries no reservations under a blank slug.
+        data = []
+        for t in tables:
+            _slug = _plain_served_table_slug(
+                getattr(t, "slug", None))
+            data.append({
+                "id": _plain_served_id(
+                    getattr(t, "id", None)),
+                "slug": _slug,
+                "label": _plain_served_table_label(
+                    getattr(t, "label", None)),
+                "section": (
+                    _plain_section_name(
+                        getattr(t.section, "name", None))
+                    if getattr(t, "section_id", None)
+                    else None),
+                "status": _plain_served_table_status(
+                    getattr(t, "status", None)),
+                "capacity": _plain_served_capacity(
+                    getattr(t, "capacity", None)),
+                "reservations": (
+                    _reservations_by_table.get(_slug, [])
+                    if _slug else []),
+            })
         return Response(data)
 
 
@@ -12433,8 +12450,14 @@ class OwnerOrderListView(APIView):
                 for r in _tl_rows:
                     _waiters = [_name_map.get(uid, "") for uid in _servers_by_section.get(r["section_id"], [])]
                     section_by_slug[r["slug"]] = {
-                        "name": r["section__name"] or "",
-                        "waiters": [w for w in _waiters if w],
+                        "name": _plain_section_name(
+                            r["section__name"]),
+                        "waiters": [
+                            w for w in _waiters
+                            if isinstance(w, str) and w
+                            and len(w) <= 254
+                            and w == w.strip()
+                            and not _bad_view_text(w)],
                     }
         except Exception:
             section_by_slug = {}  # best-effort — never break the order list
@@ -17838,20 +17861,141 @@ def _strict_section_position(raw):
     return value if 0 <= value <= 10000 else None
 
 
-def _serialize_section(section, server_map):
+# Next134 A fresh (next133 residual lead): the owner
+# section serializer, the waiter table picker, the floor
+# section name and the order-list section_name lanes still
+# served stored section/table text verbatim. Plain write
+# shape only; garbage reads unconfigured ("", capacity /
+# position 0, is_active False, section None unassigned).
+def _plain_section_name(value):
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 60 \
+            or value != value.strip() \
+            or _bad_view_text(value):
+        return ""
+    return value
+
+
+def _plain_section_color(value):
+    if not isinstance(value, str) \
+            or len(value) > 9 \
+            or value != value.strip() \
+            or _bad_view_text(value):
+        return ""
+    return value
+
+
+def _plain_served_table_slug(value):
+    import re as _re_served_slug
+
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 55 \
+            or not _re_served_slug.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", value):
+        return ""
+    return value
+
+
+def _plain_served_table_label(value):
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 40 \
+            or value != value.strip() \
+            or _bad_view_text(value):
+        return ""
+    return value
+
+
+def _plain_served_table_status(value):
+    return value if value in (
+        "open", "occupied", "dirty", "reserved") else ""
+
+
+def _plain_served_id(value):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not 1 <= value <= 10 ** 18:
+        return 0
+    return value
+
+
+def _plain_served_capacity(value):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not 1 <= value <= 10000:
+        return 0
+    return value
+
+
+def _plain_served_position(value):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not 0 <= value <= 10000:
+        return 0
+    return value
+
+
+def _plain_server_entry(entry, fallback_id):
+    if not isinstance(entry, dict):
+        entry = {}
+    name = entry.get("name")
+    if not isinstance(name, str) \
+            or not 1 <= len(name) <= 80 \
+            or name != name.strip() \
+            or _bad_view_text(name):
+        name = ""
+    email = entry.get("email")
+    if not isinstance(email, str) \
+            or not 3 <= len(email) <= 254 \
+            or email != email.strip() \
+            or email.count("@") != 1 \
+            or "." not in email.split("@")[1] \
+            or _bad_view_text(email) \
+            or any(_c.isspace() for _c in email):
+        email = ""
     return {
-        "id": section.id,
-        "name": section.name,
-        "color": section.color,
-        "position": section.position,
-        "is_active": section.is_active,
+        "id": _plain_served_id(
+            entry.get("id", fallback_id)),
+        "name": name,
+        "email": email,
+    }
+
+
+def _serialize_section(section, server_map):
+    def _server_entry(server):
+        user_id = getattr(server, "user_id", None)
+        try:
+            entry = (server_map or {}).get(user_id)
+        except Exception:
+            entry = None
+        return _plain_server_entry(entry, user_id)
+
+    return {
+        "id": _plain_served_id(getattr(section, "id", None)),
+        "name": _plain_section_name(
+            getattr(section, "name", None)),
+        "color": _plain_section_color(
+            getattr(section, "color", None)),
+        "position": _plain_served_position(
+            getattr(section, "position", None)),
+        "is_active": getattr(
+            section, "is_active", None) is True,
         "tables": [
-            {"id": t.id, "label": t.label, "slug": t.slug}
-            for t in sorted(section.tables.all(), key=lambda t: (t.position, t.label))
+            {"id": _plain_served_id(
+                getattr(t, "id", None)),
+             "label": _plain_served_table_label(
+                 getattr(t, "label", None)),
+             "slug": _plain_served_table_slug(
+                 getattr(t, "slug", None))}
+            for t in sorted(
+                section.tables.all(),
+                key=lambda t: (
+                    _plain_served_position(
+                        getattr(t, "position", None)),
+                    _plain_served_table_label(
+                        getattr(t, "label", None))))
         ],
         "servers": [
-            server_map.get(s.user_id, {"id": s.user_id, "name": "", "email": ""})
-            for s in section.servers.all()
+            _server_entry(s) for s in section.servers.all()
         ],
     }
 
