@@ -1338,22 +1338,68 @@ def _plain_table_label(value):
     return value
 
 
+# Next135 A fresh (next134 residual lead): the session
+# payload head/participants served stored identity
+# verbatim and crashed on a garbage created_at. Plain
+# write shape only; garbage reads unconfigured ("", 0,
+# None unassigned), an empty guest label / seat 0 /
+# covers 0 keep their shapes.
+def _plain_session_id(value):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not 1 <= value <= 10 ** 18:
+        return 0
+    return value
+
+
+def _plain_session_count(value, low=0):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not low <= value <= 10000:
+        return 0
+    return value
+
+
+def _plain_guest_label(value):
+    if not isinstance(value, str) \
+            or not 0 <= len(value) <= 40 \
+            or value != value.strip() \
+            or _bad_table_text(value):
+        return ""
+    return value
+
+
 def session_payload(session, *, include_rounds=True):
+    from datetime import datetime as _datetime_session
+
     b = bill(session)
+    _table_id = _plain_session_id(session.table_id)
+    _assigned = _plain_session_id(
+        session.assigned_waiter_user_id)
     data = {
-        "id": session.pk,
-        "table_id": session.table_id,
+        "id": _plain_session_id(session.pk),
+        "table_id": _table_id,
         "table_label": _plain_table_label(
             session.display_name),
         "table_slug": _plain_table_slug(
             session.table.slug)
-        if session.table_id else "",
-        "status": session.status,
-        "covers": session.covers,
-        "assigned_waiter_user_id": session.assigned_waiter_user_id,
-        "waiter_verified": session.waiter_verified_at is not None,
-        "version": session.version,
-        "opened_at": session.created_at.isoformat() if session.created_at else None,
+        if _table_id else "",
+        "status": session.status if session.status in (
+            "open", "dining", "billing", "paid",
+            "dirty", "closed", "merged") else "",
+        "covers": _plain_session_count(session.covers),
+        "assigned_waiter_user_id": (
+            _assigned if _assigned else None),
+        "waiter_verified": isinstance(
+            session.waiter_verified_at,
+            _datetime_session),
+        "version": _plain_session_count(
+            session.version, low=1),
+        "opened_at": (
+            session.created_at.isoformat()
+            if isinstance(session.created_at,
+                          _datetime_session)
+            else None),
         "bill": {
             "total": str(b["total"]), "paid": str(b["paid"]),
             "balance": str(b["balance"]),
@@ -1361,7 +1407,10 @@ def session_payload(session, *, include_rounds=True):
             "pending_rounds": len(b["pending_rounds"]),
         },
         "participants": [
-            {"label": p.guest_label, "signed": bool(p.customer_id), "seat": p.seat}
+            {"label": _plain_guest_label(p.guest_label),
+             "signed": bool(
+                 _plain_session_id(p.customer_id)),
+             "seat": _plain_session_count(p.seat)}
             for p in session.participants.all()
         ],
     }
