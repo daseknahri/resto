@@ -165,7 +165,9 @@ class LeadSerializer(ReservationSlaSerializerMixin, ReservationReminderStatsSeri
     # which also serves platform-admin contexts in the public schema).
     table_slug = serializers.SerializerMethodField()
     table_label = serializers.SerializerMethodField()
-    hp = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    # Next128 A fresh: CharField trimmed a whitespace hp
+    # to empty before validate; exact-empty only.
+    hp = serializers.CharField(write_only=True, required=False, allow_blank=True, trim_whitespace=False)
     tenant_slug = serializers.CharField(source="tenant.slug", read_only=True)
     follow_up_due_at = serializers.SerializerMethodField()
     sla_state = serializers.SerializerMethodField()
