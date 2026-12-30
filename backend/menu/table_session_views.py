@@ -103,6 +103,45 @@ def _plain_pk(raw):
     return None
 
 
+# Next133 A fresh (next132 residual lead): the floor and
+# guest payloads served the stored slug/label/status
+# verbatim. Plain write shape only; garbage reads
+# unconfigured ("").
+def _plain_table_slug(value):
+    import re as _re_slug
+
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 55 \
+            or not _re_slug.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", value):
+        return ""
+    return value
+
+
+def _bad_table_text(value):
+    return any(
+        ord(_c) < 32 or 127 <= ord(_c) <= 159
+        or ord(_c) == 0x200b
+        or 0x2028 <= ord(_c) <= 0x202e
+        or 0x2060 <= ord(_c) <= 0x2069
+        or ord(_c) == 0xfeff
+        for _c in value)
+
+
+def _plain_table_label(value):
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 40 \
+            or value != value.strip() \
+            or _bad_table_text(value):
+        return ""
+    return value
+
+
+def _plain_table_status(value):
+    return value if value in (
+        "open", "occupied", "dirty", "reserved") else ""
+
+
 def _err(exc: svc.SessionError):
     return Response({"detail": exc.detail, "code": exc.code}, status=exc.http_status)
 
@@ -198,10 +237,12 @@ class StaffTableSessionFloorView(APIView):
             if session is not None and _section_denied(request, t.slug):
                 session = None  # occupied state only, no other-section bill
             rows.append({
-                "table_id": t.pk, "slug": t.slug, "label": t.label,
+                "table_id": t.pk,
+                "slug": _plain_table_slug(t.slug),
+                "label": _plain_table_label(t.label),
                 "capacity": t.capacity,
                 "section": t.section.name if t.section_id else None,
-                "table_status": t.status,
+                "table_status": _plain_table_status(t.status),
                 "floor_state": session.status if session else "empty",
                 "session": svc.session_payload(session, include_rounds=False)
                 if session else None,
@@ -618,7 +659,8 @@ class GuestTableSessionView(APIView):
         session = svc.live_session_for_table(table.pk)
         customer = customer_or_none(request)
         payload = {
-            "table_label": table.label, "table_slug": table.slug,
+            "table_label": _plain_table_label(table.label),
+            "table_slug": _plain_table_slug(table.slug),
             "floor_state": session.status if session else "empty",
             "signed": customer is not None,
         }

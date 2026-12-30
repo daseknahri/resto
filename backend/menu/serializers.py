@@ -968,6 +968,40 @@ class CategorySerializer(_StrictBoolFieldsMixin, LocalizedContentMixin, serializ
         return data
 
 
+# Next133 A fresh (next132 residual lead): the stored
+# table slug/label/status were served verbatim in the
+# serializer -- a garbage stored identity (../evil,
+# uppercase, control/bidi, overlong, non-text) read back
+# as-is. Plain write shape only; garbage reads
+# unconfigured (""). ZWNJ/ZWJ + LRM/RLM/ALM marks kept.
+def _plain_table_slug(value):
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 55 \
+            or not re.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", value):
+        return ""
+    return value
+
+
+def _bad_table_text(value):
+    return any(
+        ord(_c) < 32 or 127 <= ord(_c) <= 159
+        or ord(_c) == 0x200b
+        or 0x2028 <= ord(_c) <= 0x202e
+        or 0x2060 <= ord(_c) <= 0x2069
+        or ord(_c) == 0xfeff
+        for _c in value)
+
+
+def _plain_table_label(value):
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 40 \
+            or value != value.strip() \
+            or _bad_table_text(value):
+        return ""
+    return value
+
+
 class TableLinkSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
     _STRICT_BOOL_FIELDS = ("is_active",)
     _TEXT_FIELDS = ("label", "slug")
@@ -1043,6 +1077,19 @@ class TableLinkSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
         # split historical orders (old orders carry the old table_slug; new ones the new slug).
         validated_data.pop("slug", None)
         return super().update(instance, validated_data)
+
+    def to_representation(self, instance):
+        # Next133 A: judge the raw stored identity, never
+        # the CharField str()-coercion of it.
+        data = super().to_representation(instance)
+        data["slug"] = _plain_table_slug(
+            getattr(instance, "slug", None))
+        data["label"] = _plain_table_label(
+            getattr(instance, "label", None))
+        _status = getattr(instance, "status", None)
+        data["status"] = _status if _status in (
+            "open", "occupied", "dirty", "reserved") else ""
+        return data
 
 
 class HappyHourSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
