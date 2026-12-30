@@ -330,7 +330,11 @@ class PublicSignupView(APIView):
         # honeypot and passed; a list captcha token was stringified
         # into the verifier. Both fields are text or refused.
         _hp = data.get("hp")
-        if _hp is not None and (not isinstance(_hp, str) or _hp.strip()):
+        # Next128 A fresh (next127 residual lead): filled-
+        # after-strip only -- a whitespace/overlong-
+        # whitespace hp passed as an empty honeypot. A
+        # honeypot is exact-empty or refused.
+        if _hp is not None and _hp != "":
             return Response({"detail": "Invalid submission."}, status=status.HTTP_400_BAD_REQUEST)
         _captcha = data.get("captcha_token")
         # Next127 A fresh (next126 residual lead): the token
