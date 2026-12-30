@@ -15,18 +15,16 @@ def _brand_https_base() -> str:
     accounts.views._canonical_brand_host: BRAND_DOMAIN → PUBLIC_MENU_BASE_URL →
     TENANT_DOMAIN_SUFFIX → localhost.
     """
-    from urllib.parse import urlparse as _urlparse
+    # Next129 A: garbage configured hosts read unconfigured
+    # and fall through brand -> public -> suffix -> localhost.
+    from config.brand import plain_configured_host
 
-    brand = (getattr(settings, "BRAND_DOMAIN", "") or "").strip()
     host = ""
-    if brand:
-        host = brand.split("://")[-1].split("/")[0].split(":")[0]
-    if not host:
-        pub = (getattr(settings, "PUBLIC_MENU_BASE_URL", "") or "").strip()
-        if pub:
-            host = _urlparse(pub if "://" in pub else f"https://{pub}").hostname or ""
-    if not host:
-        host = (getattr(settings, "TENANT_DOMAIN_SUFFIX", "") or "").strip()
+    for _setting in ("BRAND_DOMAIN", "PUBLIC_MENU_BASE_URL",
+                     "TENANT_DOMAIN_SUFFIX"):
+        host = plain_configured_host(getattr(settings, _setting, ""))
+        if host:
+            break
     if not host:
         host = "localhost"
     return f"https://{host}"

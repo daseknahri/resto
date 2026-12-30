@@ -19090,8 +19090,13 @@ class WaitlistJoinView(APIView):
             except _VE:
                 return Response({"detail": "Invalid email."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Honeypot check
-        if str(request.data.get("hp") or "").strip():
+        # Honeypot check. Next129 A fresh (next128 residual
+        # lead): hp was str()-coerced/strip-judged, so a
+        # whitespace/NBSP/0/False/[] hp created an entry.
+        # Exact-empty (absent/null/empty) proceeds; anything
+        # else is the silent honeypot ok (the signup/lead
+        # exact-empty rule, next128 A).
+        if request.data.get("hp") not in (None, ""):
             return Response({"status": "ok"})
 
         # Same horizon rule as reservations (sales validate_reservation_booked_for):

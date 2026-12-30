@@ -54,8 +54,19 @@ class TenantAwareMainMiddleware(TenantMainMiddleware):
 
     @staticmethod
     def _is_public_host(hostname: str) -> bool:
-        normalized = (hostname or "").strip().lower().split(":", 1)[0]
-        return normalized in set(getattr(settings, "PUBLIC_SCHEMA_HOSTS", []))
+        # Next129 A: PUBLIC_SCHEMA_HOSTS read shapes judged
+        # nothing -- a bare string iterated as characters and
+        # garbage/uppercase/ported/non-text entries never
+        # matched. Plain configured hosts only, both sides.
+        from config.brand import (
+            plain_configured_host,
+            plain_configured_hosts,
+        )
+
+        normalized = plain_configured_host(hostname)
+        return bool(normalized) and normalized in \
+            plain_configured_hosts(
+                getattr(settings, "PUBLIC_SCHEMA_HOSTS", []))
 
     def process_request(self, request):
         connection.set_schema_to_public()

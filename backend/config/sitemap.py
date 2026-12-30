@@ -28,7 +28,6 @@ Tenant enumeration is wrapped so a single failing row is skipped, and a total
 failure degrades to "static pages only" rather than an error response.
 """
 
-from urllib.parse import urlparse
 from xml.sax.saxutils import escape
 
 from django.conf import settings
@@ -71,19 +70,15 @@ def _canonical_host(request) -> str:
     to the request host only when nothing is configured (dev), so local runs still
     produce usable absolute URLs.
     """
-    brand = (getattr(settings, "BRAND_DOMAIN", "") or "").strip()
-    if brand:
-        return brand.split("://")[-1].split("/")[0].split(":")[0]
+    # Next129 A: garbage configured hosts read unconfigured
+    # and fall through brand -> public -> suffix -> dev host.
+    from config.brand import plain_configured_host
 
-    pub = (getattr(settings, "PUBLIC_MENU_BASE_URL", "") or "").strip()
-    if pub:
-        host = urlparse(pub if "://" in pub else f"https://{pub}").hostname
+    for _setting in ("BRAND_DOMAIN", "PUBLIC_MENU_BASE_URL",
+                     "TENANT_DOMAIN_SUFFIX"):
+        host = plain_configured_host(getattr(settings, _setting, ""))
         if host:
             return host
-
-    suffix = (getattr(settings, "TENANT_DOMAIN_SUFFIX", "") or "").strip()
-    if suffix:
-        return suffix
 
     # Dev fallback only — there is no configured canonical host.
     try:
