@@ -249,6 +249,13 @@ def issued_meta(stmt):
     shape, <=500, multiline newline/tab kept); garbage or
     absent reads unconfigured (""), and a reason serves
     only on a plain reissued revision (>1).
+
+    Next134 C fresh (next133 residual lead): the stored
+    issued_by was likewise never served, so the owner
+    could not see who issued the frozen month. It serves
+    cleaned now (plain id; garbage/absent reads
+    unconfigured 0, and only on an issued statement, the
+    issued_at rule).
     """
     from datetime import datetime as _datetime_meta
 
@@ -280,6 +287,9 @@ def issued_meta(stmt):
     return {
         "issued": issued,
         "provisional": not issued,
+        "issued_by": (
+            _clean_id(getattr(stmt, "issued_by", None))
+            if issued else 0),
         "issued_at": (
             issued_at.isoformat()
             if issued and isinstance(
@@ -929,6 +939,14 @@ def frozen_orders_data(stmt):
                 getattr(line, "commission_amount", 0)),
             "commission_captured": _clean_frozen_money(
                 getattr(line, "commission_captured", 0)),
+            # Next134 C fresh: compute_statement serves a
+            # tip_amount row shape live, but the frozen
+            # row dropped it -- a frozen statement read a
+            # different shape than the preview it froze.
+            # Serve it cleaned like sibling money;
+            # garbage/absent reads zero.
+            "tip_amount": _clean_frozen_money(
+                getattr(line, "tip_amount", 0)),
             "capture_status": _clean_choice(
                 getattr(line, "capture_status", ""),
                 _CAPTURE_STATUSES),
