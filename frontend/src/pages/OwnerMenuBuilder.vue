@@ -1,11 +1,16 @@
 <template>
   <div class="space-y-3">
-    <!-- Compact toolbar: ONE primary door (the Menu Pro guide, where the
-         import doors live) + one public preview. The old Modeles / Photo /
+    <!-- Compact toolbar: ONE primary door (the Menu Pro guide)
+         + one public preview. The old Modeles / Photo /
          CSV buttons duplicated the guide's import page doors as four equal
          buttons burying the editor (lane A A1, 29 Dec) - deleted, not
-         restyled. Import stays reachable in two taps: Guide -> import
-         (photo / CSV / template / ZIP / one-item, draft-first review).
+         restyled. ONE secondary text link (menu-builder-import) goes
+         straight to the import page for EVERY tier: the guide hub has no
+         import link and the setup checklist only routes menu-only owners
+         there, so without it P2/P3 (and shop/Magic tenants) could not
+         reach photo / CSV / template / ZIP / one-item in the UI at all
+         (verifier P1 defect, 30 Dec). It is deliberately quieter than
+         the guide primary - a text link, not a fourth equal button.
          Preview lives here once as an equal button because the owner checks
          what they just edited; the QR card below keeps its own open-menu
          action as part of the share bundle, not a second toolbar door. -->
@@ -20,6 +25,14 @@
           >
             <AppIcon name="check-circle" class="h-3.5 w-3.5" aria-hidden="true" />
             <span>{{ t("menuPro.openHub") }}</span>
+          </RouterLink>
+          <RouterLink
+            to="/owner/menu-pro/import"
+            class="ui-press ui-touch-target inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-white/70 underline-offset-2 hover:text-white hover:underline"
+            data-testid="menu-builder-import"
+          >
+            <AppIcon name="upload" class="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{{ t("menuProImport.doorsLabel") }}</span>
           </RouterLink>
           <a
             href="/browse"

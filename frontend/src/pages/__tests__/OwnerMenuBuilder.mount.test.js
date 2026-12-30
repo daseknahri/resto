@@ -10,26 +10,26 @@
  * setup() here makes any such crash fail CI instead of in production.
  *
  * NOTE ON API: unlike most owner pages, OwnerMenuBuilder has NO onMounted and
- * fires NO api GET at mount. `lib/api` is imported only for the user-triggered CSV
- * `runImport` POST (/owner/menu/import/). So there is no mount-time network to
- * drive — the "loaded" state is seeded into the REAL menu store (dishes) instead.
- * The category/dish LISTS are rendered by child components (StepCategories /
- * StepDishes / OwnerInventory) which shallowMount stubs; the page's OWN
- * data-driven template output is the draft-count badge, so that is the loaded
- * assertion.
+ * fires NO api GET at mount, and since the A1 declutter (30 Dec 2026) it makes
+ * no import POST either - importing lives on the Menu Pro import page
+ * (draft-first), reached via the toolbar's secondary import link. So there is
+ * no mount-time network to drive; the "loaded" state is seeded into the REAL
+ * menu store (dishes) instead. The category/dish LISTS are rendered by child
+ * components (StepCategories / StepDishes / OwnerInventory) which shallowMount
+ * stubs; the page's OWN data-driven template output is the draft-count badge,
+ * so that is the loaded assertion.
  *
  * Pattern-faithful to pages/__tests__/OwnerHome.mount.test.js +
  * MarketplaceMenuPage.mount.test.js:
- *   - shallowMount (auto-stubs AppIcon, TemplatePickerModal, and the dynamic
- *     <component :is> tab bodies: StepSuperCategories/StepCategories/StepDishes/
- *     OwnerInventory)
+ *   - shallowMount (auto-stubs AppIcon and the dynamic <component :is> tab
+ *     bodies: StepSuperCategories/StepCategories/StepDishes/OwnerInventory)
  *   - real pinia (menu + toast stores run for real)
  *   - useI18n + useVocabulary + vue-router mocked; lib/api mocked
  *
- * The page imports NO RouterLink (template uses a plain <a href="/menu">), so no
- * vi.hoisted stub is needed; a harmless global.stubs.RouterLink is kept for
- * parity. No intervals/observers/WebSocket/scrollIntoView run at mount, so no
- * timer cleanup is strictly required — afterEach unmount is kept for hygiene.
+ * RouterLink is stubbed to render its string `to` as href (the import link)
+ * and no href for named-route objects (the guide link), so href pins are real.
+ * No intervals/observers/WebSocket/scrollIntoView run at mount, so no timer
+ * cleanup is strictly required; afterEach unmount is kept for hygiene.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { shallowMount, flushPromises } from "@vue/test-utils";
@@ -45,15 +45,17 @@ vi.mock("../../composables/useI18n", () => ({
 // The page destructures `{ itemPlural, groupPlural }` (both computed refs) — mock
 // them as plain { value } so the tabs computed + h2 title render deterministically
 // without dragging in the tenant store. Mirrors MarketplaceMenuPage's useVocabulary mock.
+const vocabState = vi.hoisted(() => ({ item: "Items", group: "Categories" }));
 vi.mock("../../composables/useVocabulary", () => ({
   useVocabulary: () => ({
-    itemPlural: { value: "Items" },
-    groupPlural: { value: "Categories" },
+    itemPlural: { value: vocabState.item },
+    groupPlural: { value: vocabState.group },
   }),
 }));
 
-// lib/api: imported for the CSV import POST only (no mount-time GET). Mock the
-// whole surface so the real axios instance never loads.
+// lib/api: the builder itself no longer posts imports (A1 declutter); child
+// stores/components still pull the module in. Mock the whole surface so the
+// real axios instance never loads.
 vi.mock("../../lib/api", () => ({
   // shared canonical extractor (added to lib/api; mock returns the fallback)
   extractApiErrorMessage: (err, fallback = "") => fallback,
@@ -80,7 +82,10 @@ const mountBuilder = () =>
   shallowMount(OwnerMenuBuilder, {
     global: {
       stubs: {
-        RouterLink: { template: "<a><slot /></a>" },
+        RouterLink: {
+          props: { to: { type: [String, Object], default: "" } },
+          template: '<a :href="typeof to === \'string\' ? to : undefined"><slot /></a>',
+        },
         Transition: { template: "<slot />" },
         Teleport: { template: "<slot />" },
       },
@@ -93,6 +98,7 @@ describe("OwnerMenuBuilder — mount smoke", () => {
   beforeEach(() => {
     // Menu store touches the staleCache (localStorage-backed) lib on its fetch
     // paths; clear it so no cross-test bleed even though this page never fetches.
+    vocabState.item = "Items"; vocabState.group = "Categories";
     localStorage.clear();
     setActivePinia(createPinia());
     vi.clearAllMocks();
@@ -147,7 +153,7 @@ describe("OwnerMenuBuilder — mount smoke", () => {
 
 
 describe("OwnerMenuBuilder - menu-only hides inventory tab (16 Dec)", () => {
-  beforeEach(() => { localStorage.clear(); setActivePinia(createPinia()); vi.clearAllMocks(); });
+  beforeEach(() => { vocabState.item = "Items"; vocabState.group = "Categories"; localStorage.clear(); setActivePinia(createPinia()); vi.clearAllMocks(); });
   it("full product shows inventory tab; menu-only does not", async () => {
     const { useTenantStore } = await import("../../stores/tenant");
     let w = mountBuilder();
@@ -183,7 +189,7 @@ describe("OwnerMenuBuilder - menu-only hides inventory tab (16 Dec)", () => {
 // import page, draft-first); QR/renewal/upgrade below the editor.
 describe("OwnerMenuBuilder - declutter (A1)", () => {
   let wrapper;
-  beforeEach(() => { localStorage.clear(); setActivePinia(createPinia()); vi.clearAllMocks(); });
+  beforeEach(() => { vocabState.item = "Items"; vocabState.group = "Categories"; localStorage.clear(); setActivePinia(createPinia()); vi.clearAllMocks(); });
   afterEach(() => { if (wrapper) wrapper.unmount(); wrapper = undefined; });
 
   it("guide is the single primary door, preview single, no duplicate import doors, editor reachable", async () => {
@@ -196,6 +202,14 @@ describe("OwnerMenuBuilder - declutter (A1)", () => {
     const preview = wrapper.findAll('[data-testid="menu-builder-preview"]');
     expect(preview).toHaveLength(1);
     expect(preview[0].attributes("href")).toBe("/browse");
+    // Guide stays the SOLE primary; import is one quiet secondary text link
+    // straight to the import page (all tiers - verifier P1 defect fix).
+    expect(wrapper.findAll(".ui-btn-primary")).toHaveLength(1);
+    const importLinks = wrapper.findAll('[data-testid="menu-builder-import"]');
+    expect(importLinks).toHaveLength(1);
+    expect(importLinks[0].attributes("href")).toBe("/owner/menu-pro/import");
+    expect(importLinks[0].classes()).not.toContain("ui-btn-primary");
+    expect(importLinks[0].text()).toContain("menuProImport.doorsLabel");
     for (const key of ["ownerTemplates.button", "photoImport.button", "ownerMenuBuilder.importCsv"]) {
       expect(wrapper.text()).not.toContain(key);
     }
@@ -220,6 +234,12 @@ describe("OwnerMenuBuilder - declutter (A1)", () => {
       expect(html.indexOf(stub), stub).toBeGreaterThan(panel);
     }
     expect(wrapper.findComponent({ name: "MenuQrCard" }).exists()).toBe(true);
+    const p1Import = wrapper.findAll('[data-testid="menu-builder-import"]');
+    expect(p1Import).toHaveLength(1);
+    expect(p1Import[0].attributes("href")).toBe("/owner/menu-pro/import");
+    expect(wrapper.findAll('[data-testid="menu-pro-open"]')).toHaveLength(1);
+    expect(wrapper.findAll(".ui-btn-primary")).toHaveLength(1);
+    expect(wrapper.findAll('[data-testid="menu-builder-preview"]')).toHaveLength(1);
   });
 
   it("P2/P3 (growth/pro): inventory tab kept, no checklist/renewal/upgrade, QR below editor", async () => {
@@ -236,7 +256,29 @@ describe("OwnerMenuBuilder - declutter (A1)", () => {
       const html = w.html();
       expect(html.indexOf("menu-qr-card"), tier).toBeGreaterThan(html.indexOf('id="owner-mb-panel'));
       expect(w.findAll('[data-testid="menu-builder-preview"]'), tier).toHaveLength(1);
+      expect(w.findAll('[data-testid="menu-pro-open"]'), tier).toHaveLength(1);
+      expect(w.findAll(".ui-btn-primary"), tier).toHaveLength(1);
+      const tierImport = w.findAll('[data-testid="menu-builder-import"]');
+      expect(tierImport, tier).toHaveLength(1);
+      expect(tierImport[0].attributes("href"), tier).toBe("/owner/menu-pro/import");
+      for (const key of ["ownerTemplates.button", "photoImport.button", "ownerMenuBuilder.importCsv"]) {
+        expect(w.text(), tier).not.toContain(key);
+      }
       w.unmount();
     }
+  });
+
+  it("shop/Magic vocabulary: Products/Sections tabs, import link still single", async () => {
+    vocabState.item = "Products"; vocabState.group = "Sections";
+    const { useTenantStore } = await import("../../stores/tenant");
+    useTenantStore().$patch({ meta: { profile: { menu_only_mode: false } } });
+    wrapper = mountBuilder();
+    await flushPromises();
+    expect(wrapper.text()).toContain("Products");
+    expect(wrapper.text()).toContain("Sections");
+    expect(wrapper.text()).not.toContain("Items");
+    const shopImport = wrapper.findAll('[data-testid="menu-builder-import"]');
+    expect(shopImport).toHaveLength(1);
+    expect(shopImport[0].attributes("href")).toBe("/owner/menu-pro/import");
   });
 });
