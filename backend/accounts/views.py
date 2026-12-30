@@ -889,11 +889,20 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # token (aud/azp/sub "-x-", kid/jti/nonce/sid/acr "-",
     # amr ["-pwd"]) verified. Plain tokens start and end
     # alnum (the preferred_username rule, next125).
+    # Next134 B fresh (Google tokeninfo lane): plain-token
+    # claims judged charset + alnum edges only, so a
+    # consecutive-punctuation token (aud/azp/sub "a..b" /
+    # "a--b" / "a.-b", kid/jti/nonce/sid "a--b" / "a-_b")
+    # verified. Separators are single only, like the
+    # preferred_username dot rule (next125).
     if "aud" in data and (
             not isinstance(data["aud"], str)
             or not 1 <= len(data["aud"]) <= 255
             or not data["aud"][0].isalnum()
             or not data["aud"][-1].isalnum()
+            or any(_a in "-_." and _b in "-_."
+                   for _a, _b in zip(
+                       data["aud"], data["aud"][1:]))
             or any(not (_c.isascii()
                         and (_c.isalnum() or _c in "-_."))
                    for _c in data["aud"])):
@@ -963,6 +972,9 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             or not 1 <= len(data["azp"]) <= 255
             or not data["azp"][0].isalnum()
             or not data["azp"][-1].isalnum()
+            or any(_a in "-_." and _b in "-_."
+                   for _a, _b in zip(
+                       data["azp"], data["azp"][1:]))
             or any(not (_c.isascii()
                         and (_c.isalnum() or _c in "-_."))
                    for _c in data["azp"])
@@ -1060,6 +1072,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             or not 1 <= len(_sub) <= 200 \
             or not _sub[0].isalnum() \
             or not _sub[-1].isalnum() \
+            or any(_a in "-_." and _b in "-_."
+                   for _a, _b in zip(_sub, _sub[1:])) \
             or any(not (_c.isascii()
                         and (_c.isalnum() or _c in "-_."))
                    for _c in _sub):
@@ -1123,6 +1137,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         if not isinstance(_kid, str) or not 1 <= len(_kid) <= 128 \
                 or not _kid[0].isalnum() \
                 or not _kid[-1].isalnum() \
+                or any(_a in "-_" and _b in "-_"
+                       for _a, _b in zip(_kid, _kid[1:])) \
                 or any(not (_c.isascii()
                             and (_c.isalnum() or _c in "-_"))
                        for _c in _kid):
@@ -1158,6 +1174,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         if not isinstance(_jti, str) or not 1 <= len(_jti) <= 128 \
                 or not _jti[0].isalnum() \
                 or not _jti[-1].isalnum() \
+                or any(_a in "-_" and _b in "-_"
+                       for _a, _b in zip(_jti, _jti[1:])) \
                 or any(not (_c.isascii()
                             and (_c.isalnum() or _c in "-_"))
                        for _c in _jti):
@@ -1193,6 +1211,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     or not 1 <= len(_v) <= _limit \
                     or not _v[0].isalnum() \
                     or not _v[-1].isalnum() \
+                    or any(_a in "-_" and _b in "-_"
+                           for _a, _b in zip(_v, _v[1:])) \
                     or any(not (_c.isascii()
                                 and (_c.isalnum() or _c in "-_"))
                            for _c in _v):
@@ -1525,7 +1545,14 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     and _v.isdigit()
                     and str(int(_v)) == _v)) \
                 or int(_v) < 0 or int(_v) > _now + 300 \
-                or ("exp" in _ts and int(_v) > _ts["exp"]):
+                or ("exp" in _ts and int(_v) > _ts["exp"]) \
+                or ("iat" in _ts
+                    and int(_v) > _ts["iat"] + 300):
+            # Next134 B fresh: updated_at never cross-
+            # checked against iat -- a profile updated
+            # after the token was issued verified. The
+            # auth_time/nbf rule (next130); an ancient
+            # updated_at alone stays pinned.
             return None
     if "phone_number" in data:
         import re as _re_ph
