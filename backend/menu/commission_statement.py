@@ -203,6 +203,34 @@ def statement_is_issued(stmt):
     return status is _STATUS_ABSENT or status == "issued"
 
 
+_PERIOD_ABSENT = object()
+
+
+def statement_period_matches(stmt, year, month):
+    """Stored statement year/month read shape on GET.
+
+    Next132 C fresh (next131 residual lead): a present
+    stored year/month that was garbage or mismatched the
+    requested month still served its frozen figures as
+    issued under the requested envelope (request values
+    served, stored never read). A present stored period
+    must plain-match the request or the statement reads
+    provisional; an absent year/month keeps the next130
+    issued mock pin, and garbage revision still reads 0
+    in issued_meta (next130 pin).
+    """
+    for _attr, _expected in (("year", year),
+                             ("month", month)):
+        _value = getattr(stmt, _attr, _PERIOD_ABSENT)
+        if _value is _PERIOD_ABSENT:
+            continue
+        if isinstance(_value, bool) \
+                or not isinstance(_value, int) \
+                or _value != _expected:
+            return False
+    return True
+
+
 def issued_meta(stmt):
     """Served issued identity from a stored snapshot.
 
@@ -1012,21 +1040,52 @@ def find_statement_drift():
     )
     if not lines:
         return []
-    order_ids = [line.order_id for line in lines]
+    # Next132 C fresh (next131 residual lead): frozen line
+    # order_id read shape in drift -- the served order_id
+    # was cleaned (next129) but matching used the raw
+    # value, so a bool/float order_id collided with real
+    # order 1 in the cancelled/live sets and an unhashable
+    # order_id crashed the check. Matching is exact-type
+    # (the next129 bool-matches-bool identity pin kept);
+    # garbage identity never matches a real order, and
+    # only plain ids reach the DB query.
+    def _drift_key(value):
+        if isinstance(value, bool):
+            return ("bool", value)
+        if isinstance(value, int):
+            return ("int", value) \
+                if 1 <= value <= 10 ** 18 else None
+        if isinstance(value, (float, str)):
+            return (type(value).__name__, value)
+        return None
+
+    order_ids = [
+        _oid for _oid in (
+            getattr(line, "order_id", None)
+            for line in lines)
+        if isinstance(_oid, int)
+        and not isinstance(_oid, bool)
+        and 1 <= _oid <= 10 ** 18]
     # Resolve Order through the module seam (never import it here — circular).
     _Order = _order_model()
-    cancelled_ids = set(
-        _Order.objects.filter(
-            id__in=order_ids, status=_Order.Status.CANCELLED
-        ).values_list("id", flat=True)
-    )
+    cancelled_ids = {
+        _key for _key in (
+            _drift_key(_cid) for _cid in
+            _Order.objects.filter(
+                id__in=order_ids,
+                status=_Order.Status.CANCELLED
+            ).values_list("id", flat=True))
+        if _key is not None}
     # R9-06: live figures for the amount comparison (one query for all lines).
-    live_by_id = {
-        _row["id"]: _row
-        for _row in _Order.objects.filter(id__in=order_ids).values(
-            "id", "status", "total", "commission_amount"
-        )
-    }
+    live_by_id = {}
+    for _row in _Order.objects.filter(
+            id__in=order_ids).values(
+            "id", "status", "total", "commission_amount"):
+        if not isinstance(_row, dict):
+            continue
+        _key = _drift_key(_row.get("id"))
+        if _key is not None:
+            live_by_id[_key] = _row
     drifted = []
     for line in lines:
         # Next129 C fresh (next128 residual lead): drift
@@ -1037,24 +1096,32 @@ def find_statement_drift():
         # an unreadable amount flags as drift, never crashes.
         _stmt = getattr(line, "statement", None)
         _base = {
-            "statement_id": _clean_id(line.statement_id),
+            "statement_id": _clean_id(
+                getattr(line, "statement_id", None)),
             "year": _clean_id(
                 getattr(_stmt, "year", None), 2000, 2100),
             "month": _clean_id(getattr(_stmt, "month", None), 1, 12),
             "revision": _clean_id(getattr(_stmt, "revision", None)),
-            "order_number": _clean_identity(line.order_number),
-            "order_id": _clean_id(line.order_id),
+            "order_number": _clean_identity(
+                getattr(line, "order_number", "")),
+            "order_id": _clean_id(
+                getattr(line, "order_id", None)),
             "frozen_status": _clean_choice(
-                line.status, _ORDER_STATUSES),
+                getattr(line, "status", ""),
+                _ORDER_STATUSES),
         }
-        if line.order_id in cancelled_ids:
+        _line_key = _drift_key(
+            getattr(line, "order_id", None))
+        if _line_key is not None \
+                and _line_key in cancelled_ids:
             drifted.append({
                 **_base,
                 "reason": "cancelled",
                 "current_status": "cancelled",
             })
             continue
-        _live = live_by_id.get(line.order_id)
+        _live = live_by_id.get(_line_key) \
+            if _line_key is not None else None
         if _live is None:
             continue
         _live_commission = _decimal_or_none(
