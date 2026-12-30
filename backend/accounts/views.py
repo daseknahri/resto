@@ -839,14 +839,44 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     Returns the decoded payload dict on success, None on failure.
     """
     url = f"https://oauth2.googleapis.com/tokeninfo?id_token={urllib.parse.quote(credential)}"
+    # Next130 B fresh (Google tokeninfo lane): a duplicate
+    # JSON claim collapsed last-wins (a forged first aud/sub
+    # silently replaced) and an unknown extra claim
+    # verified verbatim. Duplicate keys refuse at parse;
+    # unknown top-level claims refuse below.
+    def _no_duplicate_keys(pairs):
+        obj = {}
+        for _k, _v in pairs:
+            if _k in obj:
+                raise ValueError("duplicate claim")
+            obj[_k] = _v
+        return obj
+
     try:
         with urllib.request.urlopen(url, timeout=10) as resp:
-            data = json.loads(resp.read().decode())
+            data = json.loads(
+                resp.read().decode(),
+                object_pairs_hook=_no_duplicate_keys)
     except (urllib.error.URLError, json.JSONDecodeError, Exception):
         return None
     # Next108 B residual: a non-dict JSON body crashed data.get()
     # below instead of reading as an invalid credential.
     if not isinstance(data, dict):
+        return None
+    # Next130 B: unknown top-level claims refuse (the
+    # address unknown-key rule, next123); every known
+    # present claim judges its exact shape below, absent
+    # claims keep the pinned minimal-payload lane.
+    if set(data) - {
+            "aud", "sub", "email", "email_verified", "name",
+            "iss", "exp", "iat", "azp", "hd", "at_hash",
+            "alg", "typ", "kid", "nbf", "auth_time", "jti",
+            "c_hash", "nonce", "sid", "acr", "amr", "picture",
+            "locale", "given_name", "family_name",
+            "middle_name", "nickname", "preferred_username",
+            "profile", "website", "zoneinfo", "birthdate",
+            "gender", "updated_at", "phone_number",
+            "phone_number_verified", "address", "expires_in"}:
         return None
     # Validate audience when client_id is configured
     # Next125 B fresh (next124 residual lead): a present
@@ -905,6 +935,17 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     if "iat" in _ts and (_ts["iat"] > _now + 300
                          or ("exp" in _ts
                              and _ts["iat"] > _ts["exp"])):
+        return None
+    # Next130 B fresh: cross-claim time identity was never
+    # judged -- an ancient iat with a far-future exp (a
+    # multi-year lifetime) verified. Present iat is within
+    # the existing 86400 cap and the exp-iat lifetime
+    # likewise; either claim alone keeps its pinned lane
+    # beyond that cap.
+    if "iat" in _ts and _ts["iat"] < _now - 86400:
+        return None
+    if "exp" in _ts and "iat" in _ts \
+            and _ts["exp"] - _ts["iat"] > 86400:
         return None
     if "iss" in data and data["iss"] not in (
             "accounts.google.com",
@@ -1053,7 +1094,12 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                         and _v.isdigit()
                         and str(int(_v)) == _v)) \
                     or int(_v) < 0 or int(_v) > _now + 300 \
-                    or ("exp" in _ts and int(_v) > _ts["exp"]):
+                    or ("exp" in _ts and int(_v) > _ts["exp"]) \
+                    or ("iat" in _ts
+                        and int(_v) > _ts["iat"] + 300):
+                # Next130 B: auth_time/nbf after the token
+                # was issued (beyond clock tolerance) refuse;
+                # an ancient auth_time alone stays pinned.
                 return None
     if "jti" in data:
         _jti = data["jti"]
