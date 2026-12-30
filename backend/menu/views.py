@@ -1676,8 +1676,30 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    def _plain_table_slug(self, table):
+        """Stored table slug in plain write shape, else "".
+
+        Next132 A fresh (next131 residual lead): the stored
+        slug was served verbatim into the QR short URL, the
+        zip manifest and the printed PDF card -- a garbage
+        stored slug (../evil, a/b, a?x=1, control/bidi,
+        uppercase/respelled, overlong, non-text) encoded a
+        dead or forged link into printed QRs. Plain slug
+        only (the slugify write shape: lowercase alnum with
+        single -/_ separators, <=55); garbage reads
+        unconfigured, sound table pins kept.
+        """
+        slug = getattr(table, "slug", None)
+        if not isinstance(slug, str) \
+                or not 1 <= len(slug) <= 55 \
+                or not re.fullmatch(
+                    r"[a-z0-9]+(?:[-_][a-z0-9]+)*", slug):
+            return ""
+        return slug
+
     def _table_short_url(self, table, base_url):
-        return f"{base_url}/t/{table.slug}"
+        slug = self._plain_table_slug(table)
+        return f"{base_url}/t/{slug}" if slug else ""
 
     # R6-30: _table_full_url is gone — it built {base}/menu?table=<label>, a
     # URL no page ever honoured (nothing reads a ?table= query param, and the
@@ -1700,6 +1722,9 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         return output.getvalue()
 
     def _qr_pdf_bytes(self, rows, base_url, tenant_name):
+        # Next132 A: a garbage stored slug gets no card --
+        # its QR would encode a dead/forged link.
+        rows = [t for t in rows if self._plain_table_slug(t)]
         buffer = BytesIO()
         doc = canvas.Canvas(buffer, pagesize=A4)
         page_width, page_height = A4
@@ -1748,6 +1773,13 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             # R9-17: an inactive table's code is dead — TableContextView 404s
             # it and the bulk export (R8-30) omits it. Refuse the single
             # download the same way instead of serving a printable dead code.
+            return Response(
+                {"detail": "Table link is unavailable.", "code": "table_unavailable"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if not self._plain_table_slug(table):
+            # Next132 A: a garbage stored slug is a dead
+            # code, refused like an inactive table.
             return Response(
                 {"detail": "Table link is unavailable.", "code": "table_unavailable"},
                 status=status.HTTP_404_NOT_FOUND,
@@ -1802,7 +1834,7 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             # inventory (manifest only in the zip), not a code a guest
             # can scan. An all-inactive export yields an empty PDF;
             # the zip still carries the manifest.
-            pdf_bytes = self._qr_pdf_bytes(rows=[t for t in rows if t.is_active], base_url=base_url, tenant_name=tenant_name)
+            pdf_bytes = self._qr_pdf_bytes(rows=[t for t in rows if t.is_active and self._plain_table_slug(t)], base_url=base_url, tenant_name=tenant_name)
             filename = f"{tenant_slug}-qr-export.pdf"
             response = HttpResponse(pdf_bytes, content_type="application/pdf")
             response["Content-Disposition"] = f'attachment; filename="{filename}"'
@@ -1816,13 +1848,17 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         zip_buffer = BytesIO()
         with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
             for table in rows:
+                # Next132 A: garbage stored slug reads
+                # unconfigured in the manifest too -- no
+                # slug, no URL, no QR PNG for it.
+                slug = self._plain_table_slug(table)
                 short_url = self._table_short_url(table, base_url)
-                csv_writer.writerow([_csv_safe(table.label), table.slug, short_url, "true" if table.is_active else "false"])
-                if not table.is_active:
+                csv_writer.writerow([_csv_safe(table.label), slug, short_url, "true" if table.is_active else "false"])
+                if not table.is_active or not slug:
                     # R8-30: manifest only — no QR PNG for an inactive
                     # table (its code would 404 at the table).
                     continue
-                qr_name = f"qr/{self._safe_filename_token(table.slug, fallback='table')}.png"
+                qr_name = f"qr/{self._safe_filename_token(slug, fallback='table')}.png"
                 archive.writestr(qr_name, self._qr_png_bytes(short_url))
 
             archive.writestr("manifest.csv", csv_buffer.getvalue())
