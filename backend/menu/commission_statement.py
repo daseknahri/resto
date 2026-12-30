@@ -100,6 +100,22 @@ def _clean_money(value):
     return float(value)
 
 
+def _clean_frozen_money(value):
+    """Frozen line money as a plain finite float, else 0.
+
+    Next131 C fresh: frozen line money is stored Decimal
+    (unlike JSON summary money, where a Decimal reads
+    zero, next129 C pin); a garbage frozen value (string/
+    bool/None/NaN/Infinity/huge) reads zero, never
+    crashes float().
+    """
+    if isinstance(value, Decimal):
+        if not value.is_finite() or abs(value) > 10 ** 15:
+            return 0.0
+        return float(value)
+    return _clean_money(value)
+
+
 def _clean_count(value):
     if isinstance(value, bool) or not isinstance(value, int) \
             or not 0 <= value <= 10 ** 9:
@@ -171,6 +187,22 @@ def _clean_id(value, low=1, high=10 ** 18):
     return value
 
 
+_STATUS_ABSENT = object()
+
+
+def statement_is_issued(stmt):
+    """Stored statement status read shape.
+
+    Next131 C fresh (next130 residual lead): a statement
+    whose stored status was superseded/garbage was still
+    served as issued on GET. A present status is issued
+    only when exactly "issued"; an absent status keeps
+    the issued mock pin (next130 C).
+    """
+    status = getattr(stmt, "status", _STATUS_ABSENT)
+    return status is _STATUS_ABSENT or status == "issued"
+
+
 def issued_meta(stmt):
     """Served issued identity from a stored snapshot.
 
@@ -178,17 +210,20 @@ def issued_meta(stmt):
     revision/issued_at served verbatim (a string issued_at
     crashed .isoformat). Stored garbage reads
     unconfigured (revision 0, issued_at None); sound
-    revision/datetime pins kept.
+    revision/datetime pins kept. Next131 C: a present
+    non-issued status reads provisional.
     """
     from datetime import datetime as _datetime_meta
 
     issued_at = getattr(stmt, "issued_at", None)
+    issued = statement_is_issued(stmt)
     return {
-        "issued": True,
-        "provisional": False,
+        "issued": issued,
+        "provisional": not issued,
         "issued_at": (
             issued_at.isoformat()
-            if isinstance(issued_at, _datetime_meta) else None),
+            if issued and isinstance(
+                issued_at, _datetime_meta) else None),
         "revision": _clean_id(getattr(stmt, "revision", None)),
     }
 
@@ -772,34 +807,83 @@ def get_issued_statement(year, month):
 
 
 def frozen_orders_data(stmt):
-    """Rebuild the served ``orders`` rows from a snapshot's frozen lines —
-    the exact dict shape compute_statement produces from live orders."""
-    return [
-        {
-            "order_number": _clean_identity(line.order_number),
-            "created_at": line.created_at.isoformat(),
-            "customer_name": _clean_identity(line.customer_name),
-            "total": float(line.total),
-            "delivery_fee": float(line.delivery_fee),
-            "commission_amount": float(line.commission_amount),
-            "commission_captured": float(getattr(line, "commission_captured", 0) or 0),
-            "capture_status": _clean_choice(
-                getattr(line, "capture_status", ""), _CAPTURE_STATUSES),
-            "commission_rate_applied": float(line.commission_rate_applied),
-            "net_payout": float(line.net_payout),
-            "currency": _clean_currency(line.currency),
-            "status": _clean_choice(line.status, _ORDER_STATUSES),
-            # D-01: frozen payment state ("" on snapshots issued before the
-            # column existed — they keep serving without a payment marker).
-            "payment_status": _clean_choice(
-                getattr(line, "payment_status", ""), _PAYMENT_STATUSES),
-            "is_cod": _clean_choice(
-                getattr(line, "payment_status", ""),
-                _PAYMENT_STATUSES) == _PAYMENT_UNPAID,
-        }
-        for line in stmt.lines.all()
-    ]
+    """Rebuild the served ``orders`` rows from a snapshot's frozen lines --
+    the exact dict shape compute_statement produces from live orders.
 
+    Next131 C fresh (next130 residual lead): frozen line
+    sort_order/created_at read shapes were unjudged -- the
+    stored line order was trusted, a garbage created_at
+    crashed .isoformat and garbage frozen money crashed
+    float(). Plain sort_order orders the lines (garbage
+    sorts after sound lines, stable; plain id breaks
+    ties), garbage created_at reads unconfigured and
+    garbage money reads zero.
+    """
+    from datetime import datetime as _datetime_line
+
+    lines_source = getattr(stmt, "lines", None)
+    all_lines = getattr(lines_source, "all", None)
+    try:
+        lines = list(all_lines()) if callable(
+            all_lines) else []
+    except Exception:
+        lines = []
+
+    def _line_key(indexed):
+        index, line = indexed
+        sort_order = getattr(line, "sort_order", None)
+        if isinstance(sort_order, bool) or not isinstance(
+                sort_order, int) \
+                or not 0 <= sort_order <= 10 ** 9:
+            return (1, 0, index)
+        line_id = getattr(line, "id", None)
+        plain_id = line_id if (
+            isinstance(line_id, int)
+            and not isinstance(line_id, bool)
+            and 1 <= line_id <= 10 ** 18) else 10 ** 18 + 1
+        return (0, sort_order, plain_id, index)
+
+    rows = []
+    for _index, line in sorted(
+            enumerate(lines), key=_line_key):
+        created_at = getattr(line, "created_at", None)
+        payment_status = _clean_choice(
+            getattr(line, "payment_status", ""),
+            _PAYMENT_STATUSES)
+        rows.append({
+            "order_number": _clean_identity(
+                getattr(line, "order_number", "")),
+            "created_at": (
+                created_at.isoformat()
+                if isinstance(created_at, _datetime_line)
+                else ""),
+            "customer_name": _clean_identity(
+                getattr(line, "customer_name", "")),
+            "total": _clean_frozen_money(
+                getattr(line, "total", 0)),
+            "delivery_fee": _clean_frozen_money(
+                getattr(line, "delivery_fee", 0)),
+            "commission_amount": _clean_frozen_money(
+                getattr(line, "commission_amount", 0)),
+            "commission_captured": _clean_frozen_money(
+                getattr(line, "commission_captured", 0)),
+            "capture_status": _clean_choice(
+                getattr(line, "capture_status", ""),
+                _CAPTURE_STATUSES),
+            "commission_rate_applied": _clean_frozen_money(
+                getattr(line, "commission_rate_applied", 0)),
+            "net_payout": _clean_frozen_money(
+                getattr(line, "net_payout", 0)),
+            "currency": _clean_currency(
+                getattr(line, "currency", "")),
+            "status": _clean_choice(
+                getattr(line, "status", ""), _ORDER_STATUSES),
+            # D-01: frozen payment state ("" on snapshots issued before the
+            # column existed -- they keep serving without a payment marker).
+            "payment_status": payment_status,
+            "is_cod": payment_status == _PAYMENT_UNPAID,
+        })
+    return rows
 
 def issue_statement(profile, year, month, *, issued_by, reissue=False, reason=""):
     """Freeze the (year, month) statement as a persistent snapshot.

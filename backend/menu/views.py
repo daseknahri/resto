@@ -18651,6 +18651,7 @@ class OwnerCommissionStatementView(APIView):
             frozen_orders_data,
             get_issued_statement,
             render_statement_pdf,
+            statement_is_issued,
         )
 
         _profile = self._profile(request)
@@ -18680,6 +18681,11 @@ class OwnerCommissionStatementView(APIView):
         fmt = request.query_params.get("format", "json").lower()
 
         stmt = get_issued_statement(year, month)
+        # Next131 C: a present non-issued stored status
+        # reads provisional -- the live preview serves,
+        # never the superseded/garbage snapshot as issued.
+        if stmt is not None and not statement_is_issued(stmt):
+            stmt = None
         if stmt is not None:
             # Issued month: serve the FROZEN snapshot. Post-issue voids/cancels
             # recompute live order state, but they can never move these figures.
