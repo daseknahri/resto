@@ -19017,6 +19017,7 @@ class OwnerCommissionStatementView(APIView):
         from .commission_statement import (
             StatementAlreadyIssued,
             StatementReissueReasonRequired,
+            StatementRowUnfreezable,
             clean_per_currency,
             clean_summary,
             frozen_orders_data,
@@ -19112,6 +19113,18 @@ class OwnerCommissionStatementView(APIView):
             return Response(
                 {"detail": "A reason is required when reissuing a statement."},
                 status=400,
+            )
+        except StatementRowUnfreezable:
+            # Next136 C fresh: a garbage stored row
+            # refuses the freeze cleanly, never crashes.
+            return Response(
+                {
+                    "detail": "A statement row cannot be "
+                    "frozen cleanly; fix the stored order "
+                    "data and retry.",
+                    "code": "statement_row_unfreezable",
+                },
+                status=409,
             )
 
         return Response(
