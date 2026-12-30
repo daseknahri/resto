@@ -340,6 +340,34 @@ def _order_model():
     return _views.Order
 
 
+def _clean_live_money_decimal(value):
+    """Live statement money as a plain finite Decimal.
+
+    Next135 C fresh (next134 residual lead): frozen rows
+    serve cleaned money (next131/134) but the live row
+    float()-coerced stored money -- a respelled string/
+    bool/NaN served, garbage/None crashed. Plain finite
+    Decimal/int/float only; garbage reads zero, the
+    frozen-money rule.
+    """
+    if isinstance(value, bool) or value is None:
+        return Decimal("0")
+    if isinstance(value, Decimal):
+        amount = value
+    elif isinstance(value, (int, float)):
+        import math as _math_live
+
+        if isinstance(value, float) \
+                and not _math_live.isfinite(value):
+            return Decimal("0")
+        amount = Decimal(str(value))
+    else:
+        return Decimal("0")
+    if not amount.is_finite() or abs(amount) > 10 ** 15:
+        return Decimal("0")
+    return amount
+
+
 def _capture_status(captured, amount):
     """Capture state of one statement row, from the recorded vs captured
     figures only — no per-row journal query (the statement spans a full
@@ -352,8 +380,22 @@ def _capture_status(captured, amount):
     only ever sees COMMISSIONABLE_STATUSES rows, so the status condition
     the spec names is always true here.
     """
-    captured = Decimal(str(captured or 0))
-    amount = Decimal(str(amount or 0))
+    # Next135 C fresh: raw Decimal(str(...)) crashed on
+    # garbage stored figures; cleaned figures only. The
+    # plain decimal text lane is a pinned shape here
+    # (test_platform_balance); the served row lane above
+    # still reads respelled string money as zero.
+    def _figure(value):
+        if isinstance(value, str):
+            import re as _re_figure
+
+            if _re_figure.fullmatch(
+                    r"-?[0-9]+(?:\.[0-9]+)?", value):
+                value = Decimal(value)
+        return _clean_live_money_decimal(value)
+
+    captured = _figure(captured)
+    amount = _figure(amount)
     if captured == amount and amount > 0:
         return "captured"
     if Decimal("0") < captured < amount:
@@ -454,30 +496,49 @@ def compute_statement(profile, year, month, *, branch_id=None):
     # the customer tip is revenue that belongs to staff, not the restaurant, so it
     # must not inflate the payout (R7-25). Tips are shown as their own line
     # (total_tips) in the per-currency breakdown and the summary.
-    orders_data = [
-        {
+    # Next135 C fresh: live row money/created_at clean
+    # like the frozen row; garbage reads zero / "".
+    def _live_row(o):
+        _total = _clean_live_money_decimal(o.total)
+        _delivery = _clean_live_money_decimal(
+            o.delivery_fee)
+        _commission = _clean_live_money_decimal(
+            o.commission_amount)
+        _captured = _clean_live_money_decimal(
+            getattr(o, "commission_captured", 0))
+        _tip = _clean_live_money_decimal(
+            getattr(o, "tip_amount", 0))
+        _created = getattr(o, "created_at", None)
+        return {
             "order_number": _clean_identity(o.order_number),
-            "created_at": o.created_at.isoformat(),
+            "created_at": (
+                _created.isoformat()
+                if isinstance(_created, _dt) else ""),
             "customer_name": _clean_identity(o.customer_name),
-            "total": float(o.total),
+            "total": float(_total),
             # Delivery fee is NOT restaurant revenue — it passes through to the driver
             # (minus platform's delivery commission). net_payout subtracts it so the
             # restaurant sees only what it actually earns.
-            "delivery_fee": float(o.delivery_fee),
-            "commission_amount": float(o.commission_amount),
+            "delivery_fee": float(_delivery),
+            "commission_amount": float(_commission),
             # Money rail (7 Dec 2026): actually accrued into the platform
             # balance. getattr: the mock-based suites feed SimpleNamespace
             # rows that carry no commission_captured (they read 0 / pending).
-            "commission_captured": float(getattr(o, "commission_captured", 0) or 0),
-            "capture_status": _capture_status(getattr(o, "commission_captured", 0), o.commission_amount),
+            "commission_captured": float(_captured),
+            "capture_status": _capture_status(
+                _captured, _commission),
             # A5: surface the snapshotted rate so each row's commission is auditable.
-            "commission_rate_applied": float(o.commission_rate_applied),
+            "commission_rate_applied": float(
+                _clean_live_money_decimal(
+                    o.commission_rate_applied)),
             # R7-25: the customer tip belongs to staff, not the restaurant —
             # it passes through the order total but must NOT inflate the payout.
             # getattr: the mock-based suites feed SimpleNamespace rows that
             # carry no tip_amount (they read 0).
-            "tip_amount": float(getattr(o, "tip_amount", 0) or 0),
-            "net_payout": float((o.total - o.delivery_fee - o.commission_amount - (getattr(o, "tip_amount", 0) or 0)).quantize(Decimal("0.01"))),
+            "tip_amount": float(_tip),
+            "net_payout": float((
+                _total - _delivery - _commission - _tip
+            ).quantize(Decimal("0.01"))),
             "currency": _clean_currency(o.currency),
             "status": _clean_choice(o.status, _ORDER_STATUSES),
             # D-01 (Run 8): payment state. Under G1 placement billing an
@@ -494,8 +555,8 @@ def compute_statement(profile, year, month, *, branch_id=None):
                 getattr(o, "payment_status", ""),
                 _PAYMENT_STATUSES) == _PAYMENT_UNPAID,
         }
-        for o in rows
-    ]
+
+    orders_data = [_live_row(o) for o in rows]
     # Mock-suite rows (SimpleNamespace) carry no id — the original view
     # never read one. Real rows always have an id; the issue flow zips
     # these with orders_data, so a None here could only come from a mock.
