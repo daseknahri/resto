@@ -18496,6 +18496,8 @@ class OwnerCommissionStatementView(APIView):
         from calendar import month_name
 
         from .commission_statement import (
+            clean_per_currency,
+            clean_summary,
             compute_statement,
             frozen_orders_data,
             get_issued_statement,
@@ -18526,8 +18528,10 @@ class OwnerCommissionStatementView(APIView):
             # Issued month: serve the FROZEN snapshot. Post-issue voids/cancels
             # recompute live order state, but they can never move these figures.
             orders_data = frozen_orders_data(stmt)
-            per_currency = stmt.per_currency
-            summary = stmt.summary
+            # Next129 C: frozen summary/per_currency JSON is
+            # a stored read lane -- garbage reads unconfigured.
+            per_currency = clean_per_currency(stmt.per_currency)
+            summary = clean_summary(stmt.summary)
             issued_meta = {
                 "issued": True,
                 "provisional": False,
@@ -18605,6 +18609,8 @@ class OwnerCommissionStatementView(APIView):
         from .commission_statement import (
             StatementAlreadyIssued,
             StatementReissueReasonRequired,
+            clean_per_currency,
+            clean_summary,
             frozen_orders_data,
             issue_statement,
         )
@@ -18678,8 +18684,8 @@ class OwnerCommissionStatementView(APIView):
                 "year": year,
                 "month": month,
                 "month_name": month_name[month],
-                "summary": stmt.summary,
-                "per_currency": stmt.per_currency,
+                "summary": clean_summary(stmt.summary),
+                "per_currency": clean_per_currency(stmt.per_currency),
                 "orders": frozen_orders_data(stmt),
                 "issued": True,
                 "provisional": False,
