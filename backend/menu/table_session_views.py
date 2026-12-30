@@ -241,7 +241,18 @@ class StaffTableSessionFloorView(APIView):
                 "slug": _plain_table_slug(t.slug),
                 "label": _plain_table_label(t.label),
                 "capacity": t.capacity,
-                "section": t.section.name if t.section_id else None,
+                # Next134 A: floor section name plain
+                # write shape only, garbage blank.
+                "section": (
+                    t.section.name
+                    if t.section_id
+                    and isinstance(t.section.name, str)
+                    and 1 <= len(t.section.name) <= 60
+                    and t.section.name
+                    == t.section.name.strip()
+                    and not _bad_table_text(
+                        t.section.name)
+                    else "" if t.section_id else None),
                 "table_status": _plain_table_status(t.status),
                 "floor_state": session.status if session else "empty",
                 "session": svc.session_payload(session, include_rounds=False)
