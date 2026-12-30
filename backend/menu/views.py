@@ -18652,6 +18652,7 @@ class OwnerCommissionStatementView(APIView):
             get_issued_statement,
             render_statement_pdf,
             statement_is_issued,
+            statement_period_matches,
         )
 
         _profile = self._profile(request)
@@ -18684,7 +18685,14 @@ class OwnerCommissionStatementView(APIView):
         # Next131 C: a present non-issued stored status
         # reads provisional -- the live preview serves,
         # never the superseded/garbage snapshot as issued.
-        if stmt is not None and not statement_is_issued(stmt):
+        # Next132 C: a present stored year/month that is
+        # garbage or mismatches the requested month reads
+        # provisional too, never frozen figures under the
+        # wrong envelope.
+        if stmt is not None and (
+                not statement_is_issued(stmt)
+                or not statement_period_matches(
+                    stmt, year, month)):
             stmt = None
         if stmt is not None:
             # Issued month: serve the FROZEN snapshot. Post-issue voids/cancels
