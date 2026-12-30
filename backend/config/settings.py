@@ -1,6 +1,5 @@
 import os
 from pathlib import Path
-from urllib.parse import urlparse
 
 from celery.schedules import crontab
 
@@ -51,11 +50,21 @@ def parse_int_env(var_name: str, default: int) -> int:
 
 
 def hostname_from_url(value: str) -> str:
-    raw = (value or "").strip()
-    if not raw:
-        return ""
-    parsed = urlparse(raw if "://" in raw else f"https://{raw}")
-    host = (parsed.hostname or "").strip().lower().strip(".")
+    """Plain host from a configured env URL/host, or "".
+
+    Next130 A fresh (next129 residual lead): the env-parse
+    shapes were unjudged -- userinfo, a non-http scheme,
+    trailing/double dots, underscore/space/control/
+    non-ASCII text and a garbage port were coerced into a
+    host for TENANT_DOMAIN_SUFFIX / PUBLIC_SCHEMA_HOSTS /
+    BRAND_DOMAIN. Garbage reads unconfigured; the http(s)
+    scheme, path, valid port, single leading dot, www
+    strip, lower and localhost pins keep their shapes
+    (the plain_configured_host rule, next129 A).
+    """
+    from config.brand import plain_configured_host
+
+    host = plain_configured_host(value)
     if host.startswith("www."):
         host = host[4:]
     return host
@@ -917,7 +926,7 @@ SERVER_EMAIL = os.getenv("DJANGO_SERVER_EMAIL", DEFAULT_FROM_EMAIL)
 # password-reset link for an owner with no tenant). Used by build_frontend_base_url
 # INSTEAD of the spoofable request Host header. Falls back to PUBLIC_MENU_BASE_URL /
 # TENANT_DOMAIN_SUFFIX when unset; set this in production to the real frontend host.
-BRAND_DOMAIN = hostname_from_url(os.getenv("DJANGO_BRAND_DOMAIN", "")) or os.getenv("DJANGO_BRAND_DOMAIN", "").strip()
+BRAND_DOMAIN = hostname_from_url(os.getenv("DJANGO_BRAND_DOMAIN", ""))
 EMAIL_HOST = os.getenv("DJANGO_EMAIL_HOST", "localhost")
 EMAIL_PORT = parse_int_env("DJANGO_EMAIL_PORT", 25)
 EMAIL_HOST_USER = os.getenv("DJANGO_EMAIL_HOST_USER", "")

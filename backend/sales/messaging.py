@@ -8,10 +8,19 @@ logger = logging.getLogger("app.email")
 
 
 def primary_domain_for_tenant(tenant) -> str:
+    # Next130 A: garbage stored primary domain (or slug)
+    # reads unconfigured, never the activation-link host.
+    from config.brand import plain_stored_host
+
     primary = tenant.domains.filter(is_primary=True).first()
-    if primary and primary.domain:
-        return primary.domain
-    return f"{tenant.slug}.localhost"
+    host = plain_stored_host(
+        getattr(primary, "domain", "") if primary else "")
+    if host:
+        return host
+    slug = plain_stored_host(getattr(tenant, "slug", ""))
+    if slug and "." not in slug:
+        return f"{slug}.localhost"
+    return "localhost"
 
 
 def build_tenant_frontend_url(tenant) -> str:

@@ -583,17 +583,22 @@ class AdminTenantSerializer(serializers.ModelSerializer):
         return plan_display_name(getattr(plan, "code", ""), fallback=getattr(plan, "name", ""))
 
     def get_primary_domain(self, obj):
+        # Next130 A: garbage stored domain reads blank.
+        from config.brand import plain_stored_host
+
         annotated = getattr(obj, "primary_domain_value", None)
         if annotated is not None:
-            return str(annotated or "")
+            return plain_stored_host(annotated)
         domains = getattr(obj, "domains", None)
         if domains is None:
             return ""
         primary = domains.filter(is_primary=True).first()
         if primary:
-            return getattr(primary, "domain", "") or ""
+            return plain_stored_host(
+                getattr(primary, "domain", ""))
         fallback = domains.order_by("id").first()
-        return getattr(fallback, "domain", "") if fallback else ""
+        return plain_stored_host(
+            getattr(fallback, "domain", "")) if fallback else ""
 
 
 class TenantLifecycleUpdateSerializer(serializers.Serializer):
