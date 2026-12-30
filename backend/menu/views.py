@@ -1477,13 +1477,123 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         cleaned = re.sub(r"-+", "-", cleaned).strip("-")
         return cleaned[:60] or fallback
 
+    def _plain_menu_base_url(self, value):
+        """Normalized plain QR base URL, or "" when garbage.
+
+        Next131 A fresh (next130 residual lead): the explicit/
+        configured base scheme/userinfo shape was unjudged --
+        a javascript:/data:/ftp: base, userinfo credentials,
+        a query/fragment, a garbage port/host/path or an
+        overlong base was encoded verbatim into printed QRs
+        (the host was checked only when an expected host
+        existed). Plain http(s) base only: plain host (no
+        userinfo, fake punycode or garbage IP-like host),
+        canonical port, plain path segments; scheme/host
+        normalize lower, a single trailing slash strips.
+        """
+        if not isinstance(value, str):
+            return ""
+        raw = value.strip()
+        if not raw or len(raw) > 512 or "://" not in raw:
+            return ""
+        if any(ord(_c) < 33 or 127 <= ord(_c) <= 159
+               or ord(_c) == 0x200b
+               or 0x2028 <= ord(_c) <= 0x202e
+               or 0x2060 <= ord(_c) <= 0x2069
+               or ord(_c) == 0xfeff or _c == "\\"
+               for _c in raw):
+            return ""
+        scheme, rest = raw.split("://", 1)
+        scheme = scheme.lower()
+        if scheme not in ("http", "https") \
+                or "?" in rest or "#" in rest:
+            return ""
+        authority, _slash, path = rest.partition("/")
+        if "@" in authority:
+            return ""
+        host = authority
+        port = ""
+        if ":" in authority:
+            host, port = authority.rsplit(":", 1)
+            if not (port.isascii() and port.isdigit()
+                    and str(int(port)) == port
+                    and 1 <= int(port) <= 65535):
+                return ""
+        from config.brand import plain_stored_host
+
+        host = plain_stored_host(host)
+        if not host:
+            return ""
+        _labels = host.split(".")
+        if all(_label.isdigit() for _label in _labels) \
+                and not (len(_labels) == 4 and all(
+                    str(int(_label)) == _label
+                    and int(_label) <= 255
+                    for _label in _labels)):
+            return ""
+        for _label in _labels:
+            if not _label.startswith("xn--"):
+                continue
+            try:
+                _decoded = _label.encode(
+                    "ascii").decode("idna")
+            except (UnicodeError, ValueError):
+                return ""
+            if not any(ord(_c) > 127 for _c in _decoded) \
+                    or _decoded.encode(
+                        "idna").decode("ascii") != _label:
+                return ""
+        segments = path.split("/") if path else []
+        if segments and segments[-1] == "":
+            segments = segments[:-1]
+        from urllib.parse import unquote as _unquote_base
+
+        for _segment in segments:
+            if not _segment or _segment in (".", "..") \
+                    or any(not (_c.isascii() and (
+                        _c.isalnum()
+                        or _c in "-._~%!$&'()*+,;=:@"))
+                        for _c in _segment) \
+                    or re.search(r"%(?![0-9A-Fa-f]{2})",
+                                 _segment):
+                return ""
+            _decoded_segment = _unquote_base(_segment)
+            if _decoded_segment in (".", "..") \
+                    or "/" in _decoded_segment \
+                    or "\\" in _decoded_segment or any(
+                        ord(_c) < 32
+                        or 127 <= ord(_c) <= 159
+                        or ord(_c) == 0x200b
+                        or 0x2028 <= ord(_c) <= 0x202e
+                        or 0x2060 <= ord(_c) <= 0x2069
+                        or ord(_c) == 0xfeff
+                        for _c in _decoded_segment):
+                return ""
+        base = f"{scheme}://{host}"
+        if port:
+            base = f"{base}:{port}"
+        if segments:
+            base = base + "/" + "/".join(segments)
+        return base
+
     def _public_menu_base_url(self, request):
-        explicit = str(request.query_params.get("menu_base_url", "") or "").strip().rstrip("/")
-        if explicit:
-            return explicit
-        configured = str(getattr(settings, "PUBLIC_MENU_BASE_URL", "") or "").strip().rstrip("/")
-        if configured:
-            return configured
+        explicit = request.query_params.get(
+            "menu_base_url", "")
+        if isinstance(explicit, str) and explicit.strip():
+            # Garbage explicit base reads "" and the caller
+            # refuses it 400 in _validate_menu_base_url.
+            return self._plain_menu_base_url(explicit)
+        if explicit not in ("", None) \
+                and not isinstance(explicit, str):
+            return ""
+        configured = getattr(
+            settings, "PUBLIC_MENU_BASE_URL", "")
+        plain_configured = self._plain_menu_base_url(
+            configured)
+        if plain_configured:
+            return plain_configured
+        # Garbage configured base reads unconfigured and
+        # falls through to the request host (next129/130 A).
         scheme = "https" if request.is_secure() else "http"
         host = request.get_host()
         if host.endswith(":8000") and (host.startswith("localhost") or host.endswith(".localhost:8000")):
@@ -1523,8 +1633,14 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             slug = plain_stored_host(getattr(tenant, "slug", ""))
             if suffix and slug and "." not in slug:
                 hosts.add(f"{slug}.{suffix}")
-        host = plain_configured_host(
+        # Next131 A: the configured expected host derives
+        # only from a plain base URL -- a garbage configured
+        # base (bare host, overlong path) reads unconfigured
+        # here too, never an expected host verbatim.
+        configured_base = self._plain_menu_base_url(
             getattr(settings, "PUBLIC_MENU_BASE_URL", ""))
+        host = urlparse(configured_base).hostname \
+            if configured_base else ""
         if host:
             hosts.add(host)
         return hosts
@@ -1533,10 +1649,22 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         """QR-1: refuse a QR export whose base URL is not the tenant's public
         menu host. Returns a 400 Response, or None when the base is allowed
         (matches an expected host, or nothing authoritative is configured)."""
+        # Next131 A: the base shape judges even when no
+        # expected host is configured -- a garbage scheme/
+        # userinfo/query base never reaches a printed QR.
+        plain_base = self._plain_menu_base_url(base_url)
+        if not plain_base:
+            return Response(
+                {
+                    "detail": "The menu base URL is not a plain public menu address. Pass ?menu_base_url= with the restaurant's public menu address.",
+                    "code": "menu_base_url_invalid",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         expected = self._expected_menu_hosts(request)
         if not expected:
             return None
-        host = urlparse(base_url if "://" in base_url else f"https://{base_url}").hostname
+        host = urlparse(plain_base).hostname
         if host and host.lower() in expected:
             return None
         return Response(
