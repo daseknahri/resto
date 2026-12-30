@@ -1500,24 +1500,33 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         when nothing authoritative is configured (local dev / unit tests) — the
         caller then falls back to the request host, as before.
         """
+        # Next130 A: garbage stored primary domain / slug /
+        # configured suffix/public host reads unconfigured,
+        # never an expected QR host verbatim.
+        from config.brand import (
+            plain_configured_host, plain_stored_host)
+
         hosts = set()
         tenant = getattr(request, "tenant", None)
         if tenant is not None:
             try:
                 primary = tenant.domains.filter(is_primary=True).first()
-                if primary is not None and getattr(primary, "domain", ""):
-                    hosts.add(str(primary.domain).strip().lower())
+                host = plain_stored_host(
+                    getattr(primary, "domain", "")
+                    if primary is not None else "")
+                if host:
+                    hosts.add(host)
             except Exception:
                 pass
-            suffix = str(getattr(settings, "TENANT_DOMAIN_SUFFIX", "") or "").strip().lower()
-            slug = str(getattr(tenant, "slug", "") or "").strip().lower()
-            if suffix and slug:
+            suffix = plain_configured_host(
+                getattr(settings, "TENANT_DOMAIN_SUFFIX", ""))
+            slug = plain_stored_host(getattr(tenant, "slug", ""))
+            if suffix and slug and "." not in slug:
                 hosts.add(f"{slug}.{suffix}")
-        configured = str(getattr(settings, "PUBLIC_MENU_BASE_URL", "") or "").strip()
-        if configured:
-            host = urlparse(configured if "://" in configured else f"https://{configured}").hostname
-            if host:
-                hosts.add(host.lower())
+        host = plain_configured_host(
+            getattr(settings, "PUBLIC_MENU_BASE_URL", ""))
+        if host:
+            hosts.add(host)
         return hosts
 
     def _validate_menu_base_url(self, request, base_url):

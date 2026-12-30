@@ -86,6 +86,34 @@ def plain_configured_host(value) -> str:
     return raw
 
 
+def plain_stored_host(value) -> str:
+    """Normalized plain host from a STORED domain, or "".
+
+    Next130 A fresh (next129 residual lead): the tenant
+    primary-domain stored read shape was unjudged -- a
+    garbage stored domain (scheme/userinfo/path/port,
+    spaces, underscore, control/invisible or non-ASCII
+    text, trailing/double dots, overlong, non-text) was
+    served verbatim as the og canonical host, the
+    password-reset frontend host, the activation/workspace
+    host, the waiter-invite host, the admin primary_domain
+    and the QR expected-host set. A stored domain is an
+    exact plain host only (strip/lower); garbage reads
+    unconfigured and the caller falls through its chain.
+    """
+    if not isinstance(value, str):
+        return ""
+    raw = value.strip().lower()
+    import re as _re_stored_host
+
+    if len(raw) > 253 or not _re_stored_host.fullmatch(
+            r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+            r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*",
+            raw):
+        return ""
+    return raw
+
+
 def plain_configured_hosts(value) -> set:
     """Plain hosts from a configured host list, else empty.
 

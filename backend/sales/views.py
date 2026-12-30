@@ -42,6 +42,7 @@ from tenancy.tiering import (
     is_plan_upgrade,
 )
 from accounts.phone import normalize_e164
+from config.brand import plain_stored_host
 from .messaging import build_onboarding_url, build_owner_checklist, build_public_menu_url
 
 from .audit import log_admin_action
@@ -2113,7 +2114,7 @@ class AdminTenantListView(APIView):
                     "owner_username": row["owner_username_value"] or "",
                     "plan_code": external_plan_code(row["plan_code_value"] or ""),
                     "plan_name": plan_display_name(row["plan_code_value"] or "", fallback=row["plan_name_value"] or ""),
-                    "primary_domain": row["primary_domain_value"] or "",
+                    "primary_domain": plain_stored_host(row["primary_domain_value"]),  # next130 A
                     "float_balance": str(row["float_balance"]),
                     # Renewal / period-end date: end_date of the tenant's active subscription.
                     # None means the subscription has no fixed end (rolling / open-ended).

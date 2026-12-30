@@ -191,7 +191,8 @@ class OGView(View):
         # Next129 A: a garbage configured brand/public host
         # reads unconfigured (falls through to the inbound
         # dev host), never served as the canonical host.
-        from config.brand import plain_configured_host
+        from config.brand import (
+            plain_configured_host, plain_stored_host)
 
         _brand_host = plain_configured_host(
             getattr(_og_settings, "BRAND_DOMAIN", "")) or \
@@ -201,11 +202,16 @@ class OGView(View):
         if tenant is not None:
             try:
                 primary = tenant.domains.filter(is_primary=True).first()
-                authoritative = getattr(primary, "domain", "") if primary is not None else ""
-                if isinstance(authoritative, str) and authoritative.strip():
-                    canonical_host = authoritative.strip().lower()
+                # Next130 A: a garbage stored primary domain
+                # reads unconfigured (brand/dev host stands),
+                # never the canonical host verbatim.
+                authoritative = plain_stored_host(
+                    getattr(primary, "domain", "")
+                    if primary is not None else "")
+                if authoritative:
+                    canonical_host = authoritative
             except Exception:
-                canonical_host = host
+                pass
 
         # Re-derive the icon fallback from the authoritative host (not the inbound
         # Host header) so the og:image fallback URL can't be pointed off-domain.

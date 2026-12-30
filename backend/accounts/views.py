@@ -479,7 +479,11 @@ def build_frontend_base_url(request, user):
     if tenant is not None:
         primary = tenant.domains.filter(is_primary=True).first()
         if primary:
-            domain = primary.domain
+            # Next130 A: garbage stored primary domain reads
+            # unconfigured, never the reset-link host.
+            from config.brand import plain_stored_host
+
+            domain = plain_stored_host(primary.domain) or None
 
     # OPS-5f: do NOT fall back to request.get_host() — it honours the spoofable
     # Host / X-Forwarded-Host header, so an attacker could poison the password-reset
@@ -3914,14 +3918,21 @@ class OwnerStaffListCreateView(APIView):
             from accounts.tasks import enqueue, send_transactional_email
 
             # Best-effort: find the primary domain for the tenant sign-in URL
-            primary_domain = tenant.domains.filter(is_primary=True).values_list("domain", flat=True).first() if tenant else None
-            if primary_domain and not primary_domain.startswith("http"):
+            # Next130 A: a garbage/scheme-carrying stored
+            # primary domain reads unconfigured, never the
+            # invite-link host verbatim.
+            from config.brand import plain_stored_host
+
+            primary_domain = plain_stored_host(
+                tenant.domains.filter(is_primary=True).values_list("domain", flat=True).first()
+                if tenant else None)
+            if primary_domain:
                 if primary_domain.endswith(".localhost") or primary_domain == "localhost":
                     base_url = f"http://{primary_domain}:5173"
                 else:
                     base_url = f"https://{primary_domain}"
             else:
-                base_url = primary_domain or ""
+                base_url = ""
             join_url = f"{base_url}/waiter/join" if base_url else "/waiter/join"
 
             # PERF: off the request thread — SMTP (up to EMAIL_TIMEOUT) blocked the
