@@ -1188,6 +1188,14 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                             and (_c.isalnum() or _c in "-_"))
                        for _c in _c_hash):
             return None
+    # Next136 B fresh (Google tokeninfo lane): at_hash and
+    # c_hash judged shape only, so the identical value for
+    # the access-token hash and the code hash (different
+    # inputs, collapsed fingerprint) verified. Distinct
+    # only; trailing bits stay pinned sound (next109/111).
+    if "at_hash" in data and "c_hash" in data \
+            and data["at_hash"] == data["c_hash"]:
+        return None
     # Next112 B residual: present nonce/sid/acr/amr auth
     # claims were never judged -- a garbage nonce or sid
     # (padded, slash/plus/equals, overlong, non-text), a
@@ -1516,6 +1524,7 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
 
         if _v not in _atz():
             return None
+    _birth_epoch = None
     if "birthdate" in data:
         import re as _re_bd
         from datetime import date as _date_bd
@@ -1535,6 +1544,17 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             return None
         if _born.year < 1900 or _born > _date_bd.today():
             return None
+        # Next136 B fresh: auth_time/updated_at were
+        # cross-checked against iat/exp (next130/134) but
+        # never against birthdate -- a profile
+        # authenticated or updated before the holder was
+        # born verified. Person-event times are not
+        # before the earliest possible birth instant;
+        # either claim alone and nbf 0 stay pinned.
+        import calendar as _calendar_bd
+
+        _birth_epoch = _calendar_bd.timegm(
+            _born.timetuple())
     if "gender" in data:
         _v = data["gender"]
         # Next127 B fresh (next126 residual lead): charset
@@ -2018,6 +2038,10 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         if "iat" in _ts and int(_v) + (
                 _now - _ts["iat"]) > 86400 + 300:
             return None
+    if _birth_epoch is not None:
+        for _k in ("auth_time", "updated_at"):
+            if _k in data and int(data[_k]) < _birth_epoch:
+                return None
     return data
 
 
