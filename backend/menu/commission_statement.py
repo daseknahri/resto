@@ -171,6 +171,28 @@ def _clean_id(value, low=1, high=10 ** 18):
     return value
 
 
+def issued_meta(stmt):
+    """Served issued identity from a stored snapshot.
+
+    Next130 C fresh (next129 residual lead): garbage
+    revision/issued_at served verbatim (a string issued_at
+    crashed .isoformat). Stored garbage reads
+    unconfigured (revision 0, issued_at None); sound
+    revision/datetime pins kept.
+    """
+    from datetime import datetime as _datetime_meta
+
+    issued_at = getattr(stmt, "issued_at", None)
+    return {
+        "issued": True,
+        "provisional": False,
+        "issued_at": (
+            issued_at.isoformat()
+            if isinstance(issued_at, _datetime_meta) else None),
+        "revision": _clean_id(getattr(stmt, "revision", None)),
+    }
+
+
 def _decimal_or_none(value):
     """Plain finite Decimal from a stored/live amount, else None."""
     if isinstance(value, bool) or value is None:
@@ -252,12 +274,29 @@ def compute_statement(profile, year, month, *, branch_id=None):
     # [start, next-month-start) range in the tenant tz and filter
     # created_at__gte/__lt on it. created_at is stored tz-aware (UTC), so
     # Django converts these aware bounds correctly for the comparison.
-    try:
-        tz_name = (getattr(profile, "timezone", "") or "").strip() or getattr(settings, "TIME_ZONE", "") or "UTC"
-        _tz = ZoneInfo(tz_name)
-    except Exception:
-        tz_name = getattr(settings, "TIME_ZONE", "") or "UTC"
+    # Next130 C fresh (next129 residual lead): a garbage
+    # profile timezone fell back to UTC bucketing while
+    # tz_name named the settings zone (and a garbage
+    # settings zone was stored verbatim). tz_name now
+    # names the bucket zone actually used: profile zone,
+    # else settings zone, else UTC.
+    _tz = None
+    tz_name = "UTC"
+    for _candidate in (
+            getattr(profile, "timezone", None),
+            getattr(settings, "TIME_ZONE", None), "UTC"):
+        if not isinstance(_candidate, str) \
+                or not _candidate.strip():
+            continue
+        try:
+            _tz = ZoneInfo(_candidate.strip())
+            tz_name = _candidate.strip()
+            break
+        except Exception:
+            continue
+    if _tz is None:
         _tz = _stdlib_tz.utc
+        tz_name = "UTC"
     month_start = _dt(year, month, 1, 0, 0, 0, tzinfo=_tz)
     _ny, _nm = (year + 1, 1) if month == 12 else (year, month + 1)
     next_month_start = _dt(_ny, _nm, 1, 0, 0, 0, tzinfo=_tz)
@@ -775,7 +814,26 @@ def issue_statement(profile, year, month, *, issued_by, reissue=False, reason=""
     one CommissionStatementLine per order row, so GET (JSON and PDF) after
     issue is served entirely from frozen data.
     """
-    reason = (reason or "").strip()
+    # Next130 C: a garbage issued_by reads unconfigured
+    # (None) and a garbage reissue reason refuses instead
+    # of str()-coercing into the frozen snapshot.
+    if isinstance(issued_by, bool) \
+            or not isinstance(issued_by, int) \
+            or not 1 <= issued_by <= 10 ** 18:
+        issued_by = None
+    if reason is None:
+        reason = ""
+    if not isinstance(reason, str) \
+            or len(reason.strip()) > 500 \
+            or any((ord(_c) < 32 and _c not in "\n\t")
+                   or 127 <= ord(_c) <= 159
+                   or ord(_c) == 0x200b
+                   or 0x2028 <= ord(_c) <= 0x202e
+                   or 0x2060 <= ord(_c) <= 0x2069
+                   or ord(_c) == 0xfeff for _c in reason):
+        raise StatementReissueReasonRequired(
+            "A plain reissue reason is required.")
+    reason = reason.strip()
     with transaction.atomic():
         existing = (
             CommissionStatement.objects
