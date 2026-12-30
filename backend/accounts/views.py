@@ -1420,6 +1420,51 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                         _av.replace("\n", "")
                         if _ak == "formatted" else _av):
                 return None
+        # Next128 B fresh (next127 residual lead):
+        # locality/region judged text shape only ("123",
+        # "-", "Tanger123", "a/b", "@home", overlong
+        # verified) and postal_code likewise ("banana",
+        # "90000!!!", lowercase/overlong verified).
+        # Plain place names (letters, single space/
+        # hyphen/apostrophe/dot separators, <=100) and
+        # a plain postal shape (2-12 ASCII digits/
+        # uppercase letters, single space/hyphen
+        # separators, containing a digit) only; sound
+        # Tanger/90000 and non-ASCII place pins kept.
+        for _ak in ("locality", "region"):
+            if _ak in _v:
+                _av = _v[_ak]
+                if len(_av) > 100 \
+                        or not _av[0].isalpha() \
+                        or not _av[-1].isalpha() \
+                        or any(not (_c.isalpha()
+                                    or _c in " -'.")
+                               for _c in _av) \
+                        or any(_av[_i:_i + 2] != ". "
+                               and _av[_i] in " -'."
+                               and _av[_i + 1] in " -'."
+                               for _i in range(len(_av) - 1)):
+                    return None
+        if "postal_code" in _v:
+            _av = _v["postal_code"]
+            if not 2 <= len(_av) <= 12 \
+                    or not any(_c.isascii() and _c.isdigit()
+                               for _c in _av) \
+                    or not (_av[0].isascii()
+                            and _av[0].isalnum()) \
+                    or not (_av[-1].isascii()
+                            and _av[-1].isalnum()) \
+                    or any(not (_c.isascii()
+                                and (_c.isdigit()
+                                     or (_c.isalpha()
+                                         and _c.isupper())
+                                     or _c in " -"))
+                           for _c in _av) \
+                    or any(_av[_i] in " -"
+                           and _av[_i + 1] in " -"
+                           for _i in range(len(_av) - 1)) \
+                    or sum(_c in " -" for _c in _av) > 1:
+                return None
         # Next127 B fresh (next126 residual lead): the
         # country judged text shape only -- "Narnia"/"M4"/
         # "EU"/"UK"/lowercase "morocco" verified. A real
