@@ -115,7 +115,7 @@ describe("OwnerMenuBuilder — mount smoke", () => {
     expect(wrapper.exists()).toBe(true);
     // Own-template, own-namespace anchor: the always-rendered "Import CSV" toolbar
     // control → t("ownerMenuBuilder.importCsv"). The mocked t echoes the key.
-    expect(wrapper.text()).toContain("ownerMenuBuilder.importCsv");
+    expect(wrapper.text()).toContain("menuPro.openHub");
   });
 
   // ── (2) loaded state: unpublished dishes in the store → draft badge ────────
@@ -141,120 +141,10 @@ describe("OwnerMenuBuilder — mount smoke", () => {
     // Its aria-label is t("ownerMenuBuilder.draftBadgeLabel", { count }) and its
     // text is the count itself.
     expect(wrapper.html()).toContain("ownerMenuBuilder.draftBadgeLabel");
-    expect(wrapper.text()).toContain("ownerMenuBuilder.importCsv");
+    expect(wrapper.text()).toContain("menuPro.openHub");
   });
 });
 
-// ── B-12: CSV import refresh (Run 8 S1-E, appended — base tests above untouched)
-// After a successful CSV import the dish list must refresh: runImport now
-// force-refreshes the menu store (fetchCategories(true)) and bumps reloadKey
-// (remounting the active tab, whose onMounted load() refetches). The store
-// refresh is the observable half in this harness — the tab bodies are stubbed
-// by shallowMount, so the remount itself is covered by the same one-line
-// reloadKey pattern onTemplateApplied already uses; the assertions below prove
-// the new success-path block ran (store refetched) and that it is gated on
-// something actually being imported.
-// FE lessons applied: setValue is not used on the file input — files are set
-// via defineProperty + trigger("change"); the :disabled-bound Import button is
-// only clicked after the change tick, never after setting wrapper.vm state.
-describe("OwnerMenuBuilder - CSV import refresh (B-12)", () => {
-  let wrapper;
-  let api;
-
-  beforeEach(async () => {
-    localStorage.clear();
-    setActivePinia(createPinia());
-    vi.clearAllMocks();
-    api = (await import("../../lib/api")).default;
-  });
-
-  afterEach(() => {
-    if (wrapper) wrapper.unmount();
-    wrapper = undefined;
-  });
-
-  const openImport = async () => {
-    wrapper = mountBuilder();
-    await flushPromises();
-    const toolbarBtn = wrapper
-      .findAll("button")
-      .find((b) => b.text().includes("ownerMenuBuilder.importCsv"));
-    expect(toolbarBtn?.exists()).toBe(true);
-    await toolbarBtn.trigger("click");
-    await flushPromises();
-  };
-
-  const pickFile = async () => {
-    const input = wrapper.find('input[type="file"]');
-    expect(input.exists()).toBe(true);
-    const file = new File(
-      ["category_name,dish_name,description,price,tags,allergens\nStarters,Tagine,,12,,,"],
-      "menu.csv",
-      { type: "text/csv" }
-    );
-    Object.defineProperty(input.element, "files", { value: [file] });
-    await input.trigger("change");
-    await flushPromises();
-  };
-
-  const clickImportStart = async () => {
-    const btn = wrapper
-      .findAll("button")
-      .find((b) => b.text().includes("ownerMenuBuilder.importStart"));
-    expect(btn?.exists()).toBe(true);
-    // Guard (FE lesson): never click a :disabled-bound button without a tick
-    // after the state change — the change tick above already ran, so the
-    // button must be enabled here.
-    expect(btn.attributes("disabled")).toBeUndefined();
-    await btn.trigger("click");
-    await flushPromises();
-  };
-
-  it("refreshes the menu store after a successful import (dishes created)", async () => {
-    const menuStore = useMenuStore();
-    menuStore.dishes = {
-      starters: [{ id: 1, name: "Old Dish", is_published: true }],
-    };
-    api.post.mockResolvedValueOnce({
-      data: { created_dishes: 3, created_categories: 1, skipped: 0, errors: [] },
-    });
-
-    await openImport();
-    await pickFile();
-    await clickImportStart();
-
-    // Results panel renders the import outcome.
-    expect(wrapper.text()).toContain("ownerMenuBuilder.resultDishes");
-    // Store was force-refreshed: the mocked GETs return no categories, so the
-    // seeded stale dishes are replaced by the fresh (empty) fetch result.
-    expect(menuStore.dishes).toEqual({});
-    expect(api.get).toHaveBeenCalledWith(
-      "/categories/",
-      expect.objectContaining({ params: { force_locale: 1 } })
-    );
-  });
-
-  it("does not refresh when the import creates nothing", async () => {
-    const menuStore = useMenuStore();
-    menuStore.dishes = {
-      starters: [{ id: 1, name: "Old Dish", is_published: true }],
-    };
-    api.post.mockResolvedValueOnce({
-      data: { created_dishes: 0, created_categories: 0, skipped: 2, errors: [] },
-    });
-
-    await openImport();
-    await pickFile();
-    await clickImportStart();
-
-    expect(wrapper.text()).toContain("ownerMenuBuilder.resultDishes");
-    // No-op import: store untouched, no refetch fired.
-    expect(menuStore.dishes).toEqual({
-      starters: [{ id: 1, name: "Old Dish", is_published: true }],
-    });
-    expect(api.get).not.toHaveBeenCalled();
-  });
-});
 
 describe("OwnerMenuBuilder - menu-only hides inventory tab (16 Dec)", () => {
   beforeEach(() => { localStorage.clear(); setActivePinia(createPinia()); vi.clearAllMocks(); });
@@ -285,5 +175,68 @@ describe("OwnerMenuBuilder - menu-only hides inventory tab (16 Dec)", () => {
     await flushPromises();
     expect(w.findComponent({ name: "OwnerDashboardReadiness" }).exists()).toBe(true);
     w.unmount();
+  });
+});
+
+// Declutter (lane A A1, 30 Dec 2026): one primary guide door + one preview;
+// Modeles/Photo/CSV duplicate doors deleted (they live on the Menu Pro
+// import page, draft-first); QR/renewal/upgrade below the editor.
+describe("OwnerMenuBuilder - declutter (A1)", () => {
+  let wrapper;
+  beforeEach(() => { localStorage.clear(); setActivePinia(createPinia()); vi.clearAllMocks(); });
+  afterEach(() => { if (wrapper) wrapper.unmount(); wrapper = undefined; });
+
+  it("guide is the single primary door, preview single, no duplicate import doors, editor reachable", async () => {
+    wrapper = mountBuilder();
+    await flushPromises();
+    const guide = wrapper.find('[data-testid="menu-pro-open"]');
+    expect(guide.exists()).toBe(true);
+    expect(guide.classes()).toContain("ui-btn-primary");
+    expect(wrapper.findAll('[data-testid="menu-pro-open"]')).toHaveLength(1);
+    const preview = wrapper.findAll('[data-testid="menu-builder-preview"]');
+    expect(preview).toHaveLength(1);
+    expect(preview[0].attributes("href")).toBe("/browse");
+    for (const key of ["ownerTemplates.button", "photoImport.button", "ownerMenuBuilder.importCsv"]) {
+      expect(wrapper.text()).not.toContain(key);
+    }
+    // Editor surface intact: tabs + tabpanel.
+    expect(wrapper.find('[role="tabpanel"]').exists()).toBe(true);
+    expect(wrapper.findAll('[role="tab"]').length).toBeGreaterThanOrEqual(3);
+    expect(wrapper.text()).toContain("Categories");
+    expect(wrapper.text()).toContain("Items");
+  });
+
+  it("menu-only (P1): checklist above editor, QR/renewal/upgrade below it", async () => {
+    const { useTenantStore } = await import("../../stores/tenant");
+    useTenantStore().$patch({ meta: { profile: { menu_only_mode: true } } });
+    wrapper = mountBuilder();
+    await flushPromises();
+    const html = wrapper.html();
+    const panel = html.indexOf('id="owner-mb-panel');
+    expect(panel).toBeGreaterThan(-1);
+    expect(html.indexOf("owner-dashboard-readiness")).toBeGreaterThan(-1);
+    expect(html.indexOf("owner-dashboard-readiness")).toBeLessThan(panel);
+    for (const stub of ["menu-qr-card", "menu-only-renewal-card", "product-upgrade-card"]) {
+      expect(html.indexOf(stub), stub).toBeGreaterThan(panel);
+    }
+    expect(wrapper.findComponent({ name: "MenuQrCard" }).exists()).toBe(true);
+  });
+
+  it("P2/P3 (growth/pro): inventory tab kept, no checklist/renewal/upgrade, QR below editor", async () => {
+    const { useTenantStore } = await import("../../stores/tenant");
+    for (const tier of ["growth", "pro"]) {
+      localStorage.clear(); setActivePinia(createPinia());
+      useTenantStore().$patch({ meta: { profile: { menu_only_mode: false } }, entitlements: { tier_code: tier } });
+      const w = mountBuilder();
+      await flushPromises();
+      expect(w.text(), tier).toContain("inventory.tab");
+      expect(w.findComponent({ name: "OwnerDashboardReadiness" }).exists(), tier).toBe(false);
+      expect(w.findComponent({ name: "MenuOnlyRenewalCard" }).exists(), tier).toBe(false);
+      expect(w.findComponent({ name: "ProductUpgradeCard" }).exists(), tier).toBe(false);
+      const html = w.html();
+      expect(html.indexOf("menu-qr-card"), tier).toBeGreaterThan(html.indexOf('id="owner-mb-panel'));
+      expect(w.findAll('[data-testid="menu-builder-preview"]'), tier).toHaveLength(1);
+      w.unmount();
+    }
   });
 });

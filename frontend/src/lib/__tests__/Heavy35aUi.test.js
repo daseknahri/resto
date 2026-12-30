@@ -96,14 +96,11 @@ describe("heavy35a marketplace checkout close-while-placing", () => {
   });
 });
 
-describe("heavy35a OwnerMenuBuilder import close-while-importing", () => {
-  it("close/reset/file-change/runImport guarded while importing", () => {
+describe("heavy35a OwnerMenuBuilder import door removed (A1)", () => {
+  it("no builder CSV import state left to guard; StepDishes/import-page doors keep theirs", () => {
     const s = read("pages/OwnerMenuBuilder.vue");
-    expect(s).toMatch(/const closeImport = \(\) => \{\s*if \(importing\.value\) return;/);
-    expect(s).toMatch(/const resetImport = \(\) => \{\s*if \(importing\.value\) return;/);
-    expect(s).toMatch(/const runImport = async \(\) => \{\s*if \(!selectedFile\.value \|\| importing\.value\) return;/);
-    expect(s).toMatch(/:aria-busy="importing"/);
-    expect(s).toMatch(/:disabled="importing"[^>]*@click="closeImport"|@click="closeImport"[^>]*:disabled="importing"/s);
+    expect(s).not.toContain("closeImport");
+    expect(s).not.toContain("runImport");
   });
 });
 

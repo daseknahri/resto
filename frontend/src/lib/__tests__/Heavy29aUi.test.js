@@ -40,7 +40,6 @@ describe("heavy29a hand-rolled traps migrated", () => {
     "pages/MarketplaceMenuPage.vue",
     "pages/Cart.vue",
     "pages/AdminDeliveryZones.vue",
-    "pages/OwnerMenuBuilder.vue",
     "pages/CustomerLeadPage.vue",
   ];
   it.each(migrated)("%s uses useFocusTrap, no hand-rolled trap left", (rel) => {
@@ -65,9 +64,9 @@ describe("heavy29a hand-rolled traps migrated", () => {
     expect(read("pages/MarketplaceMenuPage.vue")).toMatch(/useFocusTrap\(checkoutDialogRef[\s\S]*?checkoutOpen\.value = false/);
     expect(read("pages/Cart.vue")).toMatch(/useFocusTrap\(mapDialogRef[\s\S]*?closeMapModal/);
     expect(read("pages/AdminDeliveryZones.vue")).toMatch(/useFocusTrap\(formDialogRef[\s\S]*?closeForm/);
-    const builder = read("pages/OwnerMenuBuilder.vue");
-    expect(builder).toMatch(/useFocusTrap\(importDialogRef[\s\S]*?closeImport/);
-    expect(builder).toMatch(/initialFocus: importCloseBtnRef/);
+    // OwnerMenuBuilder import dialog deleted in A1 declutter (30 Dec):
+    // no dialog left on that page to trap.
+    expect(read("pages/OwnerMenuBuilder.vue")).not.toContain("useFocusTrap");
     expect(read("pages/CustomerLeadPage.vue")).toMatch(/useFocusTrap\(leadDialogRef[\s\S]*?closeLeadModal/);
     // DriverOffer: Escape inert on purpose — swallowed, never a pass.
     expect(read("components/DriverOfferModal.vue")).toMatch(/onEscape: \(\) => \{\}/);

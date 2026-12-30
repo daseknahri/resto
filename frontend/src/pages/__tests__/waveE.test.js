@@ -435,20 +435,24 @@ describe("Wave E — OwnerHome strip + quick actions (POS-UX-12 + POS-UX-16)", (
 
 // ── (2f) OwnerMenuBuilder — POS-UX-28 ────────────────────────────────────────
 describe("Wave E — OwnerMenuBuilder toolbar labels (POS-UX-28)", () => {
-  it("shows the Preview / Templates / Import CSV labels on all widths", async () => {
+  it("shows Guide (primary) + Preview only; duplicate import doors gone (A1)", async () => {
     setActivePinia(createPinia());
     _routes = {};
     const wrapper = shallowMount(OwnerMenuBuilder);
     await flushPromises();
     expect(wrapper.exists()).toBe(true);
-    for (const key of ["ownerLayout.publicPreview", "ownerTemplates.button", "ownerMenuBuilder.importCsv"]) {
-      // Preview is an <a>, Templates / Import are <button>s.
+    expect(wrapper.find('[data-testid="menu-pro-open"]').exists()).toBe(true);
+    for (const key of ["ownerLayout.publicPreview"]) {
+      // Guide is a RouterLink, Preview is an <a>.
       const el = wrapper.findAll("button, a").find((b) => b.text().includes(key));
       expect(el.exists()).toBe(true);
       // The label is a plain visible span now — no hidden-sm:inline span and
       // no sr-only duplicate announcing it twice.
       expect(el.html()).not.toContain("hidden sm:inline");
       expect(el.html()).not.toContain("sr-only");
+    }
+    for (const key of ["ownerTemplates.button", "photoImport.button", "ownerMenuBuilder.importCsv"]) {
+      expect(wrapper.text()).not.toContain(key);
     }
     wrapper.unmount();
     _routes = {};

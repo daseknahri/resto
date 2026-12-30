@@ -66,13 +66,11 @@ describe("heavy24c RTL physical leftovers", () => {
 });
 
 describe("heavy24c keyboard-visible file dropzones", () => {
-  it("photo-import and menu-builder dropzones ring on focus-within", () => {
-    for (const rel of ["components/MenuPhotoImportDialog.vue", "pages/OwnerMenuBuilder.vue"]) {
+  it("photo-import dropzone rings on focus-within (builder CSV dropzone deleted, A1)", () => {
+    for (const rel of ["components/MenuPhotoImportDialog.vue"]) {
       expect(read(rel)).toContain("focus-within:ring-2");
     }
-    // The builder dropzone div was tabindex=-1 with dead key handlers:
-    // keyboard users tab to the sr-only input, which must show focus.
-    expect(read("pages/OwnerMenuBuilder.vue")).not.toContain('tabindex="-1"\n                  class="flex items-center justify-center rounded-xl border-2 border-dashed');
+    expect(read("pages/OwnerMenuBuilder.vue")).not.toContain("ownerMenuBuilder.importCsv");
   });
 });
 

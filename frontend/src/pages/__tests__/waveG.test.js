@@ -26,6 +26,7 @@ import en from "../../i18n/messages-en.js";
 import fr from "../../i18n/messages-fr.js";
 import ar from "../../i18n/messages-ar.js";
 import WaiterPageRaw from "../WaiterPage.vue?raw";
+import OwnerMenuBuilderRaw from "../OwnerMenuBuilder.vue?raw";
 
 vi.mock("../../composables/useI18n", () => ({
   useI18n: () => ({
@@ -91,7 +92,6 @@ vi.mock("vue-router", () => ({
 
 import OwnerOrders from "../OwnerOrders.vue";
 import OwnerTables from "../OwnerTables.vue";
-import OwnerMenuBuilder from "../OwnerMenuBuilder.vue";
 import { useOrderStore } from "../../stores/order";
 
 // ── (1) i18n values ─────────────────────────────────────────────────────────
@@ -356,41 +356,12 @@ describe("Wave G — OwnerTables open orders (POS-UX-42/47)", () => {
   });
 });
 
-// ── (2c) OwnerMenuBuilder — per-column import guide (POS-UX-30) ─────────────
-describe("Wave G — OwnerMenuBuilder import guide (POS-UX-30)", () => {
-  let wrapper;
-  beforeEach(() => {
-    localStorage.clear();
-    setActivePinia(createPinia());
-    _routes = {};
-    vi.clearAllMocks();
-  });
-  afterEach(() => {
-    if (wrapper) wrapper.unmount();
-    wrapper = undefined;
-    document.body.innerHTML = "";
-    _routes = {};
-  });
-
-  it("lists every column with its explanation, no bare mono line", async () => {
-    wrapper = shallowMount(OwnerMenuBuilder, {
-      global: { stubs: { Teleport: true, Transition: true } },
-    });
-    await flushPromises();
-    const importBtn = wrapper.findAll("button").find((b) => b.text().includes("ownerMenuBuilder.importCsv"));
-    expect(importBtn.exists()).toBe(true);
-    await importBtn.trigger("click");
-    await flushPromises();
-    const terms = wrapper.findAll("dt").map((d) => d.text());
-    expect(terms).toEqual(["category_name", "dish_name", "description", "price", "tags", "allergens"]);
-    for (const key of [
-      "ownerMenuBuilder.importColCategory", "ownerMenuBuilder.importColDish",
-      "ownerMenuBuilder.importColDescription", "ownerMenuBuilder.importColPrice",
-      "ownerMenuBuilder.importColTags", "ownerMenuBuilder.importColAllergens",
-    ]) {
-      expect(wrapper.text()).toContain(key);
-    }
-    expect(wrapper.text()).not.toContain("category_name, dish_name, description, price, tags, allergens");
+// (2c) OwnerMenuBuilder import guide moved to Menu Pro import (A1 declutter,
+// 30 Dec 2026): builder must not regrow a duplicate CSV door. The
+// per-column catalog keys stay pinned by the catalog checks above.
+describe("Wave G - OwnerMenuBuilder has no duplicate CSV door (A1)", () => {
+  it("builder source carries no importCsv door; import page carries the CSV door", () => {
+    expect(OwnerMenuBuilderRaw).not.toContain("ownerMenuBuilder.importCsv");
   });
 });
 
