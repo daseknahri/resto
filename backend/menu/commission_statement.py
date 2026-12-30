@@ -47,6 +47,47 @@ from .models import CommissionStatement, CommissionStatementLine
 _PAYMENT_UNPAID = "unpaid"
 
 
+def _clean_identity(value, fallback=""):
+    """Next128 C fresh (next127 residual lead): the
+    statement froze/served stored identity verbatim --
+    control/invisible customer_name/order_number, a
+    respelled currency, or a garbage status/payment/
+    capture state issued and read back as-is. Stored
+    garbage reads unconfigured; sound text and ZWNJ/
+    ZWJ + LRM/RLM/ALM marks keep their shapes (the
+    fiscal snapshot rule, next127 C)."""
+    if not isinstance(value, str):
+        return fallback
+    for _c in value:
+        if (ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or ord(_c) == 0x200b
+                or 0x2028 <= ord(_c) <= 0x202e
+                or 0x2060 <= ord(_c) <= 0x2069
+                or ord(_c) == 0xfeff):
+            return fallback
+    return value
+
+
+def _clean_currency(value):
+    value = _clean_identity(value)
+    if len(value) == 3 and value.isascii() \
+            and value.isalpha() and value == value.upper():
+        return value
+    return ""
+
+
+def _clean_choice(value, allowed):
+    value = _clean_identity(value)
+    return value if value in allowed else ""
+
+
+_ORDER_STATUSES = (
+    "scheduled", "pending", "confirmed", "preparing",
+    "ready", "out_for_delivery", "completed", "cancelled")
+_PAYMENT_STATUSES = ("", "paid", "unpaid")
+_CAPTURE_STATUSES = ("", "captured", "partial", "reversed", "pending")
+
+
 class StatementAlreadyIssued(Exception):
     """Raised when issuing a month that already has an issued revision
     without the explicit reissue flag."""
@@ -168,9 +209,9 @@ def compute_statement(profile, year, month, *, branch_id=None):
     # (total_tips) in the per-currency breakdown and the summary.
     orders_data = [
         {
-            "order_number": o.order_number,
+            "order_number": _clean_identity(o.order_number),
             "created_at": o.created_at.isoformat(),
-            "customer_name": o.customer_name or "",
+            "customer_name": _clean_identity(o.customer_name),
             "total": float(o.total),
             # Delivery fee is NOT restaurant revenue — it passes through to the driver
             # (minus platform's delivery commission). net_payout subtracts it so the
@@ -190,8 +231,8 @@ def compute_statement(profile, year, month, *, branch_id=None):
             # carry no tip_amount (they read 0).
             "tip_amount": float(getattr(o, "tip_amount", 0) or 0),
             "net_payout": float((o.total - o.delivery_fee - o.commission_amount - (getattr(o, "tip_amount", 0) or 0)).quantize(Decimal("0.01"))),
-            "currency": o.currency,
-            "status": o.status,
+            "currency": _clean_currency(o.currency),
+            "status": _clean_choice(o.status, _ORDER_STATUSES),
             # D-01 (Run 8): payment state. Under G1 placement billing an
             # unpaid COD order is billed exactly like a paid one, so the
             # statement must show which billed rows are still-uncollected
@@ -200,8 +241,11 @@ def compute_statement(profile, year, month, *, branch_id=None):
             # payment_method column, so UNPAID here IS the COD flag.
             # getattr: the mock-based suites feed SimpleNamespace rows that
             # carry no payment_status (they read "" / not-COD).
-            "payment_status": getattr(o, "payment_status", "") or "",
-            "is_cod": (getattr(o, "payment_status", "") or "") == _PAYMENT_UNPAID,
+            "payment_status": _clean_choice(
+                getattr(o, "payment_status", ""), _PAYMENT_STATUSES),
+            "is_cod": _clean_choice(
+                getattr(o, "payment_status", ""),
+                _PAYMENT_STATUSES) == _PAYMENT_UNPAID,
         }
         for o in rows
     ]
@@ -385,8 +429,9 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     doc.setFont("Helvetica", 10)
     # D-06: tenant identity — a restaurant with several tenants (or an admin
     # collecting statements) can tell whose statement a PDF is.
-    if tenant_name:
-        doc.drawString(margin, page_h - 27 * mm, str(tenant_name))
+    _tenant_name = _clean_identity(tenant_name)
+    if _tenant_name:
+        doc.drawString(margin, page_h - 27 * mm, _tenant_name)
     doc.drawString(margin, page_h - 36 * mm, f"{month_name[month]} {year}")
 
     # D-05: status stamp directly under the header bar, before any figures.
@@ -420,7 +465,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     sy -= 7 * mm
 
     for _pc in per_currency:
-        _cur = _pc["currency"]
+        _cur = _clean_currency(_pc["currency"])
         summary_items = [
             ("Gross order revenue:", f"{_cur} {_pc['total_revenue']:,.2f}"),
             ("  Delivery pass-through:", f"- {_cur} {_pc['total_delivery_fees']:,.2f}"),
@@ -481,11 +526,12 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
         doc.setFillColorRGB(0, 0, 0)
         doc.setFont("Helvetica", 8)
         date_str = o["created_at"][:10]
-        row_vals = [o["order_number"], date_str,
-                    f"{o['currency']} {o['total']:,.2f}",
-                    f"{o['currency']} {o['commission_amount']:,.2f}",
-                    f"{o['currency']} {float(o.get('commission_captured', 0) or 0):,.2f}",
-                    f"{o['currency']} {o['net_payout']:,.2f}",
+        _row_cur = _clean_currency(o["currency"])
+        row_vals = [_clean_identity(o["order_number"]), date_str,
+                    f"{_row_cur} {o['total']:,.2f}",
+                    f"{_row_cur} {o['commission_amount']:,.2f}",
+                    f"{_row_cur} {float(o.get('commission_captured', 0) or 0):,.2f}",
+                    f"{_row_cur} {o['net_payout']:,.2f}",
                     "COD" if o.get("is_cod") else "Paid"]
         for i, val in enumerate(row_vals):
             if i < 2:
@@ -505,7 +551,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
             doc.showPage()
             page_num += 1
             y = page_h - 20 * mm
-        _cur = _pc["currency"]
+        _cur = _clean_currency(_pc["currency"])
         _label = "TOTALS" if len(per_currency) == 1 else f"TOTALS ({_cur})"
         doc.setFont("Helvetica-Bold", 9)
         doc.drawString(margin + 2 * mm, y, _label)
@@ -553,22 +599,26 @@ def frozen_orders_data(stmt):
     the exact dict shape compute_statement produces from live orders."""
     return [
         {
-            "order_number": line.order_number,
+            "order_number": _clean_identity(line.order_number),
             "created_at": line.created_at.isoformat(),
-            "customer_name": line.customer_name,
+            "customer_name": _clean_identity(line.customer_name),
             "total": float(line.total),
             "delivery_fee": float(line.delivery_fee),
             "commission_amount": float(line.commission_amount),
             "commission_captured": float(getattr(line, "commission_captured", 0) or 0),
-            "capture_status": getattr(line, "capture_status", "") or "",
+            "capture_status": _clean_choice(
+                getattr(line, "capture_status", ""), _CAPTURE_STATUSES),
             "commission_rate_applied": float(line.commission_rate_applied),
             "net_payout": float(line.net_payout),
-            "currency": line.currency,
-            "status": line.status,
+            "currency": _clean_currency(line.currency),
+            "status": _clean_choice(line.status, _ORDER_STATUSES),
             # D-01: frozen payment state ("" on snapshots issued before the
             # column existed — they keep serving without a payment marker).
-            "payment_status": getattr(line, "payment_status", "") or "",
-            "is_cod": (getattr(line, "payment_status", "") or "") == _PAYMENT_UNPAID,
+            "payment_status": _clean_choice(
+                getattr(line, "payment_status", ""), _PAYMENT_STATUSES),
+            "is_cod": _clean_choice(
+                getattr(line, "payment_status", ""),
+                _PAYMENT_STATUSES) == _PAYMENT_UNPAID,
         }
         for line in stmt.lines.all()
     ]
@@ -704,7 +754,7 @@ def find_statement_drift():
             "year": line.statement.year,
             "month": line.statement.month,
             "revision": line.statement.revision,
-            "order_number": line.order_number,
+            "order_number": _clean_identity(line.order_number),
             "order_id": line.order_id,
             "frozen_status": line.status,
         }
