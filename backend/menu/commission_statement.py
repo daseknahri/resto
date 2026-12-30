@@ -240,11 +240,43 @@ def issued_meta(stmt):
     unconfigured (revision 0, issued_at None); sound
     revision/datetime pins kept. Next131 C: a present
     non-issued status reads provisional.
+
+    Next133 C fresh (next132 residual lead): the stored
+    tz_name/reissue_reason were never served, so the owner
+    could not see which zone froze the month or why it was
+    reissued. Both serve cleaned now: a plain ZoneInfo
+    name and plain reason text (the issue-flow write
+    shape, <=500, multiline newline/tab kept); garbage or
+    absent reads unconfigured (""), and a reason serves
+    only on a plain reissued revision (>1).
     """
     from datetime import datetime as _datetime_meta
 
     issued_at = getattr(stmt, "issued_at", None)
     issued = statement_is_issued(stmt)
+    revision = _clean_id(getattr(stmt, "revision", None))
+    tz_name = getattr(stmt, "tz_name", None)
+    if not isinstance(tz_name, str) \
+            or not 1 <= len(tz_name) <= 64 \
+            or tz_name != tz_name.strip():
+        tz_name = ""
+    else:
+        try:
+            ZoneInfo(tz_name)
+        except Exception:
+            tz_name = ""
+    reason = getattr(stmt, "reissue_reason", None)
+    if revision <= 1 or not isinstance(reason, str) \
+            or not 1 <= len(reason) <= 500 \
+            or reason != reason.strip() \
+            or any((ord(_c) < 32 and _c not in "\n\t")
+                   or 127 <= ord(_c) <= 159
+                   or ord(_c) == 0x200b
+                   or 0x2028 <= ord(_c) <= 0x202e
+                   or 0x2060 <= ord(_c) <= 0x2069
+                   or ord(_c) == 0xfeff
+                   for _c in reason):
+        reason = ""
     return {
         "issued": issued,
         "provisional": not issued,
@@ -252,7 +284,9 @@ def issued_meta(stmt):
             issued_at.isoformat()
             if issued and isinstance(
                 issued_at, _datetime_meta) else None),
-        "revision": _clean_id(getattr(stmt, "revision", None)),
+        "revision": revision,
+        "tz_name": tz_name,
+        "reissue_reason": reason,
     }
 
 
@@ -1095,9 +1129,21 @@ def find_statement_drift():
         # comparison. Stored garbage reads unconfigured;
         # an unreadable amount flags as drift, never crashes.
         _stmt = getattr(line, "statement", None)
+        # Next133 C fresh (next132 residual lead): the
+        # served statement_id came from the line alone, so
+        # a line whose statement_id mismatched its
+        # statement identity flagged under the wrong
+        # statement. A mismatched/garbage identity reads
+        # unconfigured (0); the drift flag itself and the
+        # next129/132 identity pins stay.
+        _line_stmt_id = _clean_id(
+            getattr(line, "statement_id", None))
+        _stmt_id = _clean_id(getattr(_stmt, "id", None))
         _base = {
-            "statement_id": _clean_id(
-                getattr(line, "statement_id", None)),
+            "statement_id": (
+                _line_stmt_id
+                if _line_stmt_id
+                and _line_stmt_id == _stmt_id else 0),
             "year": _clean_id(
                 getattr(_stmt, "year", None), 2000, 2100),
             "month": _clean_id(getattr(_stmt, "month", None), 1, 12),
