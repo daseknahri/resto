@@ -81,6 +81,107 @@ def _clean_choice(value, allowed):
     return value if value in allowed else ""
 
 
+def _clean_money(value):
+    """Stored statement money as a plain finite float, else 0.
+
+    Next129 C fresh (next128 residual lead): the frozen
+    summary/per_currency JSON was served and PDF-rendered
+    verbatim -- string/bool/NaN/inf/list money served as-is
+    and crashed the PDF formatter. JSON money is a plain
+    finite number only; garbage reads zero (the stored-
+    respelled-reads-unconfigured rule).
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    import math as _math_money
+
+    if not _math_money.isfinite(value) or abs(value) > 10 ** 15:
+        return 0.0
+    return float(value)
+
+
+def _clean_count(value):
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not 0 <= value <= 10 ** 9:
+        return 0
+    return value
+
+
+_SUMMARY_MONEY = (
+    "total_revenue", "total_commission",
+    "total_commission_captured", "total_tips", "net_payout")
+_PER_CURRENCY_MONEY = (
+    "total_revenue", "total_delivery_fees", "total_commission",
+    "total_commission_captured", "total_tips", "net_payout")
+
+
+def clean_summary(value):
+    """The served summary shape from stored JSON, garbage zeroed.
+
+    Known keys only (forged extras dropped), respelled
+    currency blank, mixed_currency exact bool only.
+    """
+    if not isinstance(value, dict):
+        value = {}
+    summary = {"order_count": _clean_count(value.get("order_count"))}
+    for _key in _SUMMARY_MONEY:
+        summary[_key] = _clean_money(value.get(_key))
+    summary["currency"] = _clean_currency(value.get("currency"))
+    if value.get("mixed_currency") is True:
+        summary["mixed_currency"] = True
+    return summary
+
+
+def clean_per_currency(value):
+    """The served per_currency shape from stored JSON.
+
+    Non-list reads empty, non-dict entries dropped, known
+    keys only, garbage money/count zero, respelled currency
+    blank; duplicate currency buckets (never computed)
+    merge so the PDF never double-counts a currency.
+    """
+    if not isinstance(value, list):
+        return []
+    buckets = {}
+    order = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        currency = _clean_currency(entry.get("currency"))
+        bucket = buckets.get(currency)
+        if bucket is None:
+            bucket = buckets[currency] = {
+                "currency": currency, "order_count": 0}
+            for _key in _PER_CURRENCY_MONEY:
+                bucket[_key] = 0.0
+            order.append(bucket)
+        bucket["order_count"] += _clean_count(
+            entry.get("order_count"))
+        for _key in _PER_CURRENCY_MONEY:
+            bucket[_key] = float(
+                Decimal(str(bucket[_key]))
+                + Decimal(str(_clean_money(entry.get(_key)))))
+    return order
+
+
+def _clean_id(value, low=1, high=10 ** 18):
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not low <= value <= high:
+        return 0
+    return value
+
+
+def _decimal_or_none(value):
+    """Plain finite Decimal from a stored/live amount, else None."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        amount = Decimal(str(value))
+    except Exception:
+        return None
+    return amount if amount.is_finite() else None
+
+
 _ORDER_STATUSES = (
     "scheduled", "pending", "confirmed", "preparing",
     "ready", "out_for_delivery", "completed", "cancelled")
@@ -372,6 +473,43 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     identifies whose statement this is. D-08: the table header repeats on
     every page and every page is numbered.
     """
+    # Next129 C: the renderer is fed frozen JSON -- clean
+    # the per_currency/order money shapes before formatting
+    # so stored garbage prints zero, never crashes/prints
+    # verbatim. Sound computed shapes pass through exact.
+    per_currency = clean_per_currency(per_currency)
+    if not isinstance(orders_data, list):
+        orders_data = []
+    _clean_rows = []
+    for _row in orders_data:
+        if not isinstance(_row, dict):
+            continue
+        _rate = _row.get("commission_rate_applied")
+        _clean_rows.append({
+            "order_number": _clean_identity(
+                _row.get("order_number")),
+            "created_at": _clean_identity(
+                _row.get("created_at")),
+            "total": _clean_money(_row.get("total")),
+            "commission_amount": _clean_money(
+                _row.get("commission_amount")),
+            "commission_captured": _clean_money(
+                _row.get("commission_captured")),
+            "commission_rate_applied": (
+                float(_rate) if not isinstance(_rate, bool)
+                and isinstance(_rate, (int, float))
+                and _rate == _rate and abs(_rate) != float("inf")
+                and 0 <= _rate <= 10 else 0.0),
+            "net_payout": _clean_money(_row.get("net_payout")),
+            "currency": _clean_currency(_row.get("currency")),
+            "is_cod": _row.get("is_cod") is True,
+        })
+    orders_data = _clean_rows
+    if isinstance(month, bool) or not isinstance(month, int) \
+            or not 1 <= month <= 12:
+        month = 1
+    if isinstance(year, bool) or not isinstance(year, int):
+        year = 0
     order_count = len(orders_data)
     month_name = _MONTH_NAMES
     # ── PDF ───────────────────────────────────────────────────────────────
@@ -749,14 +887,23 @@ def find_statement_drift():
     }
     drifted = []
     for line in lines:
+        # Next129 C fresh (next128 residual lead): drift
+        # identity beyond order_number was served verbatim
+        # (garbage ids/year/month/revision/status) and a
+        # garbage frozen/live amount crashed the Decimal
+        # comparison. Stored garbage reads unconfigured;
+        # an unreadable amount flags as drift, never crashes.
+        _stmt = getattr(line, "statement", None)
         _base = {
-            "statement_id": line.statement_id,
-            "year": line.statement.year,
-            "month": line.statement.month,
-            "revision": line.statement.revision,
+            "statement_id": _clean_id(line.statement_id),
+            "year": _clean_id(
+                getattr(_stmt, "year", None), 2000, 2100),
+            "month": _clean_id(getattr(_stmt, "month", None), 1, 12),
+            "revision": _clean_id(getattr(_stmt, "revision", None)),
             "order_number": _clean_identity(line.order_number),
-            "order_id": line.order_id,
-            "frozen_status": line.status,
+            "order_id": _clean_id(line.order_id),
+            "frozen_status": _clean_choice(
+                line.status, _ORDER_STATUSES),
         }
         if line.order_id in cancelled_ids:
             drifted.append({
@@ -768,23 +915,28 @@ def find_statement_drift():
         _live = live_by_id.get(line.order_id)
         if _live is None:
             continue
-        _live_commission = _live.get("commission_amount")
-        _live_total = _live.get("total")
-        _frozen_commission = getattr(line, "commission_amount", None)
-        _frozen_total = getattr(line, "total", None)
+        _live_commission = _decimal_or_none(
+            _live.get("commission_amount"))
+        _live_total = _decimal_or_none(_live.get("total"))
+        _frozen_commission = _decimal_or_none(
+            getattr(line, "commission_amount", None))
+        _frozen_total = _decimal_or_none(
+            getattr(line, "total", None))
         _commission_drifted = (
-            _live_commission is not None
-            and _frozen_commission is not None
-            and Decimal(str(_live_commission)) != Decimal(str(_frozen_commission))
+            (_live.get("commission_amount") is not None
+             or getattr(line, "commission_amount", None)
+             is not None)
+            and _live_commission != _frozen_commission
         )
         # The total comparison only applies while the order is still COMPLETED:
         # a live (not yet completed) order's total is expected to move.
-        _live_status = str(_live.get("status") or "")
+        _live_status = _clean_choice(
+            _live.get("status"), _ORDER_STATUSES)
         _total_drifted = (
-            _live_total is not None
-            and _frozen_total is not None
+            (_live.get("total") is not None
+             or getattr(line, "total", None) is not None)
             and _live_status == str(_Order.Status.COMPLETED)
-            and Decimal(str(_live_total)) != Decimal(str(_frozen_total))
+            and _live_total != _frozen_total
         )
         if not (_commission_drifted or _total_drifted):
             continue
@@ -794,9 +946,17 @@ def find_statement_drift():
                 "commission_changed" if _commission_drifted else "total_changed"
             ),
             "current_status": _live_status,
-            "frozen_commission_amount": str(_frozen_commission),
-            "current_commission_amount": str(_live_commission),
-            "frozen_total": str(_frozen_total),
-            "current_total": str(_live_total),
+            "frozen_commission_amount": (
+                str(_frozen_commission)
+                if _frozen_commission is not None else ""),
+            "current_commission_amount": (
+                str(_live_commission)
+                if _live_commission is not None else ""),
+            "frozen_total": (
+                str(_frozen_total)
+                if _frozen_total is not None else ""),
+            "current_total": (
+                str(_live_total)
+                if _live_total is not None else ""),
         })
     return drifted
