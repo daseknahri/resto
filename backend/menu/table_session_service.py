@@ -1305,13 +1305,49 @@ def move_session(session, new_table):
     return session
 
 
+# Next133 A fresh (next132 residual lead): the session
+# payloads served the stored table slug/label verbatim.
+# Plain write shape only; garbage reads unconfigured ("").
+def _plain_table_slug(value):
+    import re as _re_slug
+
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 55 \
+            or not _re_slug.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", value):
+        return ""
+    return value
+
+
+def _bad_table_text(value):
+    return any(
+        ord(_c) < 32 or 127 <= ord(_c) <= 159
+        or ord(_c) == 0x200b
+        or 0x2028 <= ord(_c) <= 0x202e
+        or 0x2060 <= ord(_c) <= 0x2069
+        or ord(_c) == 0xfeff
+        for _c in value)
+
+
+def _plain_table_label(value):
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 40 \
+            or value != value.strip() \
+            or _bad_table_text(value):
+        return ""
+    return value
+
+
 def session_payload(session, *, include_rounds=True):
     b = bill(session)
     data = {
         "id": session.pk,
         "table_id": session.table_id,
-        "table_label": session.display_name,
-        "table_slug": session.table.slug if session.table_id else "",
+        "table_label": _plain_table_label(
+            session.display_name),
+        "table_slug": _plain_table_slug(
+            session.table.slug)
+        if session.table_id else "",
         "status": session.status,
         "covers": session.covers,
         "assigned_waiter_user_id": session.assigned_waiter_user_id,
@@ -1470,8 +1506,11 @@ def guest_session_payload(session, participant):
 
     return {
         "id": session.pk,
-        "table_label": session.display_name,
-        "table_slug": session.table.slug if session.table_id else "",
+        "table_label": _plain_table_label(
+            session.display_name),
+        "table_slug": _plain_table_slug(
+            session.table.slug)
+        if session.table_id else "",
         "status": session.status,
         "floor_state": session.status,
         "participant_count": session.participants.count(),

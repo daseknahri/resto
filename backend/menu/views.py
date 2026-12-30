@@ -1747,11 +1747,31 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             y = page_height - margin - ((row_idx + 1) * card_height) - (row_idx * gap_y)
 
             doc.roundRect(x, y, card_width, card_height, 6, stroke=1, fill=0)
+            # Next133 A fresh (next132 residual lead): the
+            # card str()-coerced and truncated a garbage
+            # label/tenant_name into print (123, "['x']",
+            # bidi spoof). Plain text only; garbage prints
+            # blank, sound text keeps layout truncation.
+            def _plain_print_text(value, cap):
+                if not isinstance(value, str) \
+                        or not 1 <= len(value) <= cap \
+                        or value != value.strip() \
+                        or any(
+                            ord(_c) < 32
+                            or 127 <= ord(_c) <= 159
+                            or ord(_c) == 0x200b
+                            or 0x2028 <= ord(_c) <= 0x202e
+                            or 0x2060 <= ord(_c) <= 0x2069
+                            or ord(_c) == 0xfeff
+                            for _c in value):
+                    return ""
+                return value
+
             doc.setFont("Helvetica-Bold", 9)
-            doc.drawString(x + 8, y + card_height - 16, str(tenant_name)[:42])
+            doc.drawString(x + 8, y + card_height - 16, _plain_print_text(tenant_name, 200)[:42])
 
             doc.setFont("Helvetica-Bold", 14)
-            doc.drawString(x + 8, y + card_height - 34, str(table.label)[:26])
+            doc.drawString(x + 8, y + card_height - 34, _plain_print_text(table.label, 40)[:26])
 
             short_url = self._table_short_url(table, base_url)
             qr_png = self._qr_png_bytes(short_url)
@@ -2706,16 +2726,37 @@ class TableContextView(PublishAccessMixin, APIView):
             )
 
         table = TableLink.objects.filter(slug=slug, is_active=True).first()
-        if table is None:
+        # Next133 A fresh (next132 residual lead): a garbage
+        # stored slug/label was served verbatim here. A
+        # garbage slug is a dead code (the QR rule,
+        # next132) and 404s; a garbage label reads
+        # unconfigured.
+        _slug = getattr(table, "slug", None)
+        if table is None or not isinstance(_slug, str) \
+                or not 1 <= len(_slug) <= 55 \
+                or not re.fullmatch(
+                    r"[a-z0-9]+(?:[-_][a-z0-9]+)*", _slug):
             return Response(
                 {"detail": "Table link is unavailable.", "code": "table_unavailable"},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        _label = getattr(table, "label", None)
+        if not isinstance(_label, str) \
+                or not 1 <= len(_label) <= 40 \
+                or _label != _label.strip() \
+                or any(
+                    ord(_c) < 32 or 127 <= ord(_c) <= 159
+                    or ord(_c) == 0x200b
+                    or 0x2028 <= ord(_c) <= 0x202e
+                    or 0x2060 <= ord(_c) <= 0x2069
+                    or ord(_c) == 0xfeff
+                    for _c in _label):
+            _label = ""
 
         return Response(
             {
-                "slug": table.slug,
-                "label": table.label,
+                "slug": _slug,
+                "label": _label,
                 "is_active": table.is_active,
             },
             status=status.HTTP_200_OK,
