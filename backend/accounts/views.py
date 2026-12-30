@@ -1038,6 +1038,45 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 _seg in (".", "..") for _seg in
                 _decoded.split("?", 1)[0].split("/"))
 
+    # Next131 B fresh (next130 residual lead): sub/email
+    # shape at the _verify layer was unjudged -- only sub
+    # truthiness was checked, so a non-text/padded/control/
+    # overlong sub and a garbage or absent email (with
+    # email_verified true) verified verbatim and refused
+    # only downstream. Plain sub token and plain email
+    # identity only; the name-composition and hd-vs-email
+    # pinned splits stay unbelted.
+    _sub = data.get("sub")
+    if not isinstance(_sub, str) \
+            or not 1 <= len(_sub) <= 200 \
+            or any(not (_c.isascii()
+                        and (_c.isalnum() or _c in "-_."))
+                   for _c in _sub):
+        return None
+    _email = data.get("email")
+    if not isinstance(_email, str) \
+            or not 3 <= len(_email) <= 254 \
+            or _email != _email.strip() \
+            or _email.count("@") != 1:
+        return None
+    _local, _domain = _email.split("@")
+    import re as _re_email
+
+    if not 1 <= len(_local) <= 64 \
+            or _local.startswith(".") \
+            or _local.endswith(".") or ".." in _local \
+            or any(not (_c.isascii() and (
+                _c.isalnum()
+                or _c in "!#$%&'*+-/=?^_`{|}~."))
+                for _c in _local) \
+            or not _re_email.fullmatch(
+                r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}"
+                r"[A-Za-z0-9])?(?:\.[A-Za-z0-9]"
+                r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+",
+                _domain) \
+            or _fake_punycode_host(_domain.lower()) \
+            or _bad_host_tld(_domain):
+        return None
     if "hd" in data:
         import re as _re
 
