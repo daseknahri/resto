@@ -26,6 +26,26 @@
 
     <CartClosedBanner v-if="!isRestaurantOpen && !isBrowseOnlyPlan" />
 
+    <!-- A7: WhatsApp is the only ordering channel here but it cannot be
+         reached (entitlement off, or no resolvable number -> backend
+         contact_missing after the whole form). Say so up front, with a
+         call fallback when a number is known; never a silent dead end. -->
+    <div
+      v-if="showNoOrderChannel"
+      data-testid="cart-no-order-channel"
+      role="status"
+      class="space-y-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-amber-100"
+    >
+      <p class="text-sm font-semibold">{{ t('cartPage.noOrderChannelTitle') }}</p>
+      <p class="text-xs leading-relaxed text-amber-200/85">{{ t('cartPage.noOrderChannelBody') }}</p>
+      <a
+        v-if="callHref"
+        :href="callHref"
+        data-testid="cart-call-business"
+        class="ui-btn-outline ui-touch-target inline-flex justify-center px-4 text-sm"
+      >{{ t('cartPage.callBusiness') }}</a>
+    </div>
+
     <CartBrowseOnlyBanner v-if="isBrowseOnlyPlan" />
     <CartEmptyState v-else-if="!cart.items.length" />
 
@@ -829,7 +849,7 @@
               v-if="cart.canWhatsapp && (isBrowseOnlyPlan || isMenuOnlyMode)"
               variant="primary"
               :busy="sendingWhatsapp"
-              :disabled="cartBusy || closedBlocksOrder || unavailableSlugs.length > 0"
+              :disabled="cartBusy || closedBlocksOrder || unavailableSlugs.length > 0 || showNoOrderChannel"
               :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t(currentlyClosedLabelKey(tenant.businessType, 'cartPage.restaurantCurrentlyClosed')) : t('cartPage.sendViaWhatsApp')))"
               @whatsapp="openWhatsApp"
             />
@@ -837,7 +857,7 @@
               v-else-if="cart.canWhatsapp"
               variant="link"
               :busy="sendingWhatsapp"
-              :disabled="cartBusy || closedBlocksOrder || unavailableSlugs.length > 0"
+              :disabled="cartBusy || closedBlocksOrder || unavailableSlugs.length > 0 || showNoOrderChannel"
               :label="sendingWhatsapp ? t('cartPage.preparingWhatsApp') : (unavailableSlugs.length > 0 ? t('mktMenu.cartHasUnavailableShort') : (closedBlocksOrder ? t(currentlyClosedLabelKey(tenant.businessType, 'cartPage.restaurantCurrentlyClosed')) : t('cartPage.sendViaWhatsApp')))"
               @whatsapp="openWhatsApp"
             />
@@ -1041,6 +1061,7 @@ import { pickBestAutoPromo, promoDiscountAmount, promoMeetsMinimum } from '../li
 import { projectLoyaltyEarn } from '../lib/loyaltyEarn';
 import { storeTrackingToken, trackingQuery } from '../lib/trackingToken';
 import { isQuoteLine } from '../lib/shopCatalog';
+import { toWaPhone } from '../lib/phone';
 import { catalogUnavailableLabelKey, currentlyClosedLabelKey, checkoutErrorLabelKey, contactMissingLabelKey, deliveryOutOfRangeLabelKey, guestCodBodyKey, orderingPausedLabelKey, unpublishedCatalogLabelKey, walletUnavailableLabelKey, whatsappConfirmNoteKey, whatsappContactKey } from '../lib/deliveryVocab';
 import { useVocabulary } from '../composables/useVocabulary';
 
@@ -1612,6 +1633,30 @@ const isBrowseOnlyPlan = computed(() => tenant.isBrowseOnlyPlan === true);
 // order, wallet, promo, tip or loyalty). Minimal gating hooks only — the
 // cart visuals are shared with the full product.
 const isMenuOnlyMode = computed(() => tenant.isMenuOnlyMode === true);
+// A7 dead-end guard. Mirror the backend handoff number rule exactly
+// (menu/views order-handoff: sanitize profile.whatsapp, then profile.phone,
+// via the same toWaPhone rule) so the banner shows precisely when the
+// handoff would refuse with contact_missing.
+const whatsappDigits = computed(
+  () => toWaPhone(meta.value?.profile?.whatsapp || '') || toWaPhone(meta.value?.profile?.phone || '')
+);
+// Call fallback: the resolved international number, else a plainly dialable
+// stored phone (national format still rings locally even when wa.me refuses).
+const callHref = computed(() => {
+  if (whatsappDigits.value) return `tel:+${whatsappDigits.value}`;
+  const raw = String(meta.value?.profile?.phone || '').replace(/[\s().-]/g, '');
+  return /^\+?\d{6,15}$/.test(raw) ? `tel:${raw}` : '';
+});
+// True when NO ordering CTA can succeed: place-order and checkout are both
+// hidden (menu-only and/or quote lines) and WhatsApp is off or unreachable.
+// Browse-only already explains itself; a normal P2/P3 cart keeps place-order.
+const showNoOrderChannel = computed(() => {
+  if (isBrowseOnlyPlan.value || !cart.items.length) return false;
+  const hasPlaceOrder = !isMenuOnlyMode.value && !hasQuoteLines.value;
+  const hasCheckout = cart.canCheckout && !hasQuoteLines.value;
+  if (hasPlaceOrder || hasCheckout) return false;
+  return !cart.canWhatsapp || !whatsappDigits.value;
+});
 // Display-only "restaurant closed" notice (it does NOT gate checkout here), so it
 // uses the shared server-authoritative verdict to agree with Menu/MenuSelect.
 const isRestaurantOpen = computed(() => isRestaurantOpenNow(meta.value?.profile));

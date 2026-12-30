@@ -954,3 +954,75 @@ describe("Cart — guest COD hardening", () => {
     expect(wrapper.vm.savedAddresses).toHaveLength(1);
   });
 });
+
+// A7: public cart silent dead end when WhatsApp is the only channel but
+// cannot be reached (entitlement off, or no resolvable number -> backend
+// contact_missing only after the whole form). Banner up front + call
+// fallback when a number is known; normal carts never see it.
+describe("Cart \u2014 A7 no-order-channel banner", () => {
+  let wrapper;
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+  const seed = (meta, item = { slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" }) => {
+    useTenantStore().meta = meta;
+    useTenantStore().syncCartEntitlements();
+    useCartStore().add(item);
+  };
+  const banner = () => wrapper.find('[data-testid="cart-no-order-channel"]');
+
+  it("menu-only tenant with no WhatsApp/phone number: banner, no call link", async () => {
+    seed({ plan: { can_checkout: false, currency: "MAD" }, profile: { menu_only_mode: true } });
+    expect(useCartStore().canWhatsapp).toBe(true); // entitlement on; number missing
+    wrapper = mountCart();
+    await flushPromises();
+    expect(banner().exists()).toBe(true);
+    expect(wrapper.text()).toContain("cartPage.noOrderChannelTitle");
+    expect(wrapper.find('[data-testid="cart-call-business"]').exists()).toBe(false);
+  });
+
+  it("menu-only tenant with a resolvable number: no banner", async () => {
+    seed({
+      plan: { can_checkout: false, currency: "MAD" },
+      profile: { menu_only_mode: true, whatsapp: "0612345678" },
+    });
+    wrapper = mountCart();
+    await flushPromises();
+    expect(banner().exists()).toBe(false);
+  });
+
+  it("quote cart with WhatsApp entitlement off: banner + tel: call fallback", async () => {
+    seed(
+      {
+        plan: { can_checkout: true, currency: "MAD" },
+        profile: { phone: "+212612345678" },
+        entitlements: { can_checkout: true, can_whatsapp_order: false, ordering_mode: "checkout" },
+      },
+      { slug: "devis", name: "Devis", price: 0, qty: 1, currency: "MAD", price_visibility: "on_request" }
+    );
+    expect(useCartStore().canWhatsapp).toBe(false);
+    wrapper = mountCart();
+    await flushPromises();
+    expect(banner().exists()).toBe(true);
+    const call = wrapper.find('[data-testid="cart-call-business"]');
+    expect(call.exists()).toBe(true);
+    expect(call.attributes("href")).toBe("tel:+212612345678");
+  });
+
+  it("normal checkout cart: no banner (place-order CTA exists)", async () => {
+    seedOrderableTenant();
+    useTenantStore().syncCartEntitlements();
+    useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+    expect(banner().exists()).toBe(false);
+  });
+});
