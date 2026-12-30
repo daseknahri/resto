@@ -18490,14 +18490,26 @@ class OwnerCommissionStatementView(APIView):
         # default month matches what the owner sees on their wall clock).
         local_now = _profile_now(profile) if profile is not None else timezone.now()
         src = data if data is not None else request.query_params
-        try:
-            year = int(src.get("year", local_now.year))
-            month = int(src.get("month", local_now.month))
-            # Bound the year both ways — an unbounded large year (e.g. 99999) passes int() but
-            # overflows the month-bucket datetime → ValueError → 500.
-            if not (1 <= month <= 12) or not (2000 <= year <= 2100):
-                raise ValueError
-        except (TypeError, ValueError):
+        # Next130 C fresh: int() respelled year/month
+        # ("2_026", "+2026", "02026", 2026.0, True, unicode
+        # digits) into a month never asked for. Plain int
+        # or canonical digit text only.
+        def _plain(value):
+            if isinstance(value, bool):
+                return None
+            if isinstance(value, int):
+                return value
+            if isinstance(value, str) and value.isascii() \
+                    and value.isdigit() \
+                    and str(int(value)) == value:
+                return int(value)
+            return None
+
+        year = _plain(src.get("year", local_now.year))
+        month = _plain(src.get("month", local_now.month))
+        if year is None or month is None \
+                or not (1 <= month <= 12) \
+                or not (2000 <= year <= 2100):
             return None, None
         return year, month
 
@@ -18519,12 +18531,19 @@ class OwnerCommissionStatementView(APIView):
             return Response({"detail": "Invalid year/month parameters."}, status=400)
 
         branch = None
-        branch_raw = request.query_params.get("branch", "").strip()
+        branch_raw = request.query_params.get("branch", "")
         if branch_raw:
-            try:
-                branch_id = int(branch_raw)
-            except (TypeError, ValueError):
+            # Next130 C: int() respelled branch identity
+            # ("+3", "03", "3_0", padded, unicode digits,
+            # huge) into another branch. Canonical positive
+            # plain id only.
+            if not isinstance(branch_raw, str) \
+                    or not branch_raw.isascii() \
+                    or not branch_raw.isdigit() \
+                    or str(int(branch_raw)) != branch_raw \
+                    or not 1 <= int(branch_raw) <= 10 ** 18:
                 return Response({"detail": "Invalid branch parameter."}, status=400)
+            branch_id = int(branch_raw)
             try:
                 branch = Branch.objects.get(pk=branch_id)
             except Branch.DoesNotExist:
@@ -18541,12 +18560,10 @@ class OwnerCommissionStatementView(APIView):
             # a stored read lane -- garbage reads unconfigured.
             per_currency = clean_per_currency(stmt.per_currency)
             summary = clean_summary(stmt.summary)
-            issued_meta = {
-                "issued": True,
-                "provisional": False,
-                "issued_at": stmt.issued_at.isoformat() if stmt.issued_at else None,
-                "revision": stmt.revision,
-            }
+            from .commission_statement import (
+                issued_meta as _issued_meta)
+
+            issued_meta = _issued_meta(stmt)
         else:
             computed = compute_statement(
                 _profile, year, month, branch_id=branch.id if branch is not None else None
@@ -18567,10 +18584,29 @@ class OwnerCommissionStatementView(APIView):
                 **issued_meta,
             }
             if branch is not None:
+                # Next130 C: branch_filter identity was served
+                # verbatim -- garbage stored id/slug/name now
+                # reads unconfigured, sound identity kept.
+                from .commission_statement import (
+                    _clean_id, _clean_identity)
+
+                _slug = _clean_identity(
+                    getattr(branch, "slug", ""))
+                if not _slug or any(
+                        not (_c.isascii()
+                             and (_c.islower() or _c.isdigit()
+                                  or _c == "-"))
+                        for _c in _slug) \
+                        or _slug.startswith("-") \
+                        or _slug.endswith("-") \
+                        or "--" in _slug:
+                    _slug = ""
                 payload["branch_filter"] = {
-                    "branch_id": branch.id,
-                    "branch_slug": branch.slug,
-                    "branch_name": branch.name,
+                    "branch_id": _clean_id(
+                        getattr(branch, "id", None)),
+                    "branch_slug": _slug,
+                    "branch_name": _clean_identity(
+                        getattr(branch, "name", "")),
                     "applied": stmt is None,
                 }
                 if stmt is not None:
@@ -18622,6 +18658,7 @@ class OwnerCommissionStatementView(APIView):
             clean_summary,
             frozen_orders_data,
             issue_statement,
+            issued_meta,
         )
 
         _profile = self._profile(request)
@@ -18641,8 +18678,16 @@ class OwnerCommissionStatementView(APIView):
                  "code": "future_month"},
                 status=400,
             )
+        # Next130 C: respelled booleans ("true"/"1"/1)
+        # confirmed/reissued; exact bool only.
+        for _flag in ("confirm_current", "reissue"):
+            if _flag in data and not isinstance(data[_flag], bool):
+                return Response(
+                    {"detail": f"Invalid {_flag} parameter."},
+                    status=400,
+                )
         if (year, month) == (_now_local.year, _now_local.month):
-            _confirmed = data.get("confirm_current") in (True, "true", "True", "1", 1)
+            _confirmed = data.get("confirm_current") is True
             if not _confirmed:
                 return Response(
                     {"detail": "This month is still in progress. Pass "
@@ -18663,8 +18708,26 @@ class OwnerCommissionStatementView(APIView):
                 status=400,
             )
 
-        reissue = data.get("reissue") in (True, "true", "True", "1", 1)
-        reason = str(data.get("reason") or "").strip()
+        reissue = data.get("reissue") is True
+        # Next130 C: reason str()-coerced list/dict/int and
+        # stored control/overlong text verbatim.
+        _raw_reason = data.get("reason")
+        if _raw_reason is None:
+            _raw_reason = ""
+        if not isinstance(_raw_reason, str) \
+                or len(_raw_reason.strip()) > 500 \
+                or any((ord(_c) < 32 and _c not in "\n\t")
+                       or 127 <= ord(_c) <= 159
+                       or ord(_c) == 0x200b
+                       or 0x2028 <= ord(_c) <= 0x202e
+                       or 0x2060 <= ord(_c) <= 0x2069
+                       or ord(_c) == 0xfeff
+                       for _c in _raw_reason):
+            return Response(
+                {"detail": "Invalid reason parameter."},
+                status=400,
+            )
+        reason = _raw_reason.strip()
         try:
             stmt = issue_statement(
                 _profile,
@@ -18696,10 +18759,7 @@ class OwnerCommissionStatementView(APIView):
                 "summary": clean_summary(stmt.summary),
                 "per_currency": clean_per_currency(stmt.per_currency),
                 "orders": frozen_orders_data(stmt),
-                "issued": True,
-                "provisional": False,
-                "issued_at": stmt.issued_at.isoformat() if stmt.issued_at else None,
-                "revision": stmt.revision,
+                **issued_meta(stmt),
             },
             status=201,
         )
