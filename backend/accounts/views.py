@@ -1462,6 +1462,57 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                            for _i in range(len(_av) - 1)) \
                     or sum(_c in " -" for _c in _av) > 1:
                 return None
+        # Next129 B fresh (next128 residual lead):
+        # street_address/formatted judged text shape only
+        # ("123", "!!!", "@home", a URL, an email, emoji,
+        # blank/padded formatted lines verified). Plain
+        # address text only: letters/digits (non-ASCII and
+        # combining marks kept) with single space/comma/
+        # dot/apostrophe/hyphen/slash/hash/ampersand/
+        # parenthesis separators, containing a letter;
+        # formatted is one such plain line per newline.
+        # Sound "1 Rue A" / multiline pins kept.
+        def _plain_address_line(_line):
+            import unicodedata as _ud_addr
+
+            if not _line or _line != _line.strip() \
+                    or not any(_c.isalpha() for _c in _line) \
+                    or not (_line[0].isalnum()
+                            or _line[0] == "#") \
+                    or not (_line[-1].isalnum()
+                            or _line[-1] in ".)") \
+                    or _line.count("(") != _line.count(")"):
+                return False
+            for _i, _c in enumerate(_line):
+                if _c.isalnum() or _ud_addr.category(_c) \
+                        in ("Mn", "Mc", "Me") \
+                        or ord(_c) in (0x200c, 0x200d, 0x200e,
+                                       0x200f, 0x061c):
+                    continue
+                if _c not in " ,.'\u2019-/#&()":
+                    return False
+                # Separators never double up, except the
+                # comma/dot + space of a written address
+                # and a closing parenthesis before a comma.
+                _next = _line[_i + 1] if _i + 1 < len(_line) \
+                    else ""
+                if _next and not _next.isalnum() \
+                        and _c + _next not in (", ", ". ",
+                                               "),", ") ",
+                                               " (", " #",
+                                               " &", "& "):
+                    return False
+                if _c == "#" and not _next.isdigit():
+                    return False
+            return True
+
+        if "street_address" in _v and not _plain_address_line(
+                _v["street_address"]):
+            return None
+        if "formatted" in _v and not all(
+                _plain_address_line(_line)
+                for _line in _v["formatted"].split("\n")):
+            return None
         # Next127 B fresh (next126 residual lead): the
         # country judged text shape only -- "Narnia"/"M4"/
         # "EU"/"UK"/lowercase "morocco" verified. A real
