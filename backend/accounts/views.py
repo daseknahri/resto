@@ -884,9 +884,16 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # empty/non-text/control aud verified. Present aud
     # is a plain client id; the empty-client_id
     # any-audience lane itself stays pinned.
+    # Next132 B fresh (Google tokeninfo lane): plain-token
+    # claims judged charset only, so an edge-punctuation
+    # token (aud/azp/sub "-x-", kid/jti/nonce/sid/acr "-",
+    # amr ["-pwd"]) verified. Plain tokens start and end
+    # alnum (the preferred_username rule, next125).
     if "aud" in data and (
             not isinstance(data["aud"], str)
             or not 1 <= len(data["aud"]) <= 255
+            or not data["aud"][0].isalnum()
+            or not data["aud"][-1].isalnum()
             or any(not (_c.isascii()
                         and (_c.isalnum() or _c in "-_."))
                    for _c in data["aud"])):
@@ -954,6 +961,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     if "azp" in data and (
             not isinstance(data["azp"], str)
             or not 1 <= len(data["azp"]) <= 255
+            or not data["azp"][0].isalnum()
+            or not data["azp"][-1].isalnum()
             or any(not (_c.isascii()
                         and (_c.isalnum() or _c in "-_."))
                    for _c in data["azp"])
@@ -1049,6 +1058,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     _sub = data.get("sub")
     if not isinstance(_sub, str) \
             or not 1 <= len(_sub) <= 200 \
+            or not _sub[0].isalnum() \
+            or not _sub[-1].isalnum() \
             or any(not (_c.isascii()
                         and (_c.isalnum() or _c in "-_."))
                    for _c in _sub):
@@ -1110,6 +1121,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     if "kid" in data:
         _kid = data["kid"]
         if not isinstance(_kid, str) or not 1 <= len(_kid) <= 128 \
+                or not _kid[0].isalnum() \
+                or not _kid[-1].isalnum() \
                 or any(not (_c.isascii()
                             and (_c.isalnum() or _c in "-_"))
                        for _c in _kid):
@@ -1143,6 +1156,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     if "jti" in data:
         _jti = data["jti"]
         if not isinstance(_jti, str) or not 1 <= len(_jti) <= 128 \
+                or not _jti[0].isalnum() \
+                or not _jti[-1].isalnum() \
                 or any(not (_c.isascii()
                             and (_c.isalnum() or _c in "-_"))
                        for _c in _jti):
@@ -1170,16 +1185,26 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             _v = data[_k]
             if not isinstance(_v, str) \
                     or not 1 <= len(_v) <= _limit \
+                    or not _v[0].isalnum() \
+                    or not _v[-1].isalnum() \
                     or any(not (_c.isascii()
                                 and (_c.isalnum() or _c in "-_"))
                            for _c in _v):
                 return None
     if "amr" in data:
         _amr = data["amr"]
+        # Next132 B fresh: a duplicate amr entry
+        # (["pwd", "pwd"]) verified; entries are distinct
+        # plain tokens with alnum edges.
         if not isinstance(_amr, list) \
                 or not 1 <= len(_amr) <= 8 \
+                or (all(isinstance(_m, str)
+                        for _m in _amr)
+                    and len(set(_amr)) != len(_amr)) \
                 or any(not isinstance(_m, str)
                        or not 1 <= len(_m) <= 32
+                       or not _m[0].isalnum()
+                       or not _m[-1].isalnum()
                        or any(not (_c.isascii()
                                    and (_c.isalnum()
                                         or _c in "-_"))
@@ -1352,8 +1377,15 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     or _v != _v.strip() \
                     or any(ord(_c) < 32
                            or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
+                           or 0xd800 <= ord(_c) <= 0xdfff
+                           or 0xfdd0 <= ord(_c) <= 0xfdef
+                           or ord(_c) in (0xfffe, 0xffff)
                            for _c in _v):
-                # Next118 B fresh: given/family C0/DEL
+                # Next132 B fresh: a lone-surrogate or
+                # noncharacter given/family name verified
+                # (and would crash a UTF-8 store); it
+                # refuses like a control. Next118 B
+                # fresh: given/family C0/DEL
                 # controls refused, but a C1 control
                 # (\x80-\x9f) verified; non-ASCII names
                 # and absent claims keep their shapes.
@@ -1372,11 +1404,17 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # the pinned minimal-payload lane and the downstream
     # name absent-lane is unchanged.
     def _bad_claim_text(_v):
+        # Next132 B fresh: lone surrogates/noncharacters
+        # refuse like controls (the given/family rule).
         return any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                    or ord(_c) == 0x200b
                    or 0x2028 <= ord(_c) <= 0x202e
                    or 0x2060 <= ord(_c) <= 0x2069
-                   or ord(_c) == 0xfeff for _c in _v)
+                   or ord(_c) == 0xfeff
+                   or 0xd800 <= ord(_c) <= 0xdfff
+                   or 0xfdd0 <= ord(_c) <= 0xfdef
+                   or ord(_c) in (0xfffe, 0xffff)
+                   for _c in _v)
 
     for _k in ("middle_name", "nickname"):
         if _k in data:
@@ -2828,7 +2866,14 @@ class CustomerGoogleAuthView(APIView):
         # verbatim; it reads absent like C0/DEL (next105).
         if len(name) > 80 or any(
                 ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
+                or 0xd800 <= ord(_c) <= 0xdfff
+                or 0xfdd0 <= ord(_c) <= 0xfdef
+                or ord(_c) in (0xfffe, 0xffff)
                 for _c in name):
+            # Next132 B fresh: a lone-surrogate or
+            # noncharacter provider name stored verbatim
+            # (crashing a UTF-8 store); it reads absent
+            # like a control name, sign-in proceeds.
             name = ""
 
         # 1. Find by google_sub (returning user)
