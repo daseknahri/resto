@@ -68,6 +68,27 @@ def _clean_identity(value, fallback=""):
     return value
 
 
+# Next136 C fresh (next135 residual lead): identity was
+# cleaned for control/invisible text (next128) but a
+# padded or overlong stored order_number (>20) /
+# customer_name (>80) still served verbatim in live,
+# frozen and drift rows. Plain write shape only;
+# garbage reads unconfigured (""), empty name kept.
+def _clean_order_number(value):
+    value = _clean_identity(value)
+    if not 1 <= len(value) <= 20 \
+            or value != value.strip():
+        return ""
+    return value
+
+
+def _clean_customer_name(value):
+    value = _clean_identity(value)
+    if len(value) > 80 or value != value.strip():
+        return ""
+    return value
+
+
 def _clean_currency(value):
     value = _clean_identity(value)
     if len(value) == 3 and value.isascii() \
@@ -327,6 +348,19 @@ class StatementReissueReasonRequired(Exception):
     """Raised when a reissue is requested without a reason."""
 
 
+class StatementRowUnfreezable(Exception):
+    """Raised when a computed row cannot freeze cleanly.
+
+    Next136 C fresh: issue froze rows through
+    datetime.fromisoformat(row created_at), so the
+    garbage created_at the live row cleans to ""
+    (next135) crashed the freeze, and a garbage
+    order_id reached the non-null line column. An
+    unfreezable row refuses the issue cleanly instead
+    of crashing or freezing a false date/id.
+    """
+
+
 def _order_model():
     """Resolve the Order model through ``menu.views`` at call time.
 
@@ -510,11 +544,13 @@ def compute_statement(profile, year, month, *, branch_id=None):
             getattr(o, "tip_amount", 0))
         _created = getattr(o, "created_at", None)
         return {
-            "order_number": _clean_identity(o.order_number),
+            "order_number": _clean_order_number(
+                o.order_number),
             "created_at": (
                 _created.isoformat()
                 if isinstance(_created, _dt) else ""),
-            "customer_name": _clean_identity(o.customer_name),
+            "customer_name": _clean_customer_name(
+                o.customer_name),
             "total": float(_total),
             # Delivery fee is NOT restaurant revenue — it passes through to the driver
             # (minus platform's delivery commission). net_payout subtracts it so the
@@ -693,7 +729,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
             continue
         _rate = _row.get("commission_rate_applied")
         _clean_rows.append({
-            "order_number": _clean_identity(
+            "order_number": _clean_order_number(
                 _row.get("order_number")),
             "created_at": _clean_identity(
                 _row.get("created_at")),
@@ -872,7 +908,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
         doc.setFont("Helvetica", 8)
         date_str = o["created_at"][:10]
         _row_cur = _clean_currency(o["currency"])
-        row_vals = [_clean_identity(o["order_number"]), date_str,
+        row_vals = [_clean_order_number(o["order_number"]), date_str,
                     f"{_row_cur} {o['total']:,.2f}",
                     f"{_row_cur} {o['commission_amount']:,.2f}",
                     f"{_row_cur} {float(o.get('commission_captured', 0) or 0):,.2f}",
@@ -984,13 +1020,13 @@ def frozen_orders_data(stmt):
             getattr(line, "payment_status", ""),
             _PAYMENT_STATUSES)
         rows.append({
-            "order_number": _clean_identity(
+            "order_number": _clean_order_number(
                 getattr(line, "order_number", "")),
             "created_at": (
                 created_at.isoformat()
                 if isinstance(created_at, _datetime_line)
                 else ""),
-            "customer_name": _clean_identity(
+            "customer_name": _clean_customer_name(
                 getattr(line, "customer_name", "")),
             "total": _clean_frozen_money(
                 getattr(line, "total", 0)),
@@ -1105,13 +1141,25 @@ def issue_statement(profile, year, month, *, issued_by, reissue=False, reason=""
         for idx, (order_id, row) in enumerate(
             zip(computed["order_ids"], computed["orders_data"])
         ):
+            if isinstance(order_id, bool) \
+                    or not isinstance(order_id, int) \
+                    or not 1 <= order_id <= 10 ** 18:
+                raise StatementRowUnfreezable(
+                    "A statement row has no plain order id.")
+            try:
+                _row_created = _dt.fromisoformat(
+                    row["created_at"])
+            except (TypeError, ValueError):
+                raise StatementRowUnfreezable(
+                    "A statement row has no plain "
+                    "created_at.") from None
             lines.append(
                 CommissionStatementLine(
                     statement=stmt,
                     order_id=order_id,
                     sort_order=idx,
                     order_number=row["order_number"],
-                    created_at=_dt.fromisoformat(row["created_at"]),
+                    created_at=_row_created,
                     customer_name=row["customer_name"],
                     total=Decimal(str(row["total"])),
                     delivery_fee=Decimal(str(row["delivery_fee"])),
@@ -1227,7 +1275,7 @@ def find_statement_drift():
                 getattr(_stmt, "year", None), 2000, 2100),
             "month": _clean_id(getattr(_stmt, "month", None), 1, 12),
             "revision": _clean_id(getattr(_stmt, "revision", None)),
-            "order_number": _clean_identity(
+            "order_number": _clean_order_number(
                 getattr(line, "order_number", "")),
             "order_id": _clean_id(
                 getattr(line, "order_id", None)),
