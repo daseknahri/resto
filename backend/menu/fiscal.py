@@ -202,16 +202,79 @@ def issue_receipt(order, profile, tenant_name="", user_id=None):
     return receipt, True
 
 
+def _clean_snapshot(snapshot):
+    """Next128 C fresh (next127 residual lead): the READ
+    lane (thermal/browser payload + PDF) spread the
+    stored snapshot unchecked, so a pre-belt/imported
+    snapshot's garbage identity, respelled ICE/currency,
+    non-dict lines/payments, or keys overriding the
+    receipt id/number/year served/printed as-is (a
+    non-dict snapshot crashed the spread). Stored
+    garbage reads unconfigured, exactly as build time
+    (next127 C); sound snapshots keep their shapes."""
+    if not isinstance(snapshot, dict):
+        return {}
+    cleaned = {
+        _k: _v for _k, _v in snapshot.items()
+        if _k not in ("id", "number", "year",
+                      "display_number", "issued_at", "created")
+    }
+    for _field in ("tenant_name", "address", "phone",
+                   "rc_number", "if_number", "patente_number",
+                   "receipt_message", "order_number",
+                   "fulfillment_type", "table_label",
+                   "customer_name", "payment_status"):
+        if _field in cleaned:
+            cleaned[_field] = _clean_identity(cleaned[_field])
+    if "legal_name" in cleaned or "tenant_name" in cleaned:
+        cleaned["legal_name"] = (
+            _clean_identity(cleaned.get("legal_name")).strip()
+            or cleaned.get("tenant_name", ""))
+    if "ice" in cleaned:
+        _ice = _clean_identity(cleaned["ice"])
+        cleaned["ice"] = _ice if (
+            _ice.isascii() and _ice.isdigit()
+            and len(_ice) == 15) else ""
+    if "vat_label" in cleaned:
+        cleaned["vat_label"] = (
+            _clean_identity(cleaned["vat_label"], "TVA").strip()
+            or "TVA")
+    if "currency" in cleaned:
+        _currency = _clean_identity(cleaned["currency"], "MAD")
+        cleaned["currency"] = _currency if (
+            len(_currency) == 3 and _currency.isascii()
+            and _currency.isalpha()
+            and _currency == _currency.upper()) else "MAD"
+    for _field, _text_key in (("lines", "name"),
+                              ("payments", "method")):
+        if _field in cleaned:
+            _rows = cleaned[_field]
+            cleaned[_field] = [
+                {**_row,
+                 _text_key: _clean_identity(_row.get(_text_key))}
+                if _text_key in _row else dict(_row)
+                for _row in _rows if isinstance(_row, dict)
+            ] if isinstance(_rows, list) else []
+    if "tva_breakdown" in cleaned:
+        _rows = cleaned["tva_breakdown"]
+        cleaned["tva_breakdown"] = [
+            dict(_row) for _row in _rows
+            if isinstance(_row, dict)
+        ] if isinstance(_rows, list) else []
+    return cleaned
+
+
 def receipt_payload(receipt, created=False):
-    return {
+    payload = _clean_snapshot(receipt.snapshot)
+    payload.update({
         "id": receipt.id,
         "number": receipt.number,
         "year": receipt.year,
         "display_number": receipt.display_number,
         "issued_at": receipt.issued_at.isoformat() if receipt.issued_at else None,
         "created": created,
-        **receipt.snapshot,
-    }
+    })
+    return payload
 
 
 def render_receipt_pdf(receipt) -> bytes:
@@ -224,7 +287,7 @@ def render_receipt_pdf(receipt) -> bytes:
     from reportlab.lib.units import mm
     from reportlab.pdfgen import canvas
 
-    s = receipt.snapshot or {}
+    s = _clean_snapshot(receipt.snapshot)
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
     width, height = A4
