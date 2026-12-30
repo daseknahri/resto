@@ -354,10 +354,17 @@ def is_reserved_slug(slug: str) -> bool:
 
 def _platform_hosts() -> set[str]:
     """Hosts the platform itself serves — a tenant Domain must never equal one of them."""
-    hosts = {_hostname_of(host) for host in (getattr(settings, "PUBLIC_SCHEMA_HOSTS", None) or [])}
-    hosts.add(_hostname_of(getattr(settings, "BRAND_DOMAIN", "") or ""))
-    hosts.add(_hostname_of(getattr(settings, "PUBLIC_MENU_BASE_URL", "") or ""))
-    hosts.discard("")
+    # Next129 A: garbage configured hosts (incl. a bare-
+    # string PUBLIC_SCHEMA_HOSTS iterated as characters and
+    # userinfo URLs) read unconfigured, never platform hosts.
+    from config.brand import plain_configured_host, plain_configured_hosts
+
+    hosts = plain_configured_hosts(
+        getattr(settings, "PUBLIC_SCHEMA_HOSTS", None))
+    for _setting in ("BRAND_DOMAIN", "PUBLIC_MENU_BASE_URL"):
+        host = plain_configured_host(getattr(settings, _setting, ""))
+        if host:
+            hosts.add(host)
     return hosts
 
 

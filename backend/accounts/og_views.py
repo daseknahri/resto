@@ -187,12 +187,16 @@ class OGView(View):
         # (cross-user og:image/canonical poisoning). Falls back to the inbound host
         # only in dev where no brand domain is configured.
         from django.conf import settings as _og_settings
-        _brand = (
-            getattr(_og_settings, "BRAND_DOMAIN", "")
-            or getattr(_og_settings, "PUBLIC_MENU_BASE_URL", "")
-            or ""
-        ).strip()
-        _brand_host = _brand.replace("https://", "").replace("http://", "").strip("/").split("/")[0].lower()
+
+        # Next129 A: a garbage configured brand/public host
+        # reads unconfigured (falls through to the inbound
+        # dev host), never served as the canonical host.
+        from config.brand import plain_configured_host
+
+        _brand_host = plain_configured_host(
+            getattr(_og_settings, "BRAND_DOMAIN", "")) or \
+            plain_configured_host(
+                getattr(_og_settings, "PUBLIC_MENU_BASE_URL", ""))
         canonical_host = _brand_host or host
         if tenant is not None:
             try:

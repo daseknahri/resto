@@ -461,18 +461,15 @@ def _canonical_brand_host() -> str:
     safe localhost for dev. Configure PUBLIC_MENU_BASE_URL / TENANT_DOMAIN_SUFFIX
     (or DJANGO_BRAND_DOMAIN) in production so links point at the real frontend.
     """
-    from urllib.parse import urlparse as _urlparse
-    brand = (getattr(settings, "BRAND_DOMAIN", "") or "").strip()
-    if brand:
-        return brand.split("://")[-1].split("/")[0].split(":")[0]
-    pub = (getattr(settings, "PUBLIC_MENU_BASE_URL", "") or "").strip()
-    if pub:
-        host = _urlparse(pub if "://" in pub else f"https://{pub}").hostname
+    # Next129 A: garbage configured hosts read unconfigured
+    # and fall through brand -> public -> suffix -> localhost.
+    from config.brand import plain_configured_host
+
+    for _setting in ("BRAND_DOMAIN", "PUBLIC_MENU_BASE_URL",
+                     "TENANT_DOMAIN_SUFFIX"):
+        host = plain_configured_host(getattr(settings, _setting, ""))
         if host:
             return host
-    suffix = (getattr(settings, "TENANT_DOMAIN_SUFFIX", "") or "").strip()
-    if suffix:
-        return suffix
     return "localhost"
 
 
