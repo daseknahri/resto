@@ -1437,11 +1437,30 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # fingerprint, the at_hash/c_hash rule next136)
     # verified. Present identity claims are pairwise
     # distinct; aud == azp stays pinned sound.
-    _token_ids = [data[_k] for _k in
-                  ("kid", "jti", "nonce", "sid")
-                  if _k in data]
-    if len(set(_token_ids)) != len(_token_ids):
-        return None
+    # Next138 B fresh (Google tokeninfo lane): the
+    # subject/client identities were never cross-checked
+    # against the token ids or each other, so sub == kid
+    # / aud == sid / sub == aud (user id = client id =
+    # signing-key id, the same collapsed fingerprint)
+    # verified. Present sub/aud/azp/kid/jti/nonce/sid
+    # are pairwise distinct, except aud == azp.
+    # Next139 B fresh (Google tokeninfo lane):
+    # preferred_username, the other present identity
+    # claim, was never cross-checked against the
+    # subject/client/token identities, so the identical
+    # value as the username and the sub/aud/azp/kid/
+    # jti/nonce/sid (a collapsed fingerprint) verified.
+    # It joins the pairwise-distinct set; the email lane
+    # stays outside it (a username may be the email).
+    _identity_claims = [
+        (_k, data[_k]) for _k in
+        ("sub", "aud", "azp", "kid", "jti", "nonce",
+         "sid", "preferred_username")
+        if _k in data]
+    for _i, (_k1, _v1) in enumerate(_identity_claims):
+        for _k2, _v2 in _identity_claims[_i + 1:]:
+            if _v1 == _v2 and {_k1, _k2} != {"aud", "azp"}:
+                return None
     if "amr" in data:
         _amr = data["amr"]
         # Next132 B fresh: a duplicate amr entry

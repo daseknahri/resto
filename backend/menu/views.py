@@ -2024,6 +2024,32 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             return ""
         return slug
 
+    def _plain_table_label(self, table):
+        """Stored table label in plain write shape, else "".
+
+        Next138 A fresh (next137 residual lead): the QR
+        manifest served the stored label verbatim through
+        _csv_safe str()-coercion (padded/overlong/control/
+        non-text), unlike the belted slug (next132) and
+        printed label (next133). Plain label only (the
+        serializer write shape: unpadded text <=40, no
+        control/invisible); garbage reads unconfigured.
+        """
+        label = getattr(table, "label", None)
+        if not isinstance(label, str) \
+                or not 1 <= len(label) <= 40 \
+                or label != label.strip() \
+                or any(
+                    ord(_c) < 32
+                    or 127 <= ord(_c) <= 159
+                    or ord(_c) == 0x200b
+                    or 0x2028 <= ord(_c) <= 0x202e
+                    or 0x2060 <= ord(_c) <= 0x2069
+                    or ord(_c) == 0xfeff
+                    for _c in label):
+            return ""
+        return label
+
     def _table_short_url(self, table, base_url):
         slug = self._plain_table_slug(table)
         return f"{base_url}/t/{slug}" if slug else ""
@@ -2116,7 +2142,10 @@ class TableLinkViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="qr-image")
     def qr_image(self, request, pk=None):
         table = self.get_object()
-        if not table.is_active:
+        # Next138 A: a garbage truthy stored is_active
+        # ("yes"/1) served a printable QR for a dead
+        # code; exact True only is active.
+        if getattr(table, "is_active", None) is not True:
             # R9-17: an inactive table's code is dead — TableContextView 404s
             # it and the bulk export (R8-30) omits it. Refuse the single
             # download the same way instead of serving a printable dead code.
@@ -2181,7 +2210,7 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             # inventory (manifest only in the zip), not a code a guest
             # can scan. An all-inactive export yields an empty PDF;
             # the zip still carries the manifest.
-            pdf_bytes = self._qr_pdf_bytes(rows=[t for t in rows if t.is_active and self._plain_table_slug(t)], base_url=base_url, tenant_name=tenant_name)
+            pdf_bytes = self._qr_pdf_bytes(rows=[t for t in rows if getattr(t, "is_active", None) is True and self._plain_table_slug(t)], base_url=base_url, tenant_name=tenant_name)
             filename = f"{tenant_slug}-qr-export.pdf"
             response = HttpResponse(pdf_bytes, content_type="application/pdf")
             response["Content-Disposition"] = f'attachment; filename="{filename}"'
@@ -2200,8 +2229,13 @@ class TableLinkViewSet(viewsets.ModelViewSet):
                 # slug, no URL, no QR PNG for it.
                 slug = self._plain_table_slug(table)
                 short_url = self._table_short_url(table, base_url)
-                csv_writer.writerow([_csv_safe(table.label), slug, short_url, "true" if table.is_active else "false"])
-                if not table.is_active or not slug:
+                # Next138 A: plain stored label only in
+                # the manifest, and exact True only reads
+                # active / earns a QR PNG.
+                _active = getattr(
+                    table, "is_active", None) is True
+                csv_writer.writerow([_csv_safe(self._plain_table_label(table)), slug, short_url, "true" if _active else "false"])
+                if not _active or not slug:
                     # R8-30: manifest only — no QR PNG for an inactive
                     # table (its code would 404 at the table).
                     continue
@@ -20951,22 +20985,57 @@ class OwnerCommissionStatementView(APIView):
         except Exception:
             return None
 
-    def _tenant_display_name(self, request):
-        # D-06: restaurant name for the PDF header (slug as fallback; "" when
-        # the request carries neither — the mock suites' tenant namespaces).
+    def _plain_tenant_slug(self, request):
+        # Next139 C fresh (next138 residual lead): the
+        # statement tenant identity lanes strip()-coerced
+        # stored garbage -- a garbage slug served verbatim
+        # into the PDF download filename (uppercase/
+        # padded/quote/CRLF/overlong) and a non-text
+        # slug/name crashed .strip(). Plain write shape
+        # only (the Tenant.slug shape: lowercase alnum
+        # with single -/_ separators, <=50); garbage
+        # reads unconfigured.
         tenant = getattr(request, "tenant", None)
-        return (getattr(tenant, "name", "") or getattr(tenant, "slug", "") or "").strip()
+        slug = getattr(tenant, "slug", None)
+        if not isinstance(slug, str) or not (
+                1 <= len(slug) <= 50) or not re.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", slug):
+            return ""
+        return slug
+
+    def _plain_tenant_name(self, request):
+        tenant = getattr(request, "tenant", None)
+        name = getattr(tenant, "name", None)
+        if not isinstance(name, str) or not (
+                1 <= len(name) <= 200) or (
+                name != name.strip()) or any(
+                ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or ord(_c) == 0x200b
+                or 0x2028 <= ord(_c) <= 0x202e
+                or 0x2060 <= ord(_c) <= 0x2069
+                or ord(_c) == 0xfeff for _c in name):
+            return ""
+        return name
+
+    def _tenant_display_name(self, request):
+        # D-06: restaurant name for the PDF header (slug
+        # as fallback; blank when neither is plain).
+        # Next139 C: plain stored name only; a padded/
+        # garbage name falls back to the plain slug.
+        return (self._plain_tenant_name(request)
+                or self._plain_tenant_slug(request))
 
     def _tenant_slug(self, request):
-        # D-06: filename-safe tenant slug (the Tenant.slug when present, else
-        # a slugified name, else "tenant").
-        tenant = getattr(request, "tenant", None)
-        slug = (getattr(tenant, "slug", "") or "").strip()
+        # D-06: filename-safe tenant slug (the Tenant.slug
+        # when present, else a slugified name, else
+        # "tenant"). Next139 C: plain stored slug only;
+        # garbage falls back to a slugified plain name.
+        slug = self._plain_tenant_slug(request)
         if slug:
             return slug
-        name = (getattr(tenant, "name", "") or "").strip().lower()
+        name = self._plain_tenant_name(request).lower()
         slug = re.sub(r"[^a-z0-9]+", "-", name).strip("-")
-        return slug or "tenant"
+        return slug[:50].strip("-") or "tenant"
 
     def _parse_year_month(self, request, profile, data=None):
         # Parse year/month, defaulting to the current TENANT-LOCAL month (so the
