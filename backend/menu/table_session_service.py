@@ -872,7 +872,12 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
         # centime (3.33 x 3 on a 10.00 bill) behind the paid-item
         # lock, and the session can never reach PAID by item split.
         unpaid_ids = {it.id for it in items} - paid_items
-        if unpaid_ids and set(wanted) >= unpaid_ids:
+        # Combined integrator: settle-exact-balance only
+        # when the picked items carry sound money; garbage
+        # subtotal rows read zero (next137 A), never the
+        # full balance via the all-unpaid shortcut.
+        if raw_total > 0 and unpaid_ids \
+                and set(wanted) >= unpaid_ids:
             amount = balance
         return {"mode": mode, "balance": str(balance),
                 "items": rows, "amount": str(_money(min(amount, balance)))}

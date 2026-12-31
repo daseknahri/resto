@@ -27022,12 +27022,10 @@ class DrawerOpenView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        _note_raw = request.data.get("note")
-        if _note_raw is not None and not isinstance(_note_raw, str):
-            return Response(
-                {"detail": "note must be text.", "code": "bad_note"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        # Combined integrator: the duplicate text-only note
+        # belt here contradicted the numeric-note pin above
+        # (next9/next126: note=123 opens); the belt at the
+        # top of post() already refuses garbage/bad text.
         # Heavy31 B: fingerprint binds the FULL note; truncating
         # before hashing aliased notes differing only past 300.
         _note_full = str(_note_raw or "").strip()
