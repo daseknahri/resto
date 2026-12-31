@@ -241,8 +241,24 @@ export const filterReviewDishes = (dishes = [], query = "") => {
   });
 };
 
+/**
+ * Card-layout ("grandes photos") suggestion (A8 item 1, 31 Dec). After a
+ * bulk attach added at least one real photo, offer the big-photo card
+ * layout with a preview of the owner's own dishes — never auto-switch.
+ * No suggestion when nothing attached, when the layout already is card,
+ * or when no real (non-demo) dish has a photo to preview.
+ */
+export const cardPreviewDishes = (dishes = [], limit = 2) =>
+  (dishes || [])
+    .filter((d) => d?.is_demo !== true && String(d?.image_url || "").trim())
+    .slice(0, limit);
+
+export const shouldSuggestCardLayout = ({ attached = 0, layout = "", dishes = [] } = {}) =>
+  Number(attached) > 0 && layout !== "card" && cardPreviewDishes(dishes).length > 0;
+
 export default {
   isReadyDish, groupReview, reviewCounts, mapCsvError, validateManual,
   buildCsvExample, photoKey, dishesMissingPhoto, planBulkPhotos, photoAssignCandidates,
   mapZipErrorDetail, buildManualPayload, filterReviewDishes,
+  cardPreviewDishes, shouldSuggestCardLayout,
 };

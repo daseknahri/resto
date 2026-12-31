@@ -10,6 +10,8 @@ import {
   dishesMissingPhoto,
   photoAssignCandidates,
   planBulkPhotos,
+  cardPreviewDishes,
+  shouldSuggestCardLayout,
 } from "../menuProImport";
 
 const cat = (id, extra = {}) => ({ id, name: `Cat${id}`, is_published: true, ...extra });
@@ -192,5 +194,22 @@ describe("batch ZIP + one-item multilingual (29 Dec)", () => {
     expect(filterReviewDishes(rows, "cafe").map((d) => d.id)).toEqual([2]);
     expect(filterReviewDishes(rows, "طاجين").map((d) => d.id)).toEqual([1]);
     expect(filterReviewDishes(rows, "")).toHaveLength(2);
+  });
+});
+
+describe("card-layout suggestion (A8 item 1)", () => {
+  const withPhoto = dish(1, 1, { image_url: "/media/tajine.jpg" });
+  it("preview uses real photographed dishes only, capped", () => {
+    const rows = [withPhoto, dish(2, 1), dish(3, 1, { is_demo: true, image_url: "/media/demo.jpg" }),
+      dish(4, 1, { image_url: "/media/soupe.jpg" }), dish(5, 1, { image_url: "/media/jus.jpg" })];
+    expect(cardPreviewDishes(rows).map((d) => d.id)).toEqual([1, 4]);
+  });
+  it("suggests only after an attach, not already card, with a preview", () => {
+    expect(shouldSuggestCardLayout({ attached: 1, layout: "row", dishes: [withPhoto] })).toBe(true);
+    expect(shouldSuggestCardLayout({ attached: 1, layout: "compact", dishes: [withPhoto] })).toBe(true);
+    expect(shouldSuggestCardLayout({ attached: 0, layout: "row", dishes: [withPhoto] })).toBe(false);
+    expect(shouldSuggestCardLayout({ attached: 1, layout: "card", dishes: [withPhoto] })).toBe(false);
+    expect(shouldSuggestCardLayout({ attached: 1, layout: "row", dishes: [dish(2, 1)] })).toBe(false);
+    expect(shouldSuggestCardLayout({ attached: 1, layout: "row", dishes: [dish(3, 1, { is_demo: true, image_url: "/media/d.jpg" })] })).toBe(false);
   });
 });

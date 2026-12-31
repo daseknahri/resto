@@ -421,6 +421,65 @@
         </label>
       </div>
 
+
+      <!-- A8 item 1: after a bulk attach added real photos, offer the
+           big-photo card layout with a phone-frame preview of the
+           owner's own dishes. One tap applies, one tap back; never
+           auto-switches silently. -->
+      <div
+        v-if="cardPanel"
+        class="flex flex-col gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 sm:flex-row sm:items-center"
+        role="status"
+        data-testid="menu-pro-card-preview"
+      >
+        <div class="mx-auto w-[200px] shrink-0 overflow-hidden rounded-[1.4rem] border border-slate-600/70 bg-slate-950/70 p-1.5" aria-hidden="true">
+          <div v-for="dish in cardPreview" :key="dish.id" class="mb-1.5 overflow-hidden rounded-xl bg-slate-900 last:mb-0">
+            <img :src="dish.image_url" alt="" class="h-24 w-full object-cover" />
+            <p class="truncate px-2 pt-1 text-xs font-semibold text-white">{{ dish.name }}</p>
+            <p class="px-2 pb-1.5 text-xs text-amber-300">{{ dish.price }} MAD</p>
+          </div>
+        </div>
+        <div class="min-w-0 flex-1">
+          <h4 class="text-sm font-semibold text-amber-100">{{ t("menuProImport.cardPreviewTitle") }}</h4>
+          <p class="mt-0.5 text-[13px] leading-relaxed text-slate-300">
+            {{ cardPanel === "applied" ? t("menuProImport.cardPreviewApplied") : t("menuProImport.cardPreviewBody") }}
+          </p>
+          <p v-if="cardError" class="mt-1 text-xs font-semibold text-red-300" role="alert">{{ cardError }}</p>
+          <div class="mt-2 flex flex-wrap gap-2">
+            <button
+              v-if="cardPanel === 'suggest'"
+              type="button"
+              class="ui-btn-primary ui-touch-target ui-press px-4 text-xs font-semibold disabled:opacity-50"
+              :disabled="cardBusy"
+              data-testid="menu-pro-card-apply"
+              @click="applyCardLayout('card')"
+            >
+              {{ t("menuProImport.cardPreviewApply") }}
+            </button>
+            <button
+              v-if="cardPanel === 'suggest'"
+              type="button"
+              class="ui-btn-outline ui-touch-target ui-press px-4 text-xs font-semibold disabled:opacity-50"
+              :disabled="cardBusy"
+              data-testid="menu-pro-card-keep"
+              @click="cardPanel = ''"
+            >
+              {{ t("menuProImport.cardPreviewKeep") }}
+            </button>
+            <button
+              v-if="cardPanel === 'applied'"
+              type="button"
+              class="ui-btn-outline ui-touch-target ui-press px-4 text-xs font-semibold disabled:opacity-50"
+              :disabled="cardBusy"
+              data-testid="menu-pro-card-revert"
+              @click="applyCardLayout(cardPrevLayout || 'row')"
+            >
+              {{ t("menuProImport.cardPreviewRevert") }}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <label v-if="counts.total > 6" class="block">
         <span class="sr-only">{{ t("menuProImport.reviewSearch") }}</span>
         <input
@@ -629,10 +688,12 @@ import { useI18n } from "../composables/useI18n";
 import api from "../lib/api";
 import { buildSetupChecklist, nextSetupStep } from "../lib/setupChecklist";
 import { useTenantStore } from "../stores/tenant";
-import { categoryApi, dishApi, superCategoryApi, uploadApi } from "../lib/onboardingApi";
+import { categoryApi, dishApi, profileApi, superCategoryApi, uploadApi } from "../lib/onboardingApi";
 import {
   buildCsvExample,
   buildManualPayload,
+  cardPreviewDishes,
+  shouldSuggestCardLayout,
   filterReviewDishes,
   groupReview,
   isReadyDish,
@@ -1116,6 +1177,7 @@ const onBulkPhotos = async (event) => {
   }
   photoResult.value = { attached, unmatched };
   photoBusy.value = false;
+  await maybeSuggestCardLayout(attached);
 };
 
 // Tap-to-assign (A8): an unmatched file is attached by tapping the item
@@ -1157,10 +1219,49 @@ const assignPhoto = async (i, dish) => {
     };
     assignOpenIndex.value = null;
     assignQuery.value = "";
+    await maybeSuggestCardLayout(1);
   } catch {
     reviewError.value = t("menuProImport.photoFailed", { file: entry.fileName });
   } finally {
     assignBusy.value = false;
+  }
+};
+
+// A8 item 1 card preview: layout truth is the profile field the public
+// menu reads (menu_card_layout, same save path as StepPublish). The
+// suggestion only appears after a real attach; apply/revert persist via
+// profileApi and refresh tenant meta. A failed profile read simply
+// shows no suggestion — the attach itself already succeeded.
+const cardPanel = ref("");
+const cardBusy = ref(false);
+const cardError = ref("");
+const cardPrevLayout = ref("row");
+const cardPreview = computed(() => cardPreviewDishes(dishes.value));
+const maybeSuggestCardLayout = async (attached) => {
+  if (!attached || cardPanel.value) return;
+  try {
+    const profile = await profileApi.get();
+    const layout = profile?.menu_card_layout || "row";
+    if (shouldSuggestCardLayout({ attached, layout, dishes: dishes.value })) {
+      cardPrevLayout.value = layout;
+      cardError.value = "";
+      cardPanel.value = "suggest";
+    }
+  } catch { /* no suggestion on a failed read */ }
+};
+const applyCardLayout = async (layout) => {
+  if (cardBusy.value) return;
+  cardBusy.value = true;
+  cardError.value = "";
+  try {
+    const current = await profileApi.get();
+    const saved = await profileApi.save({ ...(current || {}), menu_card_layout: layout });
+    await tenant.fetchMeta({ force: true }).catch(() => {});
+    cardPanel.value = (saved?.menu_card_layout || layout) === "card" ? "applied" : "";
+  } catch {
+    cardError.value = t("menuProImport.cardPreviewFailed");
+  } finally {
+    cardBusy.value = false;
   }
 };
 

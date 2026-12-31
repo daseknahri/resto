@@ -33,11 +33,14 @@ const dishUpsert = vi.fn(async (d) => ({ id: 99, ...d }));
 const uploadImage = vi.fn(async (file) => ({ url: `/media/${file.name}` }));
 const categoryUpsert = vi.fn(async (c) => ({ id: 7, ...c }));
 const superList = vi.fn(async () => [{ id: 3, name: "Menu", position: 0 }]);
+const profileGet = vi.fn(async () => ({ menu_card_layout: "row" }));
+const profileSave = vi.fn(async (p) => ({ ...p }));
 vi.mock("../../lib/onboardingApi", () => ({
   dishApi: { upsert: (...a) => dishUpsert(...a), remove: vi.fn(async () => {}) },
   categoryApi: { upsert: (...a) => categoryUpsert(...a) },
   superCategoryApi: { list: (...a) => superList(...a), upsert: vi.fn(async (g) => ({ id: 3, ...g })) },
   uploadApi: { image: (...a) => uploadImage(...a) },
+  profileApi: { get: (...a) => profileGet(...a), save: (...a) => profileSave(...a) },
 }));
 
 import OwnerMenuProImport from "../OwnerMenuProImport.vue";
@@ -266,6 +269,42 @@ describe("OwnerMenuProImport", () => {
       expect.objectContaining({ title: "menuProImport.photoAssignReplaceTitle" })
     );
     expect(apiPatch).toHaveBeenCalledWith("/dishes/1/", { image_url: "/media/soupe.jpg" });
+  });
+
+  it("card preview after bulk attach: apply then revert persists layout (A8 item 1)", async () => {
+    apiPatch.mockImplementation(async (url, patch) => ({ data: { id: 1, ...patch } }));
+    await mount();
+    expect(wrapper.find('[data-testid="menu-pro-card-preview"]').exists()).toBe(false);
+    const input = wrapper.find('[data-testid="menu-pro-photo-bulk-file"]');
+    Object.defineProperty(input.element, "files", {
+      value: [new File(["x"], "tajine.jpg", { type: "image/jpeg" })],
+    });
+    await input.trigger("change");
+    await flushPromises();
+    const panel = wrapper.find('[data-testid="menu-pro-card-preview"]');
+    expect(panel.exists()).toBe(true);
+    expect(panel.find("img").attributes("src")).toBe("/media/tajine.jpg");
+    await wrapper.find('[data-testid="menu-pro-card-apply"]').trigger("click");
+    await flushPromises();
+    expect(profileSave).toHaveBeenCalledWith(expect.objectContaining({ menu_card_layout: "card" }));
+    expect(wrapper.find('[data-testid="menu-pro-card-revert"]').exists()).toBe(true);
+    await wrapper.find('[data-testid="menu-pro-card-revert"]').trigger("click");
+    await flushPromises();
+    expect(profileSave).toHaveBeenLastCalledWith(expect.objectContaining({ menu_card_layout: "row" }));
+    expect(wrapper.find('[data-testid="menu-pro-card-preview"]').exists()).toBe(false);
+  });
+
+  it("no card preview when layout already card (A8 item 1)", async () => {
+    profileGet.mockResolvedValue({ menu_card_layout: "card" });
+    apiPatch.mockImplementation(async (url, patch) => ({ data: { id: 1, ...patch } }));
+    await mount();
+    const input = wrapper.find('[data-testid="menu-pro-photo-bulk-file"]');
+    Object.defineProperty(input.element, "files", {
+      value: [new File(["x"], "tajine.jpg", { type: "image/jpeg" })],
+    });
+    await input.trigger("change");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="menu-pro-card-preview"]').exists()).toBe(false);
   });
 
   it("publish-all confirm names photoless drafts (A8)", async () => {
