@@ -1225,6 +1225,18 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                                 and (_c.isalnum() or _c in "-_"))
                            for _c in _v):
                 return None
+    # Next137 B fresh (Google tokeninfo lane): kid/jti/
+    # nonce/sid judged shape only, so the identical value
+    # as two different token identities (signing-key id =
+    # token id = session id = nonce, a collapsed
+    # fingerprint, the at_hash/c_hash rule next136)
+    # verified. Present identity claims are pairwise
+    # distinct; aud == azp stays pinned sound.
+    _token_ids = [data[_k] for _k in
+                  ("kid", "jti", "nonce", "sid")
+                  if _k in data]
+    if len(set(_token_ids)) != len(_token_ids):
+        return None
     if "amr" in data:
         _amr = data["amr"]
         # Next132 B fresh: a duplicate amr entry
