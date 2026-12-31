@@ -1563,6 +1563,7 @@ import { useI18n } from "../composables/useI18n";
 import { useConfirmModal } from "../composables/useConfirmModal";
 import { useNowTicker } from "../composables/useNowTicker";
 import { upcomingOrders, minutesUntilScheduled, isDueSoon } from "../lib/ownerLiveFocus";
+import { billableOrderTotals } from "../lib/orderRevenue";
 import api from "../lib/api";
 import { boundIdempotencyKey } from "../lib/idempotency";
 import { formatWeightQty } from "../lib/shopCatalog";
@@ -2031,8 +2032,11 @@ const todayStats = computed(() => {
       currency,
     };
   }
-  const revenue = todayOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
-  return { count: todayOrders.length, revenue, pending, currency };
+  // P0 truth: fallback = billable statuses only, same derivation as the
+  // dashboard aggregate. Summing every loaded order counted pending +
+  // cancelled money exactly when the dashboard fetch had failed.
+  const { count, revenue } = billableOrderTotals(todayOrders);
+  return { count, revenue, pending, currency };
 });
 
 // ── Filtered + sorted orders ──────────────────────────────────────────────────

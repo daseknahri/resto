@@ -735,3 +735,117 @@ describe("OwnerHome - heavy26 drawer movement", () => {
     expect(urls.some((u) => u.includes("/owner/reservations/"))).toBe(false);
   });
 });
+
+describe("OwnerHome -- P0 truth: fresh P3 caisse door + money display", () => {
+  let wrapper;
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+    api.get.mockImplementation((url) => Promise.resolve(_match(url)));
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+    api.get.mockImplementation((url) => Promise.resolve(_match(url)));
+  });
+  const settle = async () => {
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+  };
+  const openDrawerButton = () =>
+    wrapper.findAll("button").find((b) => b.text().includes("cashDrawer.openDrawer"));
+
+  it("fresh full_pos tenant (no session ever) sees the open-caisse door and can open it", async () => {
+    _routes = {
+      "/meta/": {
+        data: {
+          profile: { is_menu_published: true, is_open: true },
+          entitlements: { product_code: "full_pos", tier_code: "pro" },
+        },
+      },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+      "/owner/drawer/current/": { data: { open: false, session: null } },
+      "/owner/drawer/history/": { data: { sessions: [] } },
+    };
+    wrapper = mountHome();
+    await settle();
+    expect(wrapper.find("#drawer-opening-float").exists()).toBe(true);
+    expect(openDrawerButton()).toBeTruthy();
+    await wrapper.find("#drawer-opening-float").setValue("200");
+    await openDrawerButton().trigger("click");
+    await flushPromises();
+    const openCalls = api.post.mock.calls.filter(([url]) => url.includes("/owner/drawer/open/"));
+    expect(openCalls).toHaveLength(1);
+    expect(openCalls[0][1].opening_float).toBe("200.00");
+  });
+
+  it("online_ordering (P2) tenant gets no caisse door", async () => {
+    _routes = {
+      "/meta/": {
+        data: {
+          profile: { is_menu_published: true, is_open: true },
+          entitlements: { product_code: "online_ordering", tier_code: "growth" },
+        },
+      },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+      "/owner/drawer/current/": { data: { open: false, session: null } },
+      "/owner/drawer/history/": { data: { sessions: [] } },
+    };
+    wrapper = mountHome();
+    await settle();
+    expect(wrapper.find("#drawer-opening-float").exists()).toBe(false);
+    expect(openDrawerButton()).toBeUndefined();
+  });
+
+  const splitRoutes = (flag) => {
+    _routes = {
+      "/meta/": { data: { profile: { is_menu_published: true, is_open: true } } },
+      "/owner/orders/": { data: { results: [], total: 0 } },
+      "/owner/dashboard/": {
+        data: {
+          revenue_summary: {
+            currency: "MAD",
+            daily: [],
+            wallet_real_money_enabled: flag,
+            today_payment_split: { cash: "300.00", wallet: "777.00", card: "0.00" },
+            marketplace: { order_count: 0, revenue: "0.00", commission_total: "0.00", commission_captured: "0.00", commission_settled: "0.00" },
+          },
+        },
+      },
+    };
+  };
+
+  it("wallet OFF: cash collected shown, wallet collected hidden, empty marketplace hidden", async () => {
+    splitRoutes(false);
+    wrapper = mountHome();
+    await settle();
+    const text = wrapper.text();
+    expect(text).toContain("ownerHome.todayCashCollected");
+    expect(text).toContain("300");
+    expect(text).not.toContain("ownerHome.todayWalletCollected");
+    expect(text).not.toContain("777");
+    expect(text).not.toContain("ownerHome.marketplaceTitle");
+  });
+
+  it("wallet flag absent (older payload): wallet collected still hidden", async () => {
+    splitRoutes(undefined);
+    wrapper = mountHome();
+    await settle();
+    expect(wrapper.text()).not.toContain("ownerHome.todayWalletCollected");
+    expect(wrapper.text()).not.toContain("777");
+  });
+
+  it("wallet ON: cash + wallet collected both shown", async () => {
+    splitRoutes(true);
+    wrapper = mountHome();
+    await settle();
+    const text = wrapper.text();
+    expect(text).toContain("ownerHome.todayCashCollected");
+    expect(text).toContain("ownerHome.todayWalletCollected");
+    expect(text).toContain("777");
+  });
+});

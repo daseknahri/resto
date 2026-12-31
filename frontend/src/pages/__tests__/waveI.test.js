@@ -83,7 +83,7 @@ const _customer = vi.hoisted(() => ({
     id: 1, name: "Test User", phone_verified: true, locale: "en",
     birthday: "", wallet_balance: 150,
   },
-  platform: { psp_topup_enabled: true },
+  platform: { psp_topup_enabled: true, wallet_real_money_enabled: true },
   fetchCustomer: vi.fn(async () => {}),
   setCustomer: vi.fn(),
 }));

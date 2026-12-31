@@ -278,9 +278,10 @@ describe("OwnerOrders — S1-A (B-01 today figures / B-04 bulk confirms)", () =>
         data: {
           results: [
             order({ id: 1, order_number: "A100", status: "confirmed", total: "100.00" }),
-            order({ id: 2, order_number: "A101", status: "pending", total: "65.00", fulfillment_type: "pickup", customer_name: "Omar" }),
+            order({ id: 2, order_number: "A101", status: "pending", total: "50.00", fulfillment_type: "pickup", customer_name: "Omar" }),
+            order({ id: 3, order_number: "A102", status: "cancelled", total: "70.00", fulfillment_type: "pickup", customer_name: "Sara" }),
           ],
-          total: 2,
+          total: 3,
         },
       },
       "/owner/dashboard/": { data: { revenue_summary: { currency: "MAD", daily: [] } } },
@@ -293,8 +294,10 @@ describe("OwnerOrders — S1-A (B-01 today figures / B-04 bulk confirms)", () =>
 
     const stats = _statsCells(wrapper);
     expect(stats.length).toBe(3);
-    expect(stats[0].text()).toBe("2"); // client calc: 2 loaded orders
-    expect(stats[1].text()).toBe("165"); // client calc: 100 + 65
+    // P0 truth: fallback counts billable statuses only (dashboard derivation);
+    // pending 50 + cancelled 70 must not inflate count/revenue.
+    expect(stats[0].text()).toBe("1");
+    expect(stats[1].text()).toBe("100");
     expect(stats[2].text()).toBe("1");
   });
 
