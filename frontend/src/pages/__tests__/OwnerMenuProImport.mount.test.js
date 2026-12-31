@@ -374,4 +374,40 @@ describe("OwnerMenuProImport", () => {
       })
     );
   });
+
+  it("A8 item3: review row keeps one primary action at phone width, rest behind overflow", async () => {
+    await mount();
+    // Dish 1 published -> Photo primary; dish 2 draft -> Publier primary.
+    // Secondary actions carry the <=480px collapse class; desktop (>480px)
+    // shows all four and hides the toggle (min-[481px]:hidden).
+    const actionsOf = (id) =>
+      wrapper
+        .find(`[data-testid="menu-pro-review-actions-${id}"]`)
+        .findAll("[data-row-action]")
+        .map((b) => [b.attributes("data-row-action"), b.classes().includes("max-[480px]:hidden")]);
+    expect(actionsOf(1)).toEqual([
+      ["photo", false],
+      ["availability", true],
+      ["publish", true],
+      ["delete", true],
+    ]);
+    expect(actionsOf(2)).toEqual([
+      ["photo", true],
+      ["availability", true],
+      ["publish", false],
+      ["delete", true],
+    ]);
+    const more1 = wrapper.find('[data-testid="menu-pro-row-more-1"]');
+    expect(more1.classes()).toContain("min-[481px]:hidden");
+    expect(more1.attributes("aria-expanded")).toBe("false");
+    expect(more1.attributes("aria-label")).toContain("menuProImport.rowMoreActions");
+    // Opening the overflow reveals every action (none collapsed), and
+    // only for that row; tapping again collapses back to the primary.
+    await more1.trigger("click");
+    expect(wrapper.find('[data-testid="menu-pro-row-more-1"]').attributes("aria-expanded")).toBe("true");
+    expect(actionsOf(1).every(([, collapsed]) => !collapsed)).toBe(true);
+    expect(actionsOf(2).filter(([, collapsed]) => collapsed)).toHaveLength(3);
+    await wrapper.find('[data-testid="menu-pro-row-more-1"]').trigger("click");
+    expect(actionsOf(1).filter(([, collapsed]) => collapsed)).toHaveLength(3);
+  });
 });

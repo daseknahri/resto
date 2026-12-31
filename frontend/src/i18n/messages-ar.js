@@ -4473,6 +4473,7 @@ Object.assign(arabicMessages, {
     rowMakeAvailable: "اجعله متوفرا",
     rowMakeUnavailable: "اجعله غير متوفر",
     rowDelete: "حذف",
+    rowMoreActions: "إجراءات أخرى",
     rowDeleteTitle: "حذف هذا المنتج؟",
     rowDeleteBody: "سيحذف {name} من قائمتك. هذا نهائي.",
     rowSaveFailed: "لم يحفظ هذا التغيير. تحقق من اتصالك وحاول مرة أخرى.",

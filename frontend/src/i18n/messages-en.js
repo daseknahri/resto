@@ -1737,6 +1737,7 @@ menuProImport: {
   rowMakeAvailable: "Mark available",
   rowMakeUnavailable: "Mark unavailable",
   rowDelete: "Delete",
+  rowMoreActions: "More actions",
   rowDeleteTitle: "Delete this item?",
   rowDeleteBody: "{name} will be deleted from your menu. This cannot be undone.",
   rowSaveFailed: "That change was not saved. Check your connection and try again.",

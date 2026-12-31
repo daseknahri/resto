@@ -1736,6 +1736,7 @@ menuProImport: {
   rowMakeAvailable: "Marquer disponible",
   rowMakeUnavailable: "Marquer indisponible",
   rowDelete: "Supprimer",
+  rowMoreActions: "Plus d'actions",
   rowDeleteTitle: "Supprimer cet article ?",
   rowDeleteBody: "{name} sera supprime de votre menu. C'est definitif.",
   rowSaveFailed: "Ce changement n'a pas ete enregistre. Verifiez votre connexion et reessayez.",

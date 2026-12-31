@@ -504,11 +504,15 @@
                 </span>
               </p>
             </div>
-            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+            <div
+              class="flex shrink-0 flex-wrap items-center gap-1.5"
+              :data-testid="`menu-pro-review-actions-${dish.id}`"
+            >
               <label
                 v-if="dish.is_demo !== true"
                 class="ui-btn-outline ui-touch-target ui-press inline-flex cursor-pointer items-center px-3 text-xs font-semibold"
-                :class="photoUploadingId === dish.id ? 'pointer-events-none opacity-50' : ''"
+                :class="[photoUploadingId === dish.id ? 'pointer-events-none opacity-50' : '', rowActionClass(dish, 'photo')]"
+                data-row-action="photo"
               >
                 {{ photoUploadingId === dish.id ? t("menuProImport.rowPhotoUploading") : dish.image_url ? t("menuProImport.rowReplacePhoto") : t("menuProImport.rowAddPhoto") }}
                 <input
@@ -523,24 +527,44 @@
               <button
                 type="button"
                 class="ui-btn-outline ui-touch-target ui-press px-3 text-xs font-semibold"
-                @click="editDish(dish, { is_available: dish.is_available === false })"
+                :class="rowActionClass(dish, 'availability')"
+                data-row-action="availability"
+                @click="editDish(dish, { is_available: dish.is_available === false }); openRowActionsId = null"
               >
                 {{ dish.is_available === false ? t("menuProImport.rowMakeAvailable") : t("menuProImport.rowMakeUnavailable") }}
               </button>
               <button
                 type="button"
                 class="ui-touch-target ui-press px-3 text-xs font-semibold"
-                :class="dish.is_published === true ? 'ui-btn-outline' : 'ui-btn-primary'"
-                @click="editDish(dish, { is_published: dish.is_published !== true })"
+                :class="[dish.is_published === true ? 'ui-btn-outline' : 'ui-btn-primary', rowActionClass(dish, 'publish')]"
+                data-row-action="publish"
+                @click="editDish(dish, { is_published: dish.is_published !== true }); openRowActionsId = null"
               >
                 {{ dish.is_published === true ? t("menuProImport.rowUnpublish") : t("menuProImport.rowPublish") }}
               </button>
               <button
                 type="button"
                 class="ui-btn-outline ui-touch-target ui-press px-3 text-xs font-semibold text-rose-300"
-                @click="deleteDish(dish)"
+                :class="rowActionClass(dish, 'delete')"
+                data-row-action="delete"
+                @click="deleteDish(dish); openRowActionsId = null"
               >
                 {{ t("menuProImport.rowDelete") }}
+              </button>
+              <!-- A8 item 3: at phone width the row keeps ONE primary
+                   action (Publier for a draft, Photo once published)
+                   plus this overflow toggle; the rest expand inline
+                   below, so RTL mirroring is automatic and desktop
+                   (>480px, toggle hidden) is unchanged. -->
+              <button
+                type="button"
+                class="ui-btn-outline ui-touch-target ui-press px-3 text-xs font-semibold min-[481px]:hidden"
+                :aria-expanded="openRowActionsId === dish.id ? 'true' : 'false'"
+                :aria-label="`${t('menuProImport.rowMoreActions')}: ${dish.name}`"
+                :data-testid="`menu-pro-row-more-${dish.id}`"
+                @click="toggleRowActions(dish)"
+              >
+                {{ t("menuProImport.rowMoreActions") }}
               </button>
             </div>
           </li>
@@ -648,6 +672,21 @@ const loadError = ref(false);
 const reviewError = ref("");
 
 const reviewQuery = ref("");
+
+// A8 item 3 (390px review rows): one primary action stays visible,
+// the others collapse behind the overflow toggle until tapped.
+// Primary = the row's next action: Publier while draft, Photo once
+// published (demo rows have no photo door, so Publier stays primary).
+const openRowActionsId = ref(null);
+const primaryRowAction = (dish) =>
+  dish.is_published !== true || dish.is_demo === true ? "publish" : "photo";
+const rowActionClass = (dish, action) =>
+  primaryRowAction(dish) === action || openRowActionsId.value === dish.id
+    ? ""
+    : "max-[480px]:hidden";
+const toggleRowActions = (dish) => {
+  openRowActionsId.value = openRowActionsId.value === dish.id ? null : dish.id;
+};
 const groups = computed(() =>
   groupReview(categories.value, filterReviewDishes(dishes.value, reviewQuery.value))
 );
