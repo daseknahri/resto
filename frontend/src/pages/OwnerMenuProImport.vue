@@ -357,9 +357,51 @@
             <p class="text-xs font-semibold text-emerald-300">
               {{ t("menuProImport.photoBulkResult", { attached: photoResult.attached, unmatched: photoResult.unmatched.length }) }}
             </p>
-            <p v-for="(u, i) in photoResult.unmatched" :key="i" class="text-xs text-amber-200">
-              {{ photoUnmatchedText(u) }}
-            </p>
+            <div v-for="(u, i) in photoResult.unmatched" :key="i" class="space-y-1">
+              <p class="flex flex-wrap items-center gap-2 text-xs text-amber-200">
+                <span>{{ photoUnmatchedText(u) }}</span>
+                <button
+                  v-if="u.file"
+                  type="button"
+                  class="ui-btn-outline ui-touch-target ui-press px-3 text-xs font-semibold"
+                  :data-testid="`menu-pro-photo-assign-${i}`"
+                  :aria-expanded="assignOpenIndex === i"
+                  @click="toggleAssign(i)"
+                >
+                  {{ t("menuProImport.photoAssign") }}
+                </button>
+              </p>
+              <div
+                v-if="assignOpenIndex === i"
+                class="space-y-1.5 rounded-xl border border-slate-700/60 bg-slate-950/40 p-2"
+                :data-testid="`menu-pro-photo-assign-picker-${i}`"
+              >
+                <input
+                  v-if="assignCandidates(u).length > 20"
+                  v-model="assignQuery"
+                  type="search"
+                  class="ui-input w-full"
+                  :placeholder="t('menuProImport.photoAssignSearch')"
+                  :aria-label="t('menuProImport.photoAssignSearch')"
+                  data-testid="menu-pro-photo-assign-search"
+                />
+                <p v-if="!assignCandidates(u).length" class="text-xs text-slate-400">
+                  {{ t("menuProImport.photoAssignEmpty") }}
+                </p>
+                <button
+                  v-for="dish in assignCandidates(u)"
+                  :key="dish.id"
+                  type="button"
+                  class="ui-btn-outline ui-touch-target ui-press flex w-full items-center justify-between px-3 text-left text-xs font-semibold disabled:opacity-50"
+                  :disabled="assignBusy"
+                  :data-testid="`menu-pro-photo-assign-dish-${dish.id}`"
+                  @click="assignPhoto(i, dish)"
+                >
+                  <span class="min-w-0 truncate">{{ dish.name }}</span>
+                  <span v-if="dish.image_url" class="shrink-0 text-amber-300">{{ t("menuProImport.photoAssignReplace") }}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
         <label
@@ -572,6 +614,7 @@ import {
   isReadyDish,
   mapCsvError,
   mapZipErrorDetail,
+  photoAssignCandidates,
   planBulkPhotos,
   reviewCounts,
   validateManual,
@@ -940,9 +983,13 @@ const publishAllDrafts = async () => {
   // Deliberate, named confirm: sample/example drafts must never go live
   // unedited by one stray tap. Demo rows are excluded entirely.
   const targets = dishes.value.filter((d) => d.is_published !== true && d.is_demo !== true);
+  // Photoless publish is a named choice, never a surprise (A8).
+  const noPhoto = targets.filter((d) => !String(d.image_url || "").trim()).length;
   const ok = await confirm({
     title: t("menuProImport.publishAllTitle"),
-    body: t("menuProImport.publishAllBody", { n: targets.length }),
+    body:
+      t("menuProImport.publishAllBody", { n: targets.length }) +
+      (noPhoto ? ` ${t("menuProImport.publishAllNoPhoto", { n: noPhoto })}` : ""),
     confirmLabel: t("menuProImport.publishAll"),
   });
   if (!ok) return;
@@ -1017,19 +1064,65 @@ const onBulkPhotos = async (event) => {
   reviewError.value = "";
   photoProgress.value = { done: 0, total: plan.assignments.length };
   let attached = 0;
-  const unmatched = [...plan.unmatched];
+  const unmatched = plan.unmatched.map((u) => ({ ...u, file: files[u.fileIndex] || null }));
   for (const a of plan.assignments) {
     const dish = dishes.value.find((d) => d.id === a.dishId);
     try {
       await attachPhoto(dish, files[a.fileIndex]);
       attached += 1;
     } catch {
-      unmatched.push({ fileIndex: a.fileIndex, fileName: a.fileName, reason: "failed" });
+      unmatched.push({ fileIndex: a.fileIndex, fileName: a.fileName, reason: "failed", candidateDishIds: [], file: files[a.fileIndex] || null });
     }
     photoProgress.value = { done: photoProgress.value.done + 1, total: plan.assignments.length };
   }
   photoResult.value = { attached, unmatched };
   photoBusy.value = false;
+};
+
+// Tap-to-assign (A8): an unmatched file is attached by tapping the item
+// it belongs to — no rename-and-retry. Ambiguous files offer only the
+// same-name items; the rest offer items still missing a photo. Assigning
+// to an item that already has a photo is a replace and is confirmed by
+// name first. Cancel (closing the picker) changes nothing.
+const assignOpenIndex = ref(null);
+const assignQuery = ref("");
+const assignBusy = ref(false);
+const toggleAssign = (i) => {
+  assignOpenIndex.value = assignOpenIndex.value === i ? null : i;
+  assignQuery.value = "";
+};
+const assignCandidates = (u) => {
+  const all = photoAssignCandidates(dishes.value, u);
+  const q = assignQuery.value.trim().toLowerCase();
+  if (!q || all.length <= 20) return all;
+  return all.filter((d) => String(d.name || "").toLowerCase().includes(q));
+};
+const assignPhoto = async (i, dish) => {
+  const entry = photoResult.value?.unmatched?.[i];
+  if (!entry?.file || assignBusy.value) return;
+  if (dish.image_url) {
+    const ok = await confirm({
+      title: t("menuProImport.photoAssignReplaceTitle"),
+      body: t("menuProImport.photoAssignReplaceBody", { name: dish.name, file: entry.fileName }),
+      confirmLabel: t("menuProImport.photoAssignReplace"),
+    });
+    if (!ok) return;
+  }
+  assignBusy.value = true;
+  reviewError.value = "";
+  try {
+    await attachPhoto(dish, entry.file);
+    photoResult.value = {
+      attached: photoResult.value.attached + 1,
+      unmatched: photoResult.value.unmatched.filter((_, j) => j !== i),
+    };
+    assignOpenIndex.value = null;
+    assignQuery.value = "";
+  } catch {
+    reviewError.value = t("menuProImport.photoFailed", { file: entry.fileName });
+  } finally {
+    assignBusy.value = false;
+  }
 };
 
 const deleteDish = async (dish) => {

@@ -151,17 +151,33 @@ export const planBulkPhotos = (dishes = [], fileNames = []) => {
   (fileNames || []).forEach((fileName, fileIndex) => {
     const matches = byKey.get(photoKey(fileName)) || [];
     if (!matches.length) {
-      unmatched.push({ fileIndex, fileName, reason: "noMatch" });
+      unmatched.push({ fileIndex, fileName, reason: "noMatch", candidateDishIds: [] });
     } else if (matches.length > 1) {
-      unmatched.push({ fileIndex, fileName, reason: "ambiguous" });
+      unmatched.push({ fileIndex, fileName, reason: "ambiguous", candidateDishIds: matches.map((d) => d.id) });
     } else if (claimed.has(matches[0].id)) {
-      unmatched.push({ fileIndex, fileName, reason: "duplicate" });
+      unmatched.push({ fileIndex, fileName, reason: "duplicate", candidateDishIds: [matches[0].id] });
     } else {
       claimed.add(matches[0].id);
       assignments.push({ dishId: matches[0].id, dishName: matches[0].name, fileIndex, fileName });
     }
   });
   return { assignments, unmatched };
+};
+
+/**
+ * Tap-to-assign candidates for one unmatched bulk file (A8, 31 Dec).
+ * Ambiguous same-name files offer exactly the same-name items (the owner
+ * picks the right row; never guessed). Every other unmatched file offers
+ * the items still missing a photo. Demo rows never appear. A candidate
+ * that already has a photo is a replace — the page confirms it by name
+ * before uploading.
+ */
+export const photoAssignCandidates = (dishes = [], entry = null) => {
+  const ids = entry?.candidateDishIds || [];
+  if (entry?.reason === "ambiguous" && ids.length) {
+    return (dishes || []).filter((d) => d?.is_demo !== true && ids.includes(d.id));
+  }
+  return dishesMissingPhoto(dishes);
 };
 
 
@@ -227,6 +243,6 @@ export const filterReviewDishes = (dishes = [], query = "") => {
 
 export default {
   isReadyDish, groupReview, reviewCounts, mapCsvError, validateManual,
-  buildCsvExample, photoKey, dishesMissingPhoto, planBulkPhotos,
+  buildCsvExample, photoKey, dishesMissingPhoto, planBulkPhotos, photoAssignCandidates,
   mapZipErrorDetail, buildManualPayload, filterReviewDishes,
 };

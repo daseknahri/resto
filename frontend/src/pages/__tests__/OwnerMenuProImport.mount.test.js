@@ -12,8 +12,9 @@ import { setActivePinia, createPinia } from "pinia";
 vi.mock("../../composables/useI18n", () => ({
   useI18n: () => ({ t: (k, p) => (p ? `${k}:${JSON.stringify(p)}` : k) }),
 }));
+const confirmMock = vi.fn(async () => true);
 vi.mock("../../composables/useConfirmModal", () => ({
-  useConfirmModal: () => ({ confirm: vi.fn(async () => true) }),
+  useConfirmModal: () => ({ confirm: confirmMock }),
 }));
 
 const apiGet = vi.fn();
@@ -205,6 +206,78 @@ describe("OwnerMenuProImport", () => {
     expect(result.text()).toContain('"attached":1');
     expect(result.text()).toContain("menuProImport.photoUnmatchedNoMatch");
     expect(result.text()).toContain("inconnu.jpg");
+  });
+
+  it("unmatched bulk file tap-assigns to a missing-photo item only (A8)", async () => {
+    apiPatch.mockImplementation(async (url, patch) => ({ data: { id: 2, ...patch } }));
+    await mount();
+    const input = wrapper.find('[data-testid="menu-pro-photo-bulk-file"]');
+    Object.defineProperty(input.element, "files", {
+      value: [new File(["x"], "inconnu.jpg", { type: "image/jpeg" })],
+    });
+    await input.trigger("change");
+    await flushPromises();
+    expect(uploadImage).not.toHaveBeenCalled();
+    await wrapper.find('[data-testid="menu-pro-photo-assign-0"]').trigger("click");
+    expect(wrapper.find('[data-testid="menu-pro-photo-assign-picker-0"]').exists()).toBe(true);
+    // Cancel leaves state untouched.
+    await wrapper.find('[data-testid="menu-pro-photo-assign-0"]').trigger("click");
+    expect(wrapper.find('[data-testid="menu-pro-photo-assign-picker-0"]').exists()).toBe(false);
+    expect(apiPatch).not.toHaveBeenCalled();
+    await wrapper.find('[data-testid="menu-pro-photo-assign-0"]').trigger("click");
+    await wrapper.find('[data-testid="menu-pro-photo-assign-dish-2"]').trigger("click");
+    await flushPromises();
+    expect(uploadImage).toHaveBeenCalledTimes(1);
+    expect(uploadImage.mock.calls[0][0].name).toBe("inconnu.jpg");
+    expect(apiPatch).toHaveBeenCalledWith("/dishes/2/", { image_url: "/media/inconnu.jpg" });
+    const result = wrapper.find('[data-testid="menu-pro-photo-result"]');
+    expect(result.text()).toContain('"attached":1');
+    expect(result.text()).toContain('"unmatched":0');
+  });
+
+  it("ambiguous assign offers same-name rows and confirms replace by name (A8)", async () => {
+    apiGet.mockImplementation(async (url) =>
+      url === "/categories/"
+        ? { data: [{ id: 1, name: "Plats", is_published: true }] }
+        : {
+            data: [
+              { id: 1, category: 1, name: "Soupe", price: "20.00", is_published: true, is_available: true, is_demo: false, image_url: "/media/old.jpg" },
+              { id: 2, category: 1, name: "Soupe", price: "22.00", is_published: true, is_available: true, is_demo: false },
+              { id: 3, category: 1, name: "Tajine", price: "45.00", is_published: true, is_available: true, is_demo: false },
+            ],
+          }
+    );
+    apiPatch.mockImplementation(async (url, patch) => ({ data: { id: 1, ...patch } }));
+    await mount();
+    const input = wrapper.find('[data-testid="menu-pro-photo-bulk-file"]');
+    Object.defineProperty(input.element, "files", {
+      value: [new File(["x"], "soupe.jpg", { type: "image/jpeg" })],
+    });
+    await input.trigger("change");
+    await flushPromises();
+    await wrapper.find('[data-testid="menu-pro-photo-assign-0"]').trigger("click");
+    const picker = wrapper.find('[data-testid="menu-pro-photo-assign-picker-0"]');
+    expect(picker.find('[data-testid="menu-pro-photo-assign-dish-1"]').exists()).toBe(true);
+    expect(picker.find('[data-testid="menu-pro-photo-assign-dish-2"]').exists()).toBe(true);
+    expect(picker.find('[data-testid="menu-pro-photo-assign-dish-3"]').exists()).toBe(false);
+    await picker.find('[data-testid="menu-pro-photo-assign-dish-1"]').trigger("click");
+    await flushPromises();
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "menuProImport.photoAssignReplaceTitle" })
+    );
+    expect(apiPatch).toHaveBeenCalledWith("/dishes/1/", { image_url: "/media/soupe.jpg" });
+  });
+
+  it("publish-all confirm names photoless drafts (A8)", async () => {
+    apiPatch.mockImplementation(async (url, patch) => ({ data: { id: 2, ...patch } }));
+    await mount();
+    await wrapper.find('[data-testid="menu-pro-publish-all"]').trigger("click");
+    await flushPromises();
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.stringContaining('menuProImport.publishAllNoPhoto:{"n":1}'),
+      })
+    );
   });
 
   it("per-row photo uploads and patches that row only", async () => {
