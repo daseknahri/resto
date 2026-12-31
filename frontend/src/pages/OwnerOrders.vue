@@ -117,7 +117,7 @@
       </div>
 
       <!-- Search + filter trigger row (active tab only; History has its own date-range controls) -->
-      <div v-if="activeTab === 'active'" class="flex flex-wrap items-center gap-2">
+      <div v-if="activeTab === 'active' && !confirmSegmentActive" class="flex flex-wrap items-center gap-2">
         <input
           v-model.trim="searchQuery"
           type="search"
@@ -157,7 +157,7 @@
 
       <!-- Status filter tabs: horizontal scroll on mobile (keeps the order list in view),
            wraps on larger screens where there's room. -->
-      <div class="ui-scroll-row gap-1.5 sm:flex-wrap sm:overflow-x-visible sm:pb-0">
+      <div v-if="!confirmSegmentActive" class="ui-scroll-row gap-1.5 sm:flex-wrap sm:overflow-x-visible sm:pb-0">
         <!-- POS-UX-22: Active/Past lives in the same filter row as the status
              chips (one filter band, not two stacked tab systems) — the two
              scope buttons sit first, separated from the status chips. -->
@@ -205,7 +205,7 @@
           <button
             type="button"
             class="ui-press flex min-w-0 flex-1 items-center gap-2 text-start"
-            @click="activeTab = 'active'; activeStatus = 'pending'; newOrderBannerCount = 0"
+            @click="activeTab = 'active'; activeStatus = 'pending'; ordersSegment = 'all'; segmentTouched = true; newOrderBannerCount = 0"
           >
             <span class="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-amber-400 shrink-0" aria-hidden="true" />
             {{ t('ownerOrders.newOrderBanner', { count: newOrderBannerCount }) }}
@@ -223,13 +223,13 @@
       </Transition>
 
       <!-- Active filter summary -->
-      <p v-if="filteredOrders.length !== order.orders.length" class="text-xs text-slate-500">
+      <p v-if="!confirmSegmentActive && filteredOrders.length !== order.orders.length" class="text-xs text-slate-500">
         {{ t("ownerOrders.showingFiltered", { shown: filteredOrders.length, total: order.orders.length }) }}
       </p>
 
 
       <!-- Batch action: confirm all pending (always visible while 2+ pending orders exist) -->
-      <div v-if="pendingOrdersList.length > 1" class="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2.5" role="status">
+      <div v-if="pendingOrdersList.length > 1 && !confirmSegmentActive" class="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2.5" role="status">
         <span class="ui-live-dot shrink-0" aria-hidden="true"></span>
         <span class="min-w-0 flex-1 text-xs text-amber-200 tabular-nums">{{ pendingOrdersList.length }} {{ t("ownerOrders.statusPending").toLowerCase() }}</span>
         <button
@@ -277,6 +277,11 @@
       />
     </template>
 
+    <!-- Density (31 Dec 2026): in confirm view the centre IS the page --
+         the full orders surface below would render the same pending
+         orders a second time. "Toutes" brings it back. Modals/sheets
+         after the list stay mounted either way. -->
+    <template v-if="!confirmSegmentActive">
     <!-- ── UPCOMING / DUE-SOON STRIP: scheduled + near-due advance orders ──── -->
     <section
       v-if="activeTab === 'active' && upcoming.length"
@@ -1455,6 +1460,8 @@
       </article>
     </div>
 
+    </template>
+
     <!-- Live delivery tracking modal (owner follows the driver on a map) — RISK FE-2 -->
     <OwnerOrdersTrackModal
       :open="trackModal.open"
@@ -1593,6 +1600,10 @@ const onConfirmDueCount = (n) => {
     ordersSegment.value = "confirm";
   }
 };
+// Confirm view hides the duplicated full orders surface + its list-only
+// controls (search / status tabs / batch-confirm). P1 never enters it.
+const confirmSegmentActive = computed(() =>
+  tenant.productCode !== 'menu_whatsapp' && ordersSegment.value === 'confirm');
 const { confirm } = useConfirmModal();
 const route = useRoute();
 

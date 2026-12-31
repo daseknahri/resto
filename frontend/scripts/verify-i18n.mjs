@@ -70,11 +70,16 @@ const isAccentedLatin = (ch) => {
 };
 const isDeAccentingChar = (ch) => isAccentedLatin(ch) || FR_DEACCENT_PUNCT.has(ch);
 // Wave D-C: driver namespaces carry PROPER French accents; the ASCII-only
-// convention still governs every other namespace.
+// convention still governs every other namespace. 31 Dec 2026:
+// confirmCentre.* joined them (accents are correctness; same words,
+// accented) -- the rest of the FR catalog stays de-accented until its
+// own reviewed re-accent batch, so do not half-accent other namespaces.
 const DRIVER_NS = ["driver.", "driverOffer.", "driverDocs.", "driverRides.", "driverAssign."];
 const isDriverKey = (key) => DRIVER_NS.some((ns) => key.startsWith(ns));
+const ACCENTED_FR_NS = [...DRIVER_NS, "confirmCentre."];
+const isAccentedFrKey = (key) => ACCENTED_FR_NS.some((ns) => key.startsWith(ns));
 const frNonAscii = Object.entries(rawFrench)
-  .filter(([key]) => !isDriverKey(key))
+  .filter(([key]) => !isAccentedFrKey(key))
   .map(([key, value]) => {
     if (typeof value !== "string") return null;
     const offenders = [...new Set([...value].filter(isDeAccentingChar))];
@@ -215,5 +220,5 @@ if (
 ) {
   process.exitCode = 1;
 } else {
-  console.log("Locale verification passed (FR complete, ASCII-only outside driver namespaces; AR complete; Darija driver+owner-core complete).");
+  console.log("Locale verification passed (FR complete, ASCII-only outside driver+confirmCentre namespaces; AR complete; Darija driver+owner-core complete).");
 }
