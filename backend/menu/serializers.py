@@ -1081,7 +1081,21 @@ class TableLinkSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
     def to_representation(self, instance):
         # Next133 A: judge the raw stored identity, never
         # the CharField str()-coercion of it.
-        data = super().to_representation(instance)
+        # Next139 A fresh (next138 residual lead): slug/
+        # label/status were belted here but is_active/
+        # position/open_orders/id still served stored
+        # garbage through DRF Boolean/Integer coercion --
+        # a garbage truthy is_active ("yes"/1) read
+        # active, a respelled position ("3"/3.9/True/-5)
+        # read as a plain order, and a non-scalar
+        # position crashed serialization. Plain write
+        # shape only: exact True only is active, plain
+        # non-negative int position/open_orders, plain
+        # positive id; garbage reads inactive/zero.
+        try:
+            data = super().to_representation(instance)
+        except (TypeError, ValueError, AttributeError):
+            data = {}
         data["slug"] = _plain_table_slug(
             getattr(instance, "slug", None))
         data["label"] = _plain_table_label(
@@ -1089,6 +1103,33 @@ class TableLinkSerializer(_StrictBoolFieldsMixin, serializers.ModelSerializer):
         _status = getattr(instance, "status", None)
         data["status"] = _status if _status in (
             "open", "occupied", "dirty", "reserved") else ""
+        data["is_active"] = (
+            getattr(instance, "is_active", None) is True)
+
+        def _plain_count(value):
+            if isinstance(value, bool) or not isinstance(
+                    value, int) or not (
+                    0 <= value <= 10 ** 9):
+                return 0
+            return value
+
+        data["position"] = _plain_count(
+            getattr(instance, "position", None))
+        data["open_orders"] = _plain_count(
+            getattr(instance, "open_orders", 0))
+        _table_id = getattr(instance, "id", None)
+        data["id"] = _table_id if (
+            isinstance(_table_id, int)
+            and not isinstance(_table_id, bool)
+            and 1 <= _table_id <= 10 ** 18) else 0
+        from datetime import datetime as _datetime_table
+
+        for _field in ("created_at", "updated_at"):
+            _value = getattr(instance, _field, None)
+            if not isinstance(_value, _datetime_table):
+                data[_field] = None
+            elif _field not in data:
+                data[_field] = _value.isoformat()
         return data
 
 
