@@ -549,9 +549,18 @@ def reject_round(order, *, waiter_user_id, reason="", tenant_id=None):
 
 # -------------------------------------------------------------------- split
 def _paid_item_ids(session):
+    # Next137 A fresh (next136 residual lead): garbage
+    # paid_item_ids crashed int() or locked a real item
+    # ("11"/True). Plain item ids only lock.
     ids = set()
     for p in session.payments.all():
-        ids.update(int(i) for i in (p.paid_item_ids or []))
+        raw = getattr(p, "paid_item_ids", None)
+        if not isinstance(raw, (list, tuple)):
+            continue
+        for i in raw:
+            plain = _plain_session_id(i)
+            if plain:
+                ids.add(plain)
     return ids
 
 
@@ -559,7 +568,11 @@ def _billable_items(rounds):
     items = []
     for r in rounds:
         for it in r.items.all():
-            if it.is_voided or it.is_comped:
+            # Next137 A: a garbage void/comp flag ("yes"/1)
+            # excluded a billable item; exact True only,
+            # the served-item rule (next136).
+            if getattr(it, "is_voided", None) is True \
+                    or getattr(it, "is_comped", None) is True:
                 continue
             items.append(it)
     return items
@@ -577,8 +590,10 @@ def _split_basis(session, mode, balance):
     double-counting other-mode tenders, which slicing the original total
     would re-charge."""
     already = sum(
-        (_money(p.amount) for p in session.payments.all()
-         if p.split_mode == mode),
+        (_plain_session_money_decimal(
+            getattr(p, "amount", None))
+         for p in session.payments.all()
+         if getattr(p, "split_mode", None) == mode),
         Decimal("0"),
     )
     return _money(balance + already)
@@ -600,13 +615,19 @@ def _split_remaining(session, mode, shares):
     paid_by_key = {}
     pool = Decimal("0")
     for pay in session.payments.all():
-        if pay.split_mode != mode:
+        if getattr(pay, "split_mode", None) != mode:
             continue
-        amt = _money(pay.amount)
+        # Next137 A: garbage split amount/key counted or
+        # crashed; plain money only, a garbage key reads
+        # unkeyed (the legacy excess lane).
+        amt = _plain_session_money_decimal(
+            getattr(pay, "amount", None))
         pool += amt
-        if pay.split_key:
-            paid_by_key[pay.split_key] = (
-                paid_by_key.get(pay.split_key, Decimal("0")) + amt)
+        _key = _plain_session_text(
+            getattr(pay, "split_key", ""), 80)
+        if _key:
+            paid_by_key[_key] = (
+                paid_by_key.get(_key, Decimal("0")) + amt)
     allocated = {}
     excess = Decimal("0")
     for key, amount in shares:
@@ -635,7 +656,7 @@ def _split_remaining(session, mode, shares):
 def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
     """Server-computed split shares. Amounts are never trusted from client."""
     b = bill(session)
-    balance = b["balance"]
+    balance = _plain_session_money_decimal(b["balance"])
     items = _billable_items(b["billable_rounds"])
     paid_items = _paid_item_ids(session)
 
@@ -665,7 +686,16 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
     if mode == "seat":
         seat_totals = {}
         for it in items:
-            seat_totals[it.seat or 0] = seat_totals.get(it.seat or 0, Decimal("0")) + _money(it.subtotal)
+            # Next137 A: garbage seat crashed sorting /
+            # invented a seat and garbage subtotal counted
+            # or crashed; plain seat (garbage reads shared
+            # seat 0) and plain money only.
+            _seat = _plain_session_count(
+                getattr(it, "seat", None))
+            seat_totals[_seat] = seat_totals.get(
+                _seat, Decimal("0")) + \
+                _plain_session_money_decimal(
+                    getattr(it, "subtotal", None))
         numbered = sorted(s for s in seat_totals if s > 0)
         shared = seat_totals.pop(0, Decimal("0"))
         if numbered and shared:
@@ -720,7 +750,10 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
             wanted.append(iid)
         if not wanted:
             raise SessionError("bad_item_ids", "Pick at least one item.", 400)
-        by_id = {it.id: it for it in items}
+        by_id = {
+            _plain_session_id(getattr(it, "id", None)): it
+            for it in items
+            if _plain_session_id(getattr(it, "id", None))}
         rows, raw_total = [], Decimal("0")
         for iid in wanted:
             it = by_id.get(iid)
@@ -728,15 +761,29 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
                 raise SessionError("item_not_found", f"Item {iid} is not on this bill.", 400)
             if iid in paid_items:
                 raise SessionError("item_already_paid", f"Item {iid} is already paid.")
-            rows.append({"id": it.id, "dish_name": it.dish_name,
-                         "qty": it.qty, "amount": str(_money(it.subtotal))})
-            raw_total += _money(it.subtotal)
+            # Next137 A: item row served stored identity
+            # verbatim; plain write shape only.
+            rows.append({
+                "id": _plain_session_id(it.id),
+                "dish_name": _plain_session_text(
+                    getattr(it, "dish_name", ""), 200),
+                "qty": _plain_session_qty(
+                    getattr(it, "qty", None)),
+                "amount": _plain_session_money(
+                    getattr(it, "subtotal", None))})
+            raw_total += _plain_session_money_decimal(
+                getattr(it, "subtotal", None))
         # Item subtotals are pre-promo/tip: scale by bill-total/food-total
         # so item picks sum to what the table actually owes.
-        food_total = sum((_money(it.subtotal) for it in items), Decimal("0"))
+        food_total = sum(
+            (_plain_session_money_decimal(
+                getattr(it, "subtotal", None))
+             for it in items), Decimal("0"))
         amount = raw_total
-        if food_total > 0 and b["total"] != food_total:
-            amount = (raw_total * b["total"] / food_total).quantize(
+        _bill_total = _plain_session_money_decimal(
+            b["total"])
+        if food_total > 0 and _bill_total != food_total:
+            amount = (raw_total * _bill_total / food_total).quantize(
                 CENT, rounding=ROUND_HALF_UP)
         return {"mode": mode, "balance": str(balance),
                 "items": rows, "amount": str(_money(min(amount, balance)))}
