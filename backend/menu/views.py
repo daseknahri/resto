@@ -1804,6 +1804,46 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         cleaned = re.sub(r"-+", "-", cleaned).strip("-")
         return cleaned[:60] or fallback
 
+    def _table_qr_filename(self, table):
+        # Next140 A fresh (next139 residual lead): the
+        # single-QR download filename token slugified
+        # the stored label verbatim -- a padded/control/
+        # overlong/non-text label was respelled into the
+        # filename instead of reading unconfigured.
+        # Plain stored label only (the manifest label
+        # rule, next138); garbage reads "table". The
+        # token helper's own strip/coerce/truncate shape
+        # stays its pinned lane.
+        return (
+            f"{self._safe_filename_token(self._plain_table_label(table), fallback='table')}-qr.png")
+
+    def _qr_tenant_slug(self, tenant):
+        # Next140 A: plain stored tenant slug only in
+        # the QR-export download filename (the statement
+        # filename rule, next139 C); garbage falls back
+        # to a slugified plain tenant name, else "tenant".
+        slug = getattr(tenant, "slug", None)
+        if isinstance(slug, str) \
+                and 1 <= len(slug) <= 50 \
+                and re.fullmatch(
+                    r"[a-z0-9]+(?:[-_][a-z0-9]+)*", slug):
+            return slug
+        name = getattr(tenant, "name", None)
+        if isinstance(name, str) \
+                and 1 <= len(name) <= 200 \
+                and name == name.strip() \
+                and not any(
+                    ord(_c) < 32
+                    or 127 <= ord(_c) <= 159
+                    or ord(_c) == 0x200b
+                    or 0x2028 <= ord(_c) <= 0x202e
+                    or 0x2060 <= ord(_c) <= 0x2069
+                    or ord(_c) == 0xfeff
+                    for _c in name):
+            return self._safe_filename_token(
+                name, fallback="tenant")
+        return "tenant"
+
     def _plain_menu_base_url(self, value):
         """Normalized plain QR base URL, or "" when garbage.
 
@@ -2166,7 +2206,7 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             return refused
         short_url = self._table_short_url(table, base_url)
         png_bytes = self._qr_png_bytes(short_url)
-        filename = f"{self._safe_filename_token(table.label, fallback='table')}-qr.png"
+        filename = self._table_qr_filename(table)
         response = HttpResponse(png_bytes, content_type="image/png")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
         response["Cache-Control"] = "private, no-store"
@@ -2202,7 +2242,7 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             return refused
 
         tenant = getattr(request, "tenant", None)
-        tenant_slug = self._safe_filename_token(getattr(tenant, "slug", ""), fallback="tenant")
+        tenant_slug = self._qr_tenant_slug(tenant)
         tenant_name = getattr(tenant, "name", "Restaurant")
 
         if export_format == "pdf":
