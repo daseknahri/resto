@@ -18851,22 +18851,57 @@ class OwnerCommissionStatementView(APIView):
         except Exception:
             return None
 
-    def _tenant_display_name(self, request):
-        # D-06: restaurant name for the PDF header (slug as fallback; "" when
-        # the request carries neither — the mock suites' tenant namespaces).
+    def _plain_tenant_slug(self, request):
+        # Next139 C fresh (next138 residual lead): the
+        # statement tenant identity lanes strip()-coerced
+        # stored garbage -- a garbage slug served verbatim
+        # into the PDF download filename (uppercase/
+        # padded/quote/CRLF/overlong) and a non-text
+        # slug/name crashed .strip(). Plain write shape
+        # only (the Tenant.slug shape: lowercase alnum
+        # with single -/_ separators, <=50); garbage
+        # reads unconfigured.
         tenant = getattr(request, "tenant", None)
-        return (getattr(tenant, "name", "") or getattr(tenant, "slug", "") or "").strip()
+        slug = getattr(tenant, "slug", None)
+        if not isinstance(slug, str) or not (
+                1 <= len(slug) <= 50) or not re.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", slug):
+            return ""
+        return slug
+
+    def _plain_tenant_name(self, request):
+        tenant = getattr(request, "tenant", None)
+        name = getattr(tenant, "name", None)
+        if not isinstance(name, str) or not (
+                1 <= len(name) <= 200) or (
+                name != name.strip()) or any(
+                ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or ord(_c) == 0x200b
+                or 0x2028 <= ord(_c) <= 0x202e
+                or 0x2060 <= ord(_c) <= 0x2069
+                or ord(_c) == 0xfeff for _c in name):
+            return ""
+        return name
+
+    def _tenant_display_name(self, request):
+        # D-06: restaurant name for the PDF header (slug
+        # as fallback; blank when neither is plain).
+        # Next139 C: plain stored name only; a padded/
+        # garbage name falls back to the plain slug.
+        return (self._plain_tenant_name(request)
+                or self._plain_tenant_slug(request))
 
     def _tenant_slug(self, request):
-        # D-06: filename-safe tenant slug (the Tenant.slug when present, else
-        # a slugified name, else "tenant").
-        tenant = getattr(request, "tenant", None)
-        slug = (getattr(tenant, "slug", "") or "").strip()
+        # D-06: filename-safe tenant slug (the Tenant.slug
+        # when present, else a slugified name, else
+        # "tenant"). Next139 C: plain stored slug only;
+        # garbage falls back to a slugified plain name.
+        slug = self._plain_tenant_slug(request)
         if slug:
             return slug
-        name = (getattr(tenant, "name", "") or "").strip().lower()
+        name = self._plain_tenant_name(request).lower()
         slug = re.sub(r"[^a-z0-9]+", "-", name).strip("-")
-        return slug or "tenant"
+        return slug[:50].strip("-") or "tenant"
 
     def _parse_year_month(self, request, profile, data=None):
         # Parse year/month, defaulting to the current TENANT-LOCAL month (so the
