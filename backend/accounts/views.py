@@ -574,18 +574,15 @@ def _canonical_brand_host() -> str:
     safe localhost for dev. Configure PUBLIC_MENU_BASE_URL / TENANT_DOMAIN_SUFFIX
     (or DJANGO_BRAND_DOMAIN) in production so links point at the real frontend.
     """
-    from urllib.parse import urlparse as _urlparse
-    brand = (getattr(settings, "BRAND_DOMAIN", "") or "").strip()
-    if brand:
-        return brand.split("://")[-1].split("/")[0].split(":")[0]
-    pub = (getattr(settings, "PUBLIC_MENU_BASE_URL", "") or "").strip()
-    if pub:
-        host = _urlparse(pub if "://" in pub else f"https://{pub}").hostname
+    # Next129 A: garbage configured hosts read unconfigured
+    # and fall through brand -> public -> suffix -> localhost.
+    from config.brand import plain_configured_host
+
+    for _setting in ("BRAND_DOMAIN", "PUBLIC_MENU_BASE_URL",
+                     "TENANT_DOMAIN_SUFFIX"):
+        host = plain_configured_host(getattr(settings, _setting, ""))
         if host:
             return host
-    suffix = (getattr(settings, "TENANT_DOMAIN_SUFFIX", "") or "").strip()
-    if suffix:
-        return suffix
     return "localhost"
 
 
@@ -595,7 +592,11 @@ def build_frontend_base_url(request, user):
     if tenant is not None:
         primary = tenant.domains.filter(is_primary=True).first()
         if primary:
-            domain = primary.domain
+            # Next130 A: garbage stored primary domain reads
+            # unconfigured, never the reset-link host.
+            from config.brand import plain_stored_host
+
+            domain = plain_stored_host(primary.domain) or None
 
     # OPS-5f: do NOT fall back to request.get_host() — it honours the spoofable
     # Host / X-Forwarded-Host header, so an attacker could poison the password-reset
@@ -1043,16 +1044,74 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     Returns the decoded payload dict on success, None on failure.
     """
     url = f"https://oauth2.googleapis.com/tokeninfo?id_token={urllib.parse.quote(credential)}"
+    # Next130 B fresh (Google tokeninfo lane): a duplicate
+    # JSON claim collapsed last-wins (a forged first aud/sub
+    # silently replaced) and an unknown extra claim
+    # verified verbatim. Duplicate keys refuse at parse;
+    # unknown top-level claims refuse below.
+    def _no_duplicate_keys(pairs):
+        obj = {}
+        for _k, _v in pairs:
+            if _k in obj:
+                raise ValueError("duplicate claim")
+            obj[_k] = _v
+        return obj
+
     try:
         with urllib.request.urlopen(url, timeout=10) as resp:
-            data = json.loads(resp.read().decode())
+            data = json.loads(
+                resp.read().decode(),
+                object_pairs_hook=_no_duplicate_keys)
     except (urllib.error.URLError, json.JSONDecodeError, Exception):
         return None
     # Next108 B residual: a non-dict JSON body crashed data.get()
     # below instead of reading as an invalid credential.
     if not isinstance(data, dict):
         return None
+    # Next130 B: unknown top-level claims refuse (the
+    # address unknown-key rule, next123); every known
+    # present claim judges its exact shape below, absent
+    # claims keep the pinned minimal-payload lane.
+    if set(data) - {
+            "aud", "sub", "email", "email_verified", "name",
+            "iss", "exp", "iat", "azp", "hd", "at_hash",
+            "alg", "typ", "kid", "nbf", "auth_time", "jti",
+            "c_hash", "nonce", "sid", "acr", "amr", "picture",
+            "locale", "given_name", "family_name",
+            "middle_name", "nickname", "preferred_username",
+            "profile", "website", "zoneinfo", "birthdate",
+            "gender", "updated_at", "phone_number",
+            "phone_number_verified", "address", "expires_in"}:
+        return None
     # Validate audience when client_id is configured
+    # Next125 B fresh (next124 residual lead): a present
+    # aud was unjudged when client_id was empty -- an
+    # empty/non-text/control aud verified. Present aud
+    # is a plain client id; the empty-client_id
+    # any-audience lane itself stays pinned.
+    # Next132 B fresh (Google tokeninfo lane): plain-token
+    # claims judged charset only, so an edge-punctuation
+    # token (aud/azp/sub "-x-", kid/jti/nonce/sid/acr "-",
+    # amr ["-pwd"]) verified. Plain tokens start and end
+    # alnum (the preferred_username rule, next125).
+    # Next134 B fresh (Google tokeninfo lane): plain-token
+    # claims judged charset + alnum edges only, so a
+    # consecutive-punctuation token (aud/azp/sub "a..b" /
+    # "a--b" / "a.-b", kid/jti/nonce/sid "a--b" / "a-_b")
+    # verified. Separators are single only, like the
+    # preferred_username dot rule (next125).
+    if "aud" in data and (
+            not isinstance(data["aud"], str)
+            or not 1 <= len(data["aud"]) <= 255
+            or not data["aud"][0].isalnum()
+            or not data["aud"][-1].isalnum()
+            or any(_a in "-_." and _b in "-_."
+                   for _a, _b in zip(
+                       data["aud"], data["aud"][1:]))
+            or any(not (_c.isascii()
+                        and (_c.isalnum() or _c in "-_."))
+                   for _c in data["aud"])):
+        return None
     if client_id and data.get("aud") != client_id:
         return None
     # Require a sub claim
@@ -1098,13 +1157,34 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                          or ("exp" in _ts
                              and _ts["iat"] > _ts["exp"])):
         return None
+    # Next130 B fresh: cross-claim time identity was never
+    # judged -- an ancient iat with a far-future exp (a
+    # multi-year lifetime) verified. Present iat is within
+    # the existing 86400 cap and the exp-iat lifetime
+    # likewise; either claim alone keeps its pinned lane
+    # beyond that cap.
+    if "iat" in _ts and _ts["iat"] < _now - 86400:
+        return None
+    if "exp" in _ts and "iat" in _ts \
+            and _ts["exp"] - _ts["iat"] > 86400:
+        return None
     if "iss" in data and data["iss"] not in (
             "accounts.google.com",
             "https://accounts.google.com"):
         return None
-    if "azp" in data and (not isinstance(data["azp"], str)
-                          or (client_id
-                              and data["azp"] != client_id)):
+    if "azp" in data and (
+            not isinstance(data["azp"], str)
+            or not 1 <= len(data["azp"]) <= 255
+            or not data["azp"][0].isalnum()
+            or not data["azp"][-1].isalnum()
+            or any(_a in "-_." and _b in "-_."
+                   for _a, _b in zip(
+                       data["azp"], data["azp"][1:]))
+            or any(not (_c.isascii()
+                        and (_c.isalnum() or _c in "-_."))
+                   for _c in data["azp"])
+            or (client_id
+                and data["azp"] != client_id)):
         return None
     # Next109 B residual: present hd/at_hash claims were never
     # judged -- a garbage hd (scheme/port/path/underscore/
@@ -1139,6 +1219,94 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 return True
         return False
 
+    # Next124 B fresh (Google tokeninfo lane): the picture
+    # path belt judges percent/traversal/encoded controls
+    # (next116/118/121) and the settings-import image host
+    # refuses a numeric/one-letter TLD, garbage IP-like
+    # host and >253-char host (next119), but the tokeninfo
+    # hd/picture/profile/website hosts never judged
+    # TLD/IP-like/host-length and profile/website never
+    # judged the path lane -- a garbage host or path
+    # verified verbatim. Sound punycode, uppercase hd and
+    # a plain valid IPv4 host keep their pinned shapes.
+    def _bad_host_tld(_host):
+        import re as _re_tld
+
+        _labels = _host.split(".")
+        _is_ipv4 = len(_labels) == 4 and all(
+            _label.isdigit() and str(int(_label)) == _label
+            and int(_label) <= 255 for _label in _labels)
+        return len(_host) > 253 or (
+            "." in _host and not _is_ipv4
+            and not _re_tld.fullmatch(
+                r"[A-Za-z]{2,}|xn--[A-Za-z0-9-]{2,}",
+                _labels[-1], _re_tld.IGNORECASE))
+
+    def _bad_url_path(_url):
+        import re as _re_path
+        from urllib.parse import unquote as _unquote_path
+
+        if any(ord(_c) < 32 or 127 <= ord(_c) <= 159
+               or ord(_c) == 0x200b
+               or 0x2028 <= ord(_c) <= 0x202e
+               or 0x2060 <= ord(_c) <= 0x2069
+               or ord(_c) == 0xfeff for _c in _url) \
+                or _re_path.search(
+                    r"%(?![0-9A-Fa-f]{2})", _url):
+            return True
+        _decoded = _unquote_path(_url)
+        return any(
+            ord(_c) < 32 or 127 <= ord(_c) <= 159
+            or ord(_c) == 0x200b
+            or 0x2028 <= ord(_c) <= 0x202e
+            or 0x2060 <= ord(_c) <= 0x2069
+            or ord(_c) == 0xfeff for _c in _decoded) or any(
+                _seg in (".", "..") for _seg in
+                _decoded.split("?", 1)[0].split("/"))
+
+    # Next131 B fresh (next130 residual lead): sub/email
+    # shape at the _verify layer was unjudged -- only sub
+    # truthiness was checked, so a non-text/padded/control/
+    # overlong sub and a garbage or absent email (with
+    # email_verified true) verified verbatim and refused
+    # only downstream. Plain sub token and plain email
+    # identity only; the name-composition and hd-vs-email
+    # pinned splits stay unbelted.
+    _sub = data.get("sub")
+    if not isinstance(_sub, str) \
+            or not 1 <= len(_sub) <= 200 \
+            or not _sub[0].isalnum() \
+            or not _sub[-1].isalnum() \
+            or any(_a in "-_." and _b in "-_."
+                   for _a, _b in zip(_sub, _sub[1:])) \
+            or any(not (_c.isascii()
+                        and (_c.isalnum() or _c in "-_."))
+                   for _c in _sub):
+        return None
+    _email = data.get("email")
+    if not isinstance(_email, str) \
+            or not 3 <= len(_email) <= 254 \
+            or _email != _email.strip() \
+            or _email.count("@") != 1:
+        return None
+    _local, _domain = _email.split("@")
+    import re as _re_email
+
+    if not 1 <= len(_local) <= 64 \
+            or _local.startswith(".") \
+            or _local.endswith(".") or ".." in _local \
+            or any(not (_c.isascii() and (
+                _c.isalnum()
+                or _c in "!#$%&'*+-/=?^_`{|}~."))
+                for _c in _local) \
+            or not _re_email.fullmatch(
+                r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}"
+                r"[A-Za-z0-9])?(?:\.[A-Za-z0-9]"
+                r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+",
+                _domain) \
+            or _fake_punycode_host(_domain.lower()) \
+            or _bad_host_tld(_domain):
+        return None
     if "hd" in data:
         import re as _re
 
@@ -1148,7 +1316,8 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
                     r"(?:\.[A-Za-z0-9]"
                     r"(?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+", _hd) \
-                or _fake_punycode_host(_hd):
+                or _fake_punycode_host(_hd) \
+                or _bad_host_tld(_hd):
             return None
     if "at_hash" in data:
         _at_hash = data["at_hash"]
@@ -1171,6 +1340,10 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     if "kid" in data:
         _kid = data["kid"]
         if not isinstance(_kid, str) or not 1 <= len(_kid) <= 128 \
+                or not _kid[0].isalnum() \
+                or not _kid[-1].isalnum() \
+                or any(_a in "-_" and _b in "-_"
+                       for _a, _b in zip(_kid, _kid[1:])) \
                 or any(not (_c.isascii()
                             and (_c.isalnum() or _c in "-_"))
                        for _c in _kid):
@@ -1194,11 +1367,20 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                         and _v.isdigit()
                         and str(int(_v)) == _v)) \
                     or int(_v) < 0 or int(_v) > _now + 300 \
-                    or ("exp" in _ts and int(_v) > _ts["exp"]):
+                    or ("exp" in _ts and int(_v) > _ts["exp"]) \
+                    or ("iat" in _ts
+                        and int(_v) > _ts["iat"] + 300):
+                # Next130 B: auth_time/nbf after the token
+                # was issued (beyond clock tolerance) refuse;
+                # an ancient auth_time alone stays pinned.
                 return None
     if "jti" in data:
         _jti = data["jti"]
         if not isinstance(_jti, str) or not 1 <= len(_jti) <= 128 \
+                or not _jti[0].isalnum() \
+                or not _jti[-1].isalnum() \
+                or any(_a in "-_" and _b in "-_"
+                       for _a, _b in zip(_jti, _jti[1:])) \
                 or any(not (_c.isascii()
                             and (_c.isalnum() or _c in "-_"))
                        for _c in _jti):
@@ -1211,6 +1393,14 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                             and (_c.isalnum() or _c in "-_"))
                        for _c in _c_hash):
             return None
+    # Next136 B fresh (Google tokeninfo lane): at_hash and
+    # c_hash judged shape only, so the identical value for
+    # the access-token hash and the code hash (different
+    # inputs, collapsed fingerprint) verified. Distinct
+    # only; trailing bits stay pinned sound (next109/111).
+    if "at_hash" in data and "c_hash" in data \
+            and data["at_hash"] == data["c_hash"]:
+        return None
     # Next112 B residual: present nonce/sid/acr/amr auth
     # claims were never judged -- a garbage nonce or sid
     # (padded, slash/plus/equals, overlong, non-text), a
@@ -1220,27 +1410,64 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # shape, nonce <=255), acr is a plain token <=32, amr
     # is a list of 1-8 plain tokens <=32. Absent claims
     # keep the pinned minimal-payload lane.
-    for _k, _limit in (("nonce", 255), ("sid", 128),
-                       ("acr", 32)):
+    # Next133 B fresh (next132 residual lead): acr/amr
+    # judged plain-token shape only, so an unknown auth
+    # method (acr "banana"/"2", amr ["banana"]) verified.
+    # acr is Google's "0"/"1"; amr is the RFC 8176
+    # registry below.
+    if "acr" in data and data["acr"] not in ("0", "1"):
+        return None
+    for _k, _limit in (("nonce", 255), ("sid", 128)):
         if _k in data:
             _v = data[_k]
             if not isinstance(_v, str) \
                     or not 1 <= len(_v) <= _limit \
+                    or not _v[0].isalnum() \
+                    or not _v[-1].isalnum() \
+                    or any(_a in "-_" and _b in "-_"
+                           for _a, _b in zip(_v, _v[1:])) \
                     or any(not (_c.isascii()
                                 and (_c.isalnum() or _c in "-_"))
                            for _c in _v):
                 return None
+    # Next137 B fresh (Google tokeninfo lane): kid/jti/
+    # nonce/sid judged shape only, so the identical value
+    # as two different token identities (signing-key id =
+    # token id = session id = nonce, a collapsed
+    # fingerprint, the at_hash/c_hash rule next136)
+    # verified. Present identity claims are pairwise
+    # distinct; aud == azp stays pinned sound.
+    _token_ids = [data[_k] for _k in
+                  ("kid", "jti", "nonce", "sid")
+                  if _k in data]
+    if len(set(_token_ids)) != len(_token_ids):
+        return None
     if "amr" in data:
         _amr = data["amr"]
+        # Next132 B fresh: a duplicate amr entry
+        # (["pwd", "pwd"]) verified; entries are distinct
+        # plain tokens with alnum edges.
         if not isinstance(_amr, list) \
                 or not 1 <= len(_amr) <= 8 \
+                or (all(isinstance(_m, str)
+                        for _m in _amr)
+                    and len(set(_amr)) != len(_amr)) \
                 or any(not isinstance(_m, str)
                        or not 1 <= len(_m) <= 32
+                       or not _m[0].isalnum()
+                       or not _m[-1].isalnum()
                        or any(not (_c.isascii()
                                    and (_c.isalnum()
                                         or _c in "-_"))
                               for _c in _m)
-                       for _m in _amr):
+                       for _m in _amr) \
+                or any(_m not in (
+                    "face", "fpt", "geo", "hwk", "iris",
+                    "kba", "mca", "mfa", "otp", "pin",
+                    "pop", "pwd", "rba", "retina", "sc",
+                    "sms", "swk", "tel", "user", "vbm",
+                    "wia") for _m in _amr
+                    if isinstance(_m, str)):
             return None
     # Next113 B residual: present picture/locale profile
     # claims were never judged -- a garbage picture (http/
@@ -1290,7 +1517,10 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 _decoded_pic.split("?", 1)[0].split("/")):
             return None
         if _fake_punycode_host(
-                _picture[len("https://"):].split("/", 1)[0]):
+                _picture[len("https://"):].split("/", 1)[0]) \
+                or _bad_host_tld(
+                    _picture[len("https://"):]
+                    .split("/", 1)[0]):
             return None
     if "locale" in data:
         import re as _re_loc
@@ -1301,6 +1531,94 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     r"[a-z]{2,3}(?:-[A-Z][a-z]{3})?"
                     r"(?:-(?:[A-Z]{2}|[0-9]{3}))?", _locale):
             return None
+        # Next125 B fresh (next124 residual lead): locale
+        # judged shape only -- a fake language/script/
+        # region (xx-XX, en-Xxxx, en-999) verified. Real
+        # ISO 639-1 language (+ Google fil/legacy codes),
+        # a known script, a non-fake region / real UN
+        # M49 numeric region only.
+        _loc_parts = _locale.split("-")
+        _loc_langs = set((
+            "aa ab ae af ak am an ar as av ay az ba be bg "
+            "bh bi bm bn bo br bs ca ce ch co cr cs cu cv "
+            "cy da de dv dz ee el en eo es et eu fa ff fi "
+            "fj fo fr fy ga gd gl gn gu gv ha he hi ho hr "
+            "ht hu hy ia id ie ig ii ik io is it iu ja jv "
+            "ka kg ki kj kk kl km kn ko kr ks ku kv kw ky "
+            "la lb lg li ln lo lt lu lv mg mh mi mk ml mn "
+            "mr ms mt my na nb nd ne ng nl nn no nr nv ny "
+            "oc oj om or os pa pi pl ps pt qu rm rn ro ru "
+            "rw sa sc sd se sg si sk sl sm sn so sq sr ss "
+            "st su sv sw ta te tg th ti tk tl tn to tr ts "
+            "tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo "
+            "za zh zu fil ceb haw hmn iw in jw").split())
+        if _loc_parts[0] not in _loc_langs:
+            return None
+        # Next126 B fresh (next125 residual lead): the
+        # alpha-2 region was a five-code fake-set only
+        # (en-QB/en-XA/en-UK verified) and the script a
+        # short known list refusing real ISO 15924
+        # scripts (ff-Adlm, zh-Hani). Full ISO 3166-1
+        # alpha-2 registry (+ EU, the CLDR territory)
+        # and full ISO 15924 script registry now;
+        # private-use/undetermined script codes stay
+        # refused. hd-vs-email remains the next109 pin.
+        _loc_scripts = set((
+            "Adlm Afak Aghb Ahom Arab Aran Armi Armn Avst "
+            "Bali Bamu Bass Batk Beng Bhks Blis Bopo Brah "
+            "Brai Bugi Buhd Cakm Cans Cari Cham Cher Cirt "
+            "Copt Cpmn Cprt Cyrl Cyrs Deva Dogr Dsrt Dupl "
+            "Egyd Egyh Egyp Elba Ethi Geok Geor Glag Gong "
+            "Gonm Goth Gran Grek Gujr Guru Hanb Hang Hani "
+            "Hano Hans Hant Hatr Hebr Hira Hluw Hmng Hmnp "
+            "Hrkt Hung Inds Ital Jamo Java Jpan Jurc Kali "
+            "Kana Khar Khmr Khoj Kitl Kits Knda Kore Kpel "
+            "Kthi Lana Laoo Latf Latg Latn Leke Lepc Limb "
+            "Lina Linb Lisu Loma Lyci Lydi Mahj Maka Mand "
+            "Mani Marc Maya Medf Mend Merc Mero Mlym Modi "
+            "Mong Moon Mroo Mtei Mult Mymr Narb Nbat Newa "
+            "Nkdb Nkgb Nkoo Nshu Ogam Olck Orkh Orya Osge "
+            "Osma Palm Pauc Perm Phag Phli Phlp Phlv Phnx "
+            "Piqd Plrd Prti Rjng Roro Runr Samr Sara Sarb "
+            "Saur Sgnw Shaw Shrd Shui Sidd Sind Sinh Sora "
+            "Soyo Sund Sylo Syrc Syre Syrj Syrn Tagb Takr "
+            "Tale Talu Taml Tang Tavt Telu Teng Tfng Tglg "
+            "Thaa Thai Tibt Tirh Ugar Vaii Visp Wara Wcho "
+            "Wole Xpeo Xsux Yiii Zanb Kawi Nagm Gara Gukh "
+            "Krai Onao Sunw Todr Tutg ").split())
+        _loc_regions = set((
+            "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX "
+            "AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ "
+            "BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK "
+            "CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM "
+            "DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR "
+            "GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS "
+            "GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN "
+            "IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN "
+            "KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV "
+            "LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ "
+            "MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI "
+            "NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM "
+            "PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC "
+            "SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV "
+            "SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR "
+            "TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI "
+            "VN VU WF WS YE YT ZA ZM ZW EU ").split())
+        for _loc_part in _loc_parts[1:]:
+            if len(_loc_part) == 4 and _loc_part not in \
+                    _loc_scripts:
+                return None
+            if len(_loc_part) == 2 and _loc_part not in \
+                    _loc_regions:
+                return None
+            if len(_loc_part) == 3 and _loc_part not in (
+                    "001", "002", "009", "011", "013",
+                    "014", "015", "017", "018", "019",
+                    "021", "029", "030", "034", "035",
+                    "039", "053", "054", "057", "061",
+                    "142", "143", "145", "150", "151",
+                    "154", "155", "419", "830"):
+                return None
     # Next114 B residual: present given_name/family_name
     # profile claims were never judged -- a garbage given/
     # family name (non-text, empty, padded, control
@@ -1317,8 +1635,15 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     or _v != _v.strip() \
                     or any(ord(_c) < 32
                            or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
+                           or 0xd800 <= ord(_c) <= 0xdfff
+                           or 0xfdd0 <= ord(_c) <= 0xfdef
+                           or ord(_c) in (0xfffe, 0xffff)
                            for _c in _v):
-                # Next118 B fresh: given/family C0/DEL
+                # Next132 B fresh: a lone-surrogate or
+                # noncharacter given/family name verified
+                # (and would crash a UTF-8 store); it
+                # refuses like a control. Next118 B
+                # fresh: given/family C0/DEL
                 # controls refused, but a C1 control
                 # (\x80-\x9f) verified; non-ASCII names
                 # and absent claims keep their shapes.
@@ -1337,11 +1662,17 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # the pinned minimal-payload lane and the downstream
     # name absent-lane is unchanged.
     def _bad_claim_text(_v):
+        # Next132 B fresh: lone surrogates/noncharacters
+        # refuse like controls (the given/family rule).
         return any(ord(_c) < 32 or 127 <= ord(_c) <= 159
                    or ord(_c) == 0x200b
                    or 0x2028 <= ord(_c) <= 0x202e
                    or 0x2060 <= ord(_c) <= 0x2069
-                   or ord(_c) == 0xfeff for _c in _v)
+                   or ord(_c) == 0xfeff
+                   or 0xd800 <= ord(_c) <= 0xdfff
+                   or 0xfdd0 <= ord(_c) <= 0xfdef
+                   or ord(_c) in (0xfffe, 0xffff)
+                   for _c in _v)
 
     for _k in ("middle_name", "nickname"):
         if _k in data:
@@ -1353,8 +1684,19 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 return None
     if "preferred_username" in data:
         _v = data["preferred_username"]
+        # Next125 B fresh: edge/consecutive dots and a
+        # repeated/edge @ verified (".karim", "a@b@c").
+        # Next135 B fresh: the other consecutive
+        # separators ("a--b"/"a__b"/"a.-b"/"a@-b")
+        # verified -- separators are single only, the
+        # plain-token rule (next134).
         if not isinstance(_v, str) \
                 or not 1 <= len(_v) <= 64 \
+                or not _v[0].isalnum() \
+                or not _v[-1].isalnum() \
+                or _v.count("@") > 1 \
+                or any(_a in "-_.@" and _b in "-_.@"
+                       for _a, _b in zip(_v, _v[1:])) \
                 or any(not (_c.isascii()
                             and (_c.isalnum()
                                  or _c in "-_.@"))
@@ -1378,7 +1720,11 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                         r"(?:/[^\s#\\]*)?", _v) \
                     or _fake_punycode_host(
                         _v[len("https://"):]
-                        .split("/", 1)[0]):
+                        .split("/", 1)[0]) \
+                    or _bad_host_tld(
+                        _v[len("https://"):]
+                        .split("/", 1)[0]) \
+                    or _bad_url_path(_v):
                 return None
     if "zoneinfo" in data:
         import re as _re_tz
@@ -1389,6 +1735,13 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                 or not _re_tz.fullmatch(
                     r"[A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*", _v):
             return None
+        # Next125 B fresh: shape only -- Foo/Bar verified.
+        # A real IANA zone only (tzdata is a dependency).
+        from zoneinfo import available_timezones as _atz
+
+        if _v not in _atz():
+            return None
+    _birth_epoch = None
     if "birthdate" in data:
         import re as _re_bd
         from datetime import date as _date_bd
@@ -1408,14 +1761,24 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             return None
         if _born.year < 1900 or _born > _date_bd.today():
             return None
+        # Next136 B fresh: auth_time/updated_at were
+        # cross-checked against iat/exp (next130/134) but
+        # never against birthdate -- a profile
+        # authenticated or updated before the holder was
+        # born verified. Person-event times are not
+        # before the earliest possible birth instant;
+        # either claim alone and nbf 0 stay pinned.
+        import calendar as _calendar_bd
+
+        _birth_epoch = _calendar_bd.timegm(
+            _born.timetuple())
     if "gender" in data:
         _v = data["gender"]
-        if not isinstance(_v, str) \
-                or not 1 <= len(_v) <= 32 \
-                or any(not (_c.isascii()
-                            and (_c.isalnum()
-                                 or _c in "-_"))
-                       for _c in _v):
+        # Next127 B fresh (next126 residual lead): charset
+        # only -- "banana"/"123"/"-"/"_" verified. The
+        # closed value set the next123 proof pinned only.
+        if _v not in ("female", "male", "other",
+                      "non-binary"):
             return None
     if "updated_at" in data:
         _v = data["updated_at"]
@@ -1425,15 +1788,51 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     and _v.isdigit()
                     and str(int(_v)) == _v)) \
                 or int(_v) < 0 or int(_v) > _now + 300 \
-                or ("exp" in _ts and int(_v) > _ts["exp"]):
+                or ("exp" in _ts and int(_v) > _ts["exp"]) \
+                or ("iat" in _ts
+                    and int(_v) > _ts["iat"] + 300):
+            # Next134 B fresh: updated_at never cross-
+            # checked against iat -- a profile updated
+            # after the token was issued verified. The
+            # auth_time/nbf rule (next130); an ancient
+            # updated_at alone stays pinned.
             return None
     if "phone_number" in data:
         import re as _re_ph
 
         _v = data["phone_number"]
+        # Next133 B fresh (next132 residual lead): shape
+        # only, so an unassigned calling code (+999...,
+        # +384...) verified. A real E.164 calling code
+        # only (longest-prefix match).
+        _calling_codes = (
+            "1 7 20 27 30 31 32 33 34 36 39 40 41 43 44 "
+            "45 46 47 48 49 51 52 53 54 55 56 57 58 60 "
+            "61 62 63 64 65 66 81 82 84 86 90 91 92 93 "
+            "94 95 98 211 212 213 216 218 220 221 222 "
+            "223 224 225 226 227 228 229 230 231 232 "
+            "233 234 235 236 237 238 239 240 241 242 "
+            "243 244 245 246 247 248 249 250 251 252 "
+            "253 254 255 256 257 258 260 261 262 263 "
+            "264 265 266 267 268 269 290 291 297 298 "
+            "299 350 351 352 353 354 355 356 357 358 "
+            "359 370 371 372 373 374 375 376 377 378 "
+            "379 380 381 382 383 385 386 387 389 420 "
+            "421 423 500 501 502 503 504 505 506 507 "
+            "508 509 590 591 592 593 594 595 596 597 "
+            "598 599 672 673 674 675 676 677 678 "
+            "679 680 681 682 683 685 686 687 688 689 "
+            "690 691 692 800 808 850 852 853 855 856 "
+            "870 878 880 881 882 883 886 888 960 961 "
+            "962 963 964 965 966 967 968 970 971 972 "
+            "973 974 975 976 977 979 992 993 994 995 "
+            "996 998").split()
         if not isinstance(_v, str) \
                 or not _re_ph.fullmatch(
-                    r"\+[1-9][0-9]{6,14}", _v):
+                    r"\+[1-9][0-9]{6,14}", _v) \
+                or not any(
+                    _v[1:].startswith(_code)
+                    for _code in _calling_codes):
             return None
     if "phone_number_verified" in data:
         _v = data["phone_number_verified"]
@@ -1457,6 +1856,379 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                         _av.replace("\n", "")
                         if _ak == "formatted" else _av):
                 return None
+        # Next128 B fresh (next127 residual lead):
+        # locality/region judged text shape only ("123",
+        # "-", "Tanger123", "a/b", "@home", overlong
+        # verified) and postal_code likewise ("banana",
+        # "90000!!!", lowercase/overlong verified).
+        # Plain place names (letters, single space/
+        # hyphen/apostrophe/dot separators, <=100) and
+        # a plain postal shape (2-12 ASCII digits/
+        # uppercase letters, single space/hyphen
+        # separators, containing a digit) only; sound
+        # Tanger/90000 and non-ASCII place pins kept.
+        for _ak in ("locality", "region"):
+            if _ak in _v:
+                _av = _v[_ak]
+                if len(_av) > 100 \
+                        or not _av[0].isalpha() \
+                        or not _av[-1].isalpha() \
+                        or any(not (_c.isalpha()
+                                    or _c in " -'.")
+                               for _c in _av) \
+                        or any(_av[_i:_i + 2] != ". "
+                               and _av[_i] in " -'."
+                               and _av[_i + 1] in " -'."
+                               for _i in range(len(_av) - 1)):
+                    return None
+        if "postal_code" in _v:
+            _av = _v["postal_code"]
+            if not 2 <= len(_av) <= 12 \
+                    or not any(_c.isascii() and _c.isdigit()
+                               for _c in _av) \
+                    or not (_av[0].isascii()
+                            and _av[0].isalnum()) \
+                    or not (_av[-1].isascii()
+                            and _av[-1].isalnum()) \
+                    or any(not (_c.isascii()
+                                and (_c.isdigit()
+                                     or (_c.isalpha()
+                                         and _c.isupper())
+                                     or _c in " -"))
+                           for _c in _av) \
+                    or any(_av[_i] in " -"
+                           and _av[_i + 1] in " -"
+                           for _i in range(len(_av) - 1)) \
+                    or sum(_c in " -" for _c in _av) > 1:
+                return None
+        # Next129 B fresh (next128 residual lead):
+        # street_address/formatted judged text shape only
+        # ("123", "!!!", "@home", a URL, an email, emoji,
+        # blank/padded formatted lines verified). Plain
+        # address text only: letters/digits (non-ASCII and
+        # combining marks kept) with single space/comma/
+        # dot/apostrophe/hyphen/slash/hash/ampersand/
+        # parenthesis separators, containing a letter;
+        # formatted is one such plain line per newline.
+        # Sound "1 Rue A" / multiline pins kept.
+        def _plain_address_line(_line):
+            import unicodedata as _ud_addr
+
+            if not _line or _line != _line.strip() \
+                    or not any(_c.isalpha() for _c in _line) \
+                    or not (_line[0].isalnum()
+                            or _line[0] == "#") \
+                    or not (_line[-1].isalnum()
+                            or _line[-1] in ".)") \
+                    or _line.count("(") != _line.count(")"):
+                return False
+            for _i, _c in enumerate(_line):
+                if _c.isalnum() or _ud_addr.category(_c) \
+                        in ("Mn", "Mc", "Me") \
+                        or ord(_c) in (0x200c, 0x200d, 0x200e,
+                                       0x200f, 0x061c):
+                    continue
+                if _c not in " ,.'\u2019-/#&()":
+                    return False
+                # Separators never double up, except the
+                # comma/dot + space of a written address
+                # and a closing parenthesis before a comma.
+                _next = _line[_i + 1] if _i + 1 < len(_line) \
+                    else ""
+                if _next and not _next.isalnum() \
+                        and _c + _next not in (", ", ". ",
+                                               "),", ") ",
+                                               " (", " #",
+                                               " &", "& "):
+                    return False
+                if _c == "#" and not _next.isdigit():
+                    return False
+            return True
+
+        if "street_address" in _v and not _plain_address_line(
+                _v["street_address"]):
+            return None
+        if "formatted" in _v and not all(
+                _plain_address_line(_line)
+                for _line in _v["formatted"].split("\n")):
+            return None
+        # Next127 B fresh (next126 residual lead): the
+        # country judged text shape only -- "Narnia"/"M4"/
+        # "EU"/"UK"/lowercase "morocco" verified. A real
+        # ISO 3166-1 country only: exact alpha-2 code or
+        # exact English country name (the next123
+        # "Morocco" pin kept).
+        if "country" in _v:
+            _country = _v["country"]
+            if _country not in (
+                        "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ "
+                        "BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS "
+                        "BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN "
+                        "CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE "
+                        "EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF "
+                        "GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM "
+                        "HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM "
+                        "JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC "
+                        "LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK "
+                        "ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA "
+                        "NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG "
+                        "PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW "
+                        "SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS "
+                        "ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO "
+                        "TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI "
+                        "VN VU WF WS YE YT ZA ZM ZW"
+                    ).split() and _country not in {
+                        'Afghanistan',
+                        'Albania',
+                        'Algeria',
+                        'Andorra',
+                        'Angola',
+                        'Anguilla',
+                        'Antarctica',
+                        'Antigua & Barbuda',
+                        'Argentina',
+                        'Armenia',
+                        'Aruba',
+                        'Australia',
+                        'Austria',
+                        'Azerbaijan',
+                        'Bahamas',
+                        'Bahrain',
+                        'Bangladesh',
+                        'Barbados',
+                        'Belarus',
+                        'Belgium',
+                        'Belize',
+                        'Benin',
+                        'Bermuda',
+                        'Bhutan',
+                        'Bolivia',
+                        'Bosnia & Herzegovina',
+                        'Botswana',
+                        'Bouvet Island',
+                        'Brazil',
+                        'Britain (UK)',
+                        'British Indian Ocean Territory',
+                        'Brunei',
+                        'Bulgaria',
+                        'Burkina Faso',
+                        'Burundi',
+                        'Cambodia',
+                        'Cameroon',
+                        'Canada',
+                        'Cape Verde',
+                        'Caribbean NL',
+                        'Cayman Islands',
+                        'Central African Rep.',
+                        'Chad',
+                        'Chile',
+                        'China',
+                        'Christmas Island',
+                        'Cocos (Keeling) Islands',
+                        'Colombia',
+                        'Comoros',
+                        'Congo (Dem. Rep.)',
+                        'Congo (Rep.)',
+                        'Cook Islands',
+                        'Costa Rica',
+                        'Croatia',
+                        'Cuba',
+                        'Curaçao',
+                        'Cyprus',
+                        'Czech Republic',
+                        'Côte d’Ivoire',
+                        'Denmark',
+                        'Djibouti',
+                        'Dominica',
+                        'Dominican Republic',
+                        'East Timor',
+                        'Ecuador',
+                        'Egypt',
+                        'El Salvador',
+                        'Equatorial Guinea',
+                        'Eritrea',
+                        'Estonia',
+                        'Eswatini (Swaziland)',
+                        'Ethiopia',
+                        'Falkland Islands',
+                        'Faroe Islands',
+                        'Fiji',
+                        'Finland',
+                        'France',
+                        'French Guiana',
+                        'French Polynesia',
+                        'French S. Terr.',
+                        'Gabon',
+                        'Gambia',
+                        'Georgia',
+                        'Germany',
+                        'Ghana',
+                        'Gibraltar',
+                        'Greece',
+                        'Greenland',
+                        'Grenada',
+                        'Guadeloupe',
+                        'Guam',
+                        'Guatemala',
+                        'Guernsey',
+                        'Guinea',
+                        'Guinea-Bissau',
+                        'Guyana',
+                        'Haiti',
+                        'Heard Island & McDonald Islands',
+                        'Honduras',
+                        'Hong Kong',
+                        'Hungary',
+                        'Iceland',
+                        'India',
+                        'Indonesia',
+                        'Iran',
+                        'Iraq',
+                        'Ireland',
+                        'Isle of Man',
+                        'Israel',
+                        'Italy',
+                        'Jamaica',
+                        'Japan',
+                        'Jersey',
+                        'Jordan',
+                        'Kazakhstan',
+                        'Kenya',
+                        'Kiribati',
+                        'Korea (North)',
+                        'Korea (South)',
+                        'Kuwait',
+                        'Kyrgyzstan',
+                        'Laos',
+                        'Latvia',
+                        'Lebanon',
+                        'Lesotho',
+                        'Liberia',
+                        'Libya',
+                        'Liechtenstein',
+                        'Lithuania',
+                        'Luxembourg',
+                        'Macau',
+                        'Madagascar',
+                        'Malawi',
+                        'Malaysia',
+                        'Maldives',
+                        'Mali',
+                        'Malta',
+                        'Marshall Islands',
+                        'Martinique',
+                        'Mauritania',
+                        'Mauritius',
+                        'Mayotte',
+                        'Mexico',
+                        'Micronesia',
+                        'Moldova',
+                        'Monaco',
+                        'Mongolia',
+                        'Montenegro',
+                        'Montserrat',
+                        'Morocco',
+                        'Mozambique',
+                        'Myanmar (Burma)',
+                        'Namibia',
+                        'Nauru',
+                        'Nepal',
+                        'Netherlands',
+                        'New Caledonia',
+                        'New Zealand',
+                        'Nicaragua',
+                        'Niger',
+                        'Nigeria',
+                        'Niue',
+                        'Norfolk Island',
+                        'North Macedonia',
+                        'Northern Mariana Islands',
+                        'Norway',
+                        'Oman',
+                        'Pakistan',
+                        'Palau',
+                        'Palestine',
+                        'Panama',
+                        'Papua New Guinea',
+                        'Paraguay',
+                        'Peru',
+                        'Philippines',
+                        'Pitcairn',
+                        'Poland',
+                        'Portugal',
+                        'Puerto Rico',
+                        'Qatar',
+                        'Romania',
+                        'Russia',
+                        'Rwanda',
+                        'Réunion',
+                        'Samoa (American)',
+                        'Samoa (western)',
+                        'San Marino',
+                        'Sao Tome & Principe',
+                        'Saudi Arabia',
+                        'Senegal',
+                        'Serbia',
+                        'Seychelles',
+                        'Sierra Leone',
+                        'Singapore',
+                        'Slovakia',
+                        'Slovenia',
+                        'Solomon Islands',
+                        'Somalia',
+                        'South Africa',
+                        'South Georgia & the South Sandwich Islands',
+                        'South Sudan',
+                        'Spain',
+                        'Sri Lanka',
+                        'St Barthelemy',
+                        'St Helena',
+                        'St Kitts & Nevis',
+                        'St Lucia',
+                        'St Maarten (Dutch)',
+                        'St Martin (French)',
+                        'St Pierre & Miquelon',
+                        'St Vincent',
+                        'Sudan',
+                        'Suriname',
+                        'Svalbard & Jan Mayen',
+                        'Sweden',
+                        'Switzerland',
+                        'Syria',
+                        'Taiwan',
+                        'Tajikistan',
+                        'Tanzania',
+                        'Thailand',
+                        'Togo',
+                        'Tokelau',
+                        'Tonga',
+                        'Trinidad & Tobago',
+                        'Tunisia',
+                        'Turkey',
+                        'Turkmenistan',
+                        'Turks & Caicos Is',
+                        'Tuvalu',
+                        'US minor outlying islands',
+                        'Uganda',
+                        'Ukraine',
+                        'United Arab Emirates',
+                        'United States',
+                        'Uruguay',
+                        'Uzbekistan',
+                        'Vanuatu',
+                        'Vatican City',
+                        'Venezuela',
+                        'Vietnam',
+                        'Virgin Islands (UK)',
+                        'Virgin Islands (US)',
+                        'Wallis & Futuna',
+                        'Western Sahara',
+                        'Yemen',
+                        'Zambia',
+                        'Zimbabwe',
+                        'Åland Islands',
+                    }:
+                return None
     if "expires_in" in data:
         _v = data["expires_in"]
         if isinstance(_v, bool) or not (
@@ -1466,6 +2238,27 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
                     and str(int(_v)) == _v)) \
                 or not 0 <= int(_v) <= 86400:
             return None
+        # Next125 B fresh: expires_in never cross-checked
+        # against exp -- 0 remaining on an hour-valid
+        # token (or 86400 on a 2-minute one) verified.
+        # Consistent within clock tolerance only; either
+        # claim alone keeps its pinned lane.
+        if "exp" in _ts and abs(
+                int(_v) - (_ts["exp"] - _now)) > 300:
+            return None
+        # Next135 B fresh: expires_in was never cross-
+        # checked against iat -- issued an hour ago with
+        # a full 86400s remaining (a >86400s lifetime,
+        # the exp-iat cap next130) verified with no exp
+        # present. Remaining + age stays within the cap
+        # (+300 tolerance); either claim alone pinned.
+        if "iat" in _ts and int(_v) + (
+                _now - _ts["iat"]) > 86400 + 300:
+            return None
+    if _birth_epoch is not None:
+        for _k in ("auth_time", "updated_at"):
+            if _k in data and int(data[_k]) < _birth_epoch:
+                return None
     return data
 
 
@@ -2489,7 +3282,14 @@ class CustomerGoogleAuthView(APIView):
         # verbatim; it reads absent like C0/DEL (next105).
         if len(name) > 80 or any(
                 ord(_c) < 32 or 127 <= ord(_c) <= 159 or ord(_c) == 0x200b or 0x2028 <= ord(_c) <= 0x202e or 0x2060 <= ord(_c) <= 0x2069 or ord(_c) == 0xfeff
+                or 0xd800 <= ord(_c) <= 0xdfff
+                or 0xfdd0 <= ord(_c) <= 0xfdef
+                or ord(_c) in (0xfffe, 0xffff)
                 for _c in name):
+            # Next132 B fresh: a lone-surrogate or
+            # noncharacter provider name stored verbatim
+            # (crashing a UTF-8 store); it reads absent
+            # like a control name, sign-in proceeds.
             name = ""
 
         # 1. Find by google_sub (returning user)
@@ -3762,14 +4562,21 @@ class OwnerStaffListCreateView(APIView):
             from accounts.tasks import enqueue, send_transactional_email
 
             # Best-effort: find the primary domain for the tenant sign-in URL
-            primary_domain = tenant.domains.filter(is_primary=True).values_list("domain", flat=True).first() if tenant else None
-            if primary_domain and not primary_domain.startswith("http"):
+            # Next130 A: a garbage/scheme-carrying stored
+            # primary domain reads unconfigured, never the
+            # invite-link host verbatim.
+            from config.brand import plain_stored_host
+
+            primary_domain = plain_stored_host(
+                tenant.domains.filter(is_primary=True).values_list("domain", flat=True).first()
+                if tenant else None)
+            if primary_domain:
                 if primary_domain.endswith(".localhost") or primary_domain == "localhost":
                     base_url = f"http://{primary_domain}:5173"
                 else:
                     base_url = f"https://{primary_domain}"
             else:
-                base_url = primary_domain or ""
+                base_url = ""
             join_url = f"{base_url}/waiter/join" if base_url else "/waiter/join"
 
             # PERF: off the request thread — SMTP (up to EMAIL_TIMEOUT) blocked the

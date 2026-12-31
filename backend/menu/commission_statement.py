@@ -48,6 +48,298 @@ from .models import CommissionStatement, CommissionStatementLine
 _PAYMENT_UNPAID = "unpaid"
 
 
+def _clean_identity(value, fallback=""):
+    """Next128 C fresh (next127 residual lead): the
+    statement froze/served stored identity verbatim --
+    control/invisible customer_name/order_number, a
+    respelled currency, or a garbage status/payment/
+    capture state issued and read back as-is. Stored
+    garbage reads unconfigured; sound text and ZWNJ/
+    ZWJ + LRM/RLM/ALM marks keep their shapes (the
+    fiscal snapshot rule, next127 C)."""
+    if not isinstance(value, str):
+        return fallback
+    for _c in value:
+        if (ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or ord(_c) == 0x200b
+                or 0x2028 <= ord(_c) <= 0x202e
+                or 0x2060 <= ord(_c) <= 0x2069
+                or ord(_c) == 0xfeff):
+            return fallback
+    return value
+
+
+# Next136 C fresh (next135 residual lead): identity was
+# cleaned for control/invisible text (next128) but a
+# padded or overlong stored order_number (>20) /
+# customer_name (>80) still served verbatim in live,
+# frozen and drift rows. Plain write shape only;
+# garbage reads unconfigured (""), empty name kept.
+def _clean_order_number(value):
+    value = _clean_identity(value)
+    if not 1 <= len(value) <= 20 \
+            or value != value.strip():
+        return ""
+    return value
+
+
+def _clean_customer_name(value):
+    value = _clean_identity(value)
+    if len(value) > 80 or value != value.strip():
+        return ""
+    return value
+
+
+def _clean_currency(value):
+    value = _clean_identity(value)
+    if len(value) == 3 and value.isascii() \
+            and value.isalpha() and value == value.upper():
+        return value
+    return ""
+
+
+def _clean_choice(value, allowed):
+    value = _clean_identity(value)
+    return value if value in allowed else ""
+
+
+def _clean_money(value):
+    """Stored statement money as a plain finite float, else 0.
+
+    Next129 C fresh (next128 residual lead): the frozen
+    summary/per_currency JSON was served and PDF-rendered
+    verbatim -- string/bool/NaN/inf/list money served as-is
+    and crashed the PDF formatter. JSON money is a plain
+    finite number only; garbage reads zero (the stored-
+    respelled-reads-unconfigured rule).
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    import math as _math_money
+
+    if not _math_money.isfinite(value) or abs(value) > 10 ** 15:
+        return 0.0
+    return float(value)
+
+
+def _clean_frozen_money(value):
+    """Frozen line money as a plain finite float, else 0.
+
+    Next131 C fresh: frozen line money is stored Decimal
+    (unlike JSON summary money, where a Decimal reads
+    zero, next129 C pin); a garbage frozen value (string/
+    bool/None/NaN/Infinity/huge) reads zero, never
+    crashes float().
+    """
+    if isinstance(value, Decimal):
+        if not value.is_finite() or abs(value) > 10 ** 15:
+            return 0.0
+        return float(value)
+    return _clean_money(value)
+
+
+def _clean_count(value):
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not 0 <= value <= 10 ** 9:
+        return 0
+    return value
+
+
+_SUMMARY_MONEY = (
+    "total_revenue", "total_commission",
+    "total_commission_captured", "total_tips", "net_payout")
+_PER_CURRENCY_MONEY = (
+    "total_revenue", "total_delivery_fees", "total_commission",
+    "total_commission_captured", "total_tips", "net_payout")
+
+
+def clean_summary(value):
+    """The served summary shape from stored JSON, garbage zeroed.
+
+    Known keys only (forged extras dropped), respelled
+    currency blank, mixed_currency exact bool only.
+    """
+    if not isinstance(value, dict):
+        value = {}
+    summary = {"order_count": _clean_count(value.get("order_count"))}
+    for _key in _SUMMARY_MONEY:
+        summary[_key] = _clean_money(value.get(_key))
+    summary["currency"] = _clean_currency(value.get("currency"))
+    if value.get("mixed_currency") is True:
+        summary["mixed_currency"] = True
+    return summary
+
+
+def clean_per_currency(value):
+    """The served per_currency shape from stored JSON.
+
+    Non-list reads empty, non-dict entries dropped, known
+    keys only, garbage money/count zero, respelled currency
+    blank; duplicate currency buckets (never computed)
+    merge so the PDF never double-counts a currency.
+    """
+    if not isinstance(value, list):
+        return []
+    buckets = {}
+    order = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        currency = _clean_currency(entry.get("currency"))
+        bucket = buckets.get(currency)
+        if bucket is None:
+            bucket = buckets[currency] = {
+                "currency": currency, "order_count": 0}
+            for _key in _PER_CURRENCY_MONEY:
+                bucket[_key] = 0.0
+            order.append(bucket)
+        bucket["order_count"] += _clean_count(
+            entry.get("order_count"))
+        for _key in _PER_CURRENCY_MONEY:
+            bucket[_key] = float(
+                Decimal(str(bucket[_key]))
+                + Decimal(str(_clean_money(entry.get(_key)))))
+    return order
+
+
+def _clean_id(value, low=1, high=10 ** 18):
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not low <= value <= high:
+        return 0
+    return value
+
+
+_STATUS_ABSENT = object()
+
+
+def statement_is_issued(stmt):
+    """Stored statement status read shape.
+
+    Next131 C fresh (next130 residual lead): a statement
+    whose stored status was superseded/garbage was still
+    served as issued on GET. A present status is issued
+    only when exactly "issued"; an absent status keeps
+    the issued mock pin (next130 C).
+    """
+    status = getattr(stmt, "status", _STATUS_ABSENT)
+    return status is _STATUS_ABSENT or status == "issued"
+
+
+_PERIOD_ABSENT = object()
+
+
+def statement_period_matches(stmt, year, month):
+    """Stored statement year/month read shape on GET.
+
+    Next132 C fresh (next131 residual lead): a present
+    stored year/month that was garbage or mismatched the
+    requested month still served its frozen figures as
+    issued under the requested envelope (request values
+    served, stored never read). A present stored period
+    must plain-match the request or the statement reads
+    provisional; an absent year/month keeps the next130
+    issued mock pin, and garbage revision still reads 0
+    in issued_meta (next130 pin).
+    """
+    for _attr, _expected in (("year", year),
+                             ("month", month)):
+        _value = getattr(stmt, _attr, _PERIOD_ABSENT)
+        if _value is _PERIOD_ABSENT:
+            continue
+        if isinstance(_value, bool) \
+                or not isinstance(_value, int) \
+                or _value != _expected:
+            return False
+    return True
+
+
+def issued_meta(stmt):
+    """Served issued identity from a stored snapshot.
+
+    Next130 C fresh (next129 residual lead): garbage
+    revision/issued_at served verbatim (a string issued_at
+    crashed .isoformat). Stored garbage reads
+    unconfigured (revision 0, issued_at None); sound
+    revision/datetime pins kept. Next131 C: a present
+    non-issued status reads provisional.
+
+    Next133 C fresh (next132 residual lead): the stored
+    tz_name/reissue_reason were never served, so the owner
+    could not see which zone froze the month or why it was
+    reissued. Both serve cleaned now: a plain ZoneInfo
+    name and plain reason text (the issue-flow write
+    shape, <=500, multiline newline/tab kept); garbage or
+    absent reads unconfigured (""), and a reason serves
+    only on a plain reissued revision (>1).
+
+    Next134 C fresh (next133 residual lead): the stored
+    issued_by was likewise never served, so the owner
+    could not see who issued the frozen month. It serves
+    cleaned now (plain id; garbage/absent reads
+    unconfigured 0, and only on an issued statement, the
+    issued_at rule).
+    """
+    from datetime import datetime as _datetime_meta
+
+    issued_at = getattr(stmt, "issued_at", None)
+    issued = statement_is_issued(stmt)
+    revision = _clean_id(getattr(stmt, "revision", None))
+    tz_name = getattr(stmt, "tz_name", None)
+    if not isinstance(tz_name, str) \
+            or not 1 <= len(tz_name) <= 64 \
+            or tz_name != tz_name.strip():
+        tz_name = ""
+    else:
+        try:
+            ZoneInfo(tz_name)
+        except Exception:
+            tz_name = ""
+    reason = getattr(stmt, "reissue_reason", None)
+    if revision <= 1 or not isinstance(reason, str) \
+            or not 1 <= len(reason) <= 500 \
+            or reason != reason.strip() \
+            or any((ord(_c) < 32 and _c not in "\n\t")
+                   or 127 <= ord(_c) <= 159
+                   or ord(_c) == 0x200b
+                   or 0x2028 <= ord(_c) <= 0x202e
+                   or 0x2060 <= ord(_c) <= 0x2069
+                   or ord(_c) == 0xfeff
+                   for _c in reason):
+        reason = ""
+    return {
+        "issued": issued,
+        "provisional": not issued,
+        "issued_by": (
+            _clean_id(getattr(stmt, "issued_by", None))
+            if issued else 0),
+        "issued_at": (
+            issued_at.isoformat()
+            if issued and isinstance(
+                issued_at, _datetime_meta) else None),
+        "revision": revision,
+        "tz_name": tz_name,
+        "reissue_reason": reason,
+    }
+
+
+def _decimal_or_none(value):
+    """Plain finite Decimal from a stored/live amount, else None."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        amount = Decimal(str(value))
+    except Exception:
+        return None
+    return amount if amount.is_finite() else None
+
+
+_ORDER_STATUSES = (
+    "scheduled", "pending", "confirmed", "preparing",
+    "ready", "out_for_delivery", "completed", "cancelled")
+_PAYMENT_STATUSES = ("", "paid", "unpaid")
+_CAPTURE_STATUSES = ("", "captured", "partial", "reversed", "pending")
+
+
 class StatementAlreadyIssued(Exception):
     """Raised when issuing a month that already has an issued revision
     without the explicit reissue flag."""
@@ -55,6 +347,19 @@ class StatementAlreadyIssued(Exception):
 
 class StatementReissueReasonRequired(Exception):
     """Raised when a reissue is requested without a reason."""
+
+
+class StatementRowUnfreezable(Exception):
+    """Raised when a computed row cannot freeze cleanly.
+
+    Next136 C fresh: issue froze rows through
+    datetime.fromisoformat(row created_at), so the
+    garbage created_at the live row cleans to ""
+    (next135) crashed the freeze, and a garbage
+    order_id reached the non-null line column. An
+    unfreezable row refuses the issue cleanly instead
+    of crashing or freezing a false date/id.
+    """
 
 
 def _order_model():
@@ -105,6 +410,33 @@ def _stmt_money(value, *, cent=True):
     amount = _stmt_money_opt(value, cent=cent)
     return amount if amount is not None else Decimal(0)
 
+def _clean_live_money_decimal(value):
+    """Live statement money as a plain finite Decimal.
+
+    Next135 C fresh (next134 residual lead): frozen rows
+    serve cleaned money (next131/134) but the live row
+    float()-coerced stored money -- a respelled string/
+    bool/NaN served, garbage/None crashed. Plain finite
+    Decimal/int/float only; garbage reads zero, the
+    frozen-money rule.
+    """
+    if isinstance(value, bool) or value is None:
+        return Decimal("0")
+    if isinstance(value, Decimal):
+        amount = value
+    elif isinstance(value, (int, float)):
+        import math as _math_live
+
+        if isinstance(value, float) \
+                and not _math_live.isfinite(value):
+            return Decimal("0")
+        amount = Decimal(str(value))
+    else:
+        return Decimal("0")
+    if not amount.is_finite() or abs(amount) > 10 ** 15:
+        return Decimal("0")
+    return amount
+
 
 def _capture_status(captured, amount):
     """Capture state of one statement row, from the recorded vs captured
@@ -118,13 +450,22 @@ def _capture_status(captured, amount):
     only ever sees COMMISSIONABLE_STATUSES rows, so the status condition
     the spec names is always true here.
     """
-    # Heavy52 B fresh (heavy51-B residual): Decimal(str(...))
-    # coerced respelled/sub-cent/bool captured/amount text into
-    # fully-accrued commission on the owner statement, and NaN
-    # comparisons raised. _stmt_money (heavy53 B module-level)
-    # reads respelled/non-finite as 0.
-    captured = _stmt_money(captured)
-    amount = _stmt_money(amount)
+    # Next135 C fresh: raw Decimal(str(...)) crashed on
+    # garbage stored figures; cleaned figures only. The
+    # plain decimal text lane is a pinned shape here
+    # (test_platform_balance); the served row lane above
+    # still reads respelled string money as zero.
+    def _figure(value):
+        if isinstance(value, str):
+            import re as _re_figure
+
+            if _re_figure.fullmatch(
+                    r"-?[0-9]+(?:\.[0-9]+)?", value):
+                value = Decimal(value)
+        return _clean_live_money_decimal(value)
+
+    captured = _figure(captured)
+    amount = _figure(amount)
     if captured == amount and amount > 0:
         return "captured"
     if Decimal("0") < captured < amount:
@@ -152,12 +493,29 @@ def compute_statement(profile, year, month, *, branch_id=None):
     # [start, next-month-start) range in the tenant tz and filter
     # created_at__gte/__lt on it. created_at is stored tz-aware (UTC), so
     # Django converts these aware bounds correctly for the comparison.
-    try:
-        tz_name = (getattr(profile, "timezone", "") or "").strip() or getattr(settings, "TIME_ZONE", "") or "UTC"
-        _tz = ZoneInfo(tz_name)
-    except Exception:
-        tz_name = getattr(settings, "TIME_ZONE", "") or "UTC"
+    # Next130 C fresh (next129 residual lead): a garbage
+    # profile timezone fell back to UTC bucketing while
+    # tz_name named the settings zone (and a garbage
+    # settings zone was stored verbatim). tz_name now
+    # names the bucket zone actually used: profile zone,
+    # else settings zone, else UTC.
+    _tz = None
+    tz_name = "UTC"
+    for _candidate in (
+            getattr(profile, "timezone", None),
+            getattr(settings, "TIME_ZONE", None), "UTC"):
+        if not isinstance(_candidate, str) \
+                or not _candidate.strip():
+            continue
+        try:
+            _tz = ZoneInfo(_candidate.strip())
+            tz_name = _candidate.strip()
+            break
+        except Exception:
+            continue
+    if _tz is None:
         _tz = _stdlib_tz.utc
+        tz_name = "UTC"
     month_start = _dt(year, month, 1, 0, 0, 0, tzinfo=_tz)
     _ny, _nm = (year + 1, 1) if month == 12 else (year, month + 1)
     next_month_start = _dt(_ny, _nm, 1, 0, 0, 0, tzinfo=_tz)
@@ -208,32 +566,53 @@ def compute_statement(profile, year, month, *, branch_id=None):
     # the customer tip is revenue that belongs to staff, not the restaurant, so it
     # must not inflate the payout (R7-25). Tips are shown as their own line
     # (total_tips) in the per-currency breakdown and the summary.
-    orders_data = [
-        {
-            "order_number": o.order_number,
-            "created_at": o.created_at.isoformat(),
-            "customer_name": o.customer_name or "",
-            "total": float(_stmt_money(o.total)),
+    # Next135 C fresh: live row money/created_at clean
+    # like the frozen row; garbage reads zero / "".
+    def _live_row(o):
+        _total = _clean_live_money_decimal(o.total)
+        _delivery = _clean_live_money_decimal(
+            o.delivery_fee)
+        _commission = _clean_live_money_decimal(
+            o.commission_amount)
+        _captured = _clean_live_money_decimal(
+            getattr(o, "commission_captured", 0))
+        _tip = _clean_live_money_decimal(
+            getattr(o, "tip_amount", 0))
+        _created = getattr(o, "created_at", None)
+        return {
+            "order_number": _clean_order_number(
+                o.order_number),
+            "created_at": (
+                _created.isoformat()
+                if isinstance(_created, _dt) else ""),
+            "customer_name": _clean_customer_name(
+                o.customer_name),
+            "total": float(_total),
             # Delivery fee is NOT restaurant revenue — it passes through to the driver
             # (minus platform's delivery commission). net_payout subtracts it so the
             # restaurant sees only what it actually earns.
-            "delivery_fee": float(_stmt_money(o.delivery_fee)),
-            "commission_amount": float(_stmt_money(o.commission_amount)),
+            "delivery_fee": float(_delivery),
+            "commission_amount": float(_commission),
             # Money rail (7 Dec 2026): actually accrued into the platform
             # balance. getattr: the mock-based suites feed SimpleNamespace
             # rows that carry no commission_captured (they read 0 / pending).
-            "commission_captured": float(_stmt_money(getattr(o, "commission_captured", 0))),
-            "capture_status": _capture_status(getattr(o, "commission_captured", 0), o.commission_amount),
+            "commission_captured": float(_captured),
+            "capture_status": _capture_status(
+                _captured, _commission),
             # A5: surface the snapshotted rate so each row's commission is auditable.
-            "commission_rate_applied": float(_stmt_money(o.commission_rate_applied, cent=False)),
+            "commission_rate_applied": float(
+                _clean_live_money_decimal(
+                    o.commission_rate_applied)),
             # R7-25: the customer tip belongs to staff, not the restaurant —
             # it passes through the order total but must NOT inflate the payout.
             # getattr: the mock-based suites feed SimpleNamespace rows that
             # carry no tip_amount (they read 0).
-            "tip_amount": float(_stmt_money(getattr(o, "tip_amount", 0))),
-            "net_payout": float((_stmt_money(o.total) - _stmt_money(o.delivery_fee) - _stmt_money(o.commission_amount) - _stmt_money(getattr(o, "tip_amount", 0))).quantize(Decimal("0.01"))),
-            "currency": o.currency,
-            "status": o.status,
+            "tip_amount": float(_tip),
+            "net_payout": float((
+                _total - _delivery - _commission - _tip
+            ).quantize(Decimal("0.01"))),
+            "currency": _clean_currency(o.currency),
+            "status": _clean_choice(o.status, _ORDER_STATUSES),
             # D-01 (Run 8): payment state. Under G1 placement billing an
             # unpaid COD order is billed exactly like a paid one, so the
             # statement must show which billed rows are still-uncollected
@@ -242,11 +621,14 @@ def compute_statement(profile, year, month, *, branch_id=None):
             # payment_method column, so UNPAID here IS the COD flag.
             # getattr: the mock-based suites feed SimpleNamespace rows that
             # carry no payment_status (they read "" / not-COD).
-            "payment_status": getattr(o, "payment_status", "") or "",
-            "is_cod": (getattr(o, "payment_status", "") or "") == _PAYMENT_UNPAID,
+            "payment_status": _clean_choice(
+                getattr(o, "payment_status", ""), _PAYMENT_STATUSES),
+            "is_cod": _clean_choice(
+                getattr(o, "payment_status", ""),
+                _PAYMENT_STATUSES) == _PAYMENT_UNPAID,
         }
-        for o in rows
-    ]
+
+    orders_data = [_live_row(o) for o in rows]
     # Mock-suite rows (SimpleNamespace) carry no id — the original view
     # never read one. Real rows always have an id; the issue flow zips
     # these with orders_data, so a None here could only come from a mock.
@@ -353,6 +735,36 @@ _MONTH_NAMES = [
 ]
 
 
+# Next137 C fresh (next136 residual lead): PDF money was
+# cleaned (next129) but the header/stamp/date lanes served
+# stored values verbatim. Plain write shape only; garbage
+# reads unconfigured (blank name/date, no rev, year 0).
+def _clean_pdf_date(value):
+    """Plain ISO date from a datetime or ISO text, else ""."""
+    if isinstance(value, _dt):
+        return value.strftime("%Y-%m-%d")
+    if not isinstance(value, str):
+        return ""
+    try:
+        parsed = _dt.fromisoformat(value)
+    except ValueError:
+        return ""
+    # Exact isoformat shape only: a respelled/padded date
+    # never prints as a different-looking plain date.
+    if value not in (parsed.date().isoformat(),
+                     parsed.isoformat()):
+        return ""
+    return parsed.strftime("%Y-%m-%d")
+
+
+def _clean_tenant_name(value):
+    value = _clean_identity(value)
+    if not 1 <= len(value) <= 200 \
+            or value != value.strip():
+        return ""
+    return value
+
+
 def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False,
                          revision=None, issued_at=None, tenant_name=None):
     """Render the statement PDF and return its bytes.
@@ -370,6 +782,44 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     identifies whose statement this is. D-08: the table header repeats on
     every page and every page is numbered.
     """
+    # Next129 C: the renderer is fed frozen JSON -- clean
+    # the per_currency/order money shapes before formatting
+    # so stored garbage prints zero, never crashes/prints
+    # verbatim. Sound computed shapes pass through exact.
+    per_currency = clean_per_currency(per_currency)
+    if not isinstance(orders_data, list):
+        orders_data = []
+    _clean_rows = []
+    for _row in orders_data:
+        if not isinstance(_row, dict):
+            continue
+        _rate = _row.get("commission_rate_applied")
+        _clean_rows.append({
+            "order_number": _clean_order_number(
+                _row.get("order_number")),
+            "created_at": _clean_pdf_date(
+                _row.get("created_at")),
+            "total": _clean_money(_row.get("total")),
+            "commission_amount": _clean_money(
+                _row.get("commission_amount")),
+            "commission_captured": _clean_money(
+                _row.get("commission_captured")),
+            "commission_rate_applied": (
+                float(_rate) if not isinstance(_rate, bool)
+                and isinstance(_rate, (int, float))
+                and _rate == _rate and abs(_rate) != float("inf")
+                and 0 <= _rate <= 10 else 0.0),
+            "net_payout": _clean_money(_row.get("net_payout")),
+            "currency": _clean_currency(_row.get("currency")),
+            "is_cod": _row.get("is_cod") is True,
+        })
+    orders_data = _clean_rows
+    if isinstance(month, bool) or not isinstance(month, int) \
+            or not 1 <= month <= 12:
+        month = 1
+    if isinstance(year, bool) or not isinstance(year, int) \
+            or not 2000 <= year <= 2100:
+        year = 0
     order_count = len(orders_data)
     month_name = _MONTH_NAMES
     # ── PDF ───────────────────────────────────────────────────────────────
@@ -409,12 +859,15 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     def _issued_stamp():
         """D-05: the provisional/issued marker. Provisional months are still
         moving; issued months are frozen at a revision."""
-        if not issued:
+        # Next137 C: a truthy non-bool issued flag, garbage
+        # revision or garbage issued_at stamped verbatim.
+        # Exact True, plain revision, plain ISO date only.
+        if issued is not True:
             return "PROVISIONAL \u2014 not yet issued"
-        _date = ""
-        if issued_at is not None:
-            _date = issued_at.strftime("%Y-%m-%d") if hasattr(issued_at, "strftime") else str(issued_at)[:10]
-        _rev = f"rev {revision}" if revision is not None else "issued"
+        _date = _clean_pdf_date(issued_at)
+        _plain_revision = _clean_id(revision)
+        _rev = (f"rev {_plain_revision}"
+                if _plain_revision else "issued")
         return f"ISSUED {_rev} \u00b7 {_date}" if _date else f"ISSUED {_rev}"
 
     # Header bar
@@ -427,14 +880,15 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     doc.setFont("Helvetica", 10)
     # D-06: tenant identity — a restaurant with several tenants (or an admin
     # collecting statements) can tell whose statement a PDF is.
-    if tenant_name:
-        doc.drawString(margin, page_h - 27 * mm, str(tenant_name))
+    _tenant_name = _clean_tenant_name(tenant_name)
+    if _tenant_name:
+        doc.drawString(margin, page_h - 27 * mm, _tenant_name)
     doc.drawString(margin, page_h - 36 * mm, f"{month_name[month]} {year}")
 
     # D-05: status stamp directly under the header bar, before any figures.
     y = page_h - 52 * mm
     doc.setFont("Helvetica-Bold", 10)
-    if issued:
+    if issued is True:
         doc.setFillColorRGB(0.05, 0.45, 0.20)  # green: frozen
     else:
         doc.setFillColorRGB(0.65, 0.30, 0.05)  # amber-red: still moving
@@ -462,7 +916,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     sy -= 7 * mm
 
     for _pc in per_currency:
-        _cur = _pc["currency"]
+        _cur = _clean_currency(_pc["currency"])
         summary_items = [
             ("Gross order revenue:", f"{_cur} {_pc['total_revenue']:,.2f}"),
             ("  Delivery pass-through:", f"- {_cur} {_pc['total_delivery_fees']:,.2f}"),
@@ -523,11 +977,12 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
         doc.setFillColorRGB(0, 0, 0)
         doc.setFont("Helvetica", 8)
         date_str = o["created_at"][:10]
-        row_vals = [o["order_number"], date_str,
-                    f"{o['currency']} {float(_stmt_money(o['total'])):,.2f}",
-                    f"{o['currency']} {float(_stmt_money(o['commission_amount'])):,.2f}",
-                    f"{o['currency']} {float(_stmt_money(o.get('commission_captured', 0))):,.2f}",
-                    f"{o['currency']} {float(_stmt_money(o['net_payout'])):,.2f}",
+        _row_cur = _clean_currency(o["currency"])
+        row_vals = [_clean_order_number(o["order_number"]), date_str,
+                    f"{_row_cur} {float(_clean_live_money_decimal(o['total'])):,.2f}",
+                    f"{_row_cur} {float(_clean_live_money_decimal(o['commission_amount'])):,.2f}",
+                    f"{_row_cur} {float(_clean_live_money_decimal(o.get('commission_captured', 0))):,.2f}",
+                    f"{_row_cur} {float(_clean_live_money_decimal(o['net_payout'])):,.2f}",
                     "COD" if o.get("is_cod") else "Paid"]
         for i, val in enumerate(row_vals):
             if i < 2:
@@ -547,7 +1002,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
             doc.showPage()
             page_num += 1
             y = page_h - 20 * mm
-        _cur = _pc["currency"]
+        _cur = _clean_currency(_pc["currency"])
         _label = "TOTALS" if len(per_currency) == 1 else f"TOTALS ({_cur})"
         doc.setFont("Helvetica-Bold", 9)
         doc.drawString(margin + 2 * mm, y, _label)
@@ -591,30 +1046,91 @@ def get_issued_statement(year, month):
 
 
 def frozen_orders_data(stmt):
-    """Rebuild the served ``orders`` rows from a snapshot's frozen lines —
-    the exact dict shape compute_statement produces from live orders."""
-    return [
-        {
-            "order_number": line.order_number,
-            "created_at": line.created_at.isoformat(),
-            "customer_name": line.customer_name,
-            "total": float(_stmt_money(line.total)),
-            "delivery_fee": float(_stmt_money(line.delivery_fee)),
-            "commission_amount": float(_stmt_money(line.commission_amount)),
-            "commission_captured": float(_stmt_money(getattr(line, "commission_captured", 0))),
-            "capture_status": getattr(line, "capture_status", "") or "",
-            "commission_rate_applied": float(_stmt_money(line.commission_rate_applied, cent=False)),
-            "net_payout": float(_stmt_money(line.net_payout)),
-            "currency": line.currency,
-            "status": line.status,
-            # D-01: frozen payment state ("" on snapshots issued before the
-            # column existed — they keep serving without a payment marker).
-            "payment_status": getattr(line, "payment_status", "") or "",
-            "is_cod": (getattr(line, "payment_status", "") or "") == _PAYMENT_UNPAID,
-        }
-        for line in stmt.lines.all()
-    ]
+    """Rebuild the served ``orders`` rows from a snapshot's frozen lines --
+    the exact dict shape compute_statement produces from live orders.
 
+    Next131 C fresh (next130 residual lead): frozen line
+    sort_order/created_at read shapes were unjudged -- the
+    stored line order was trusted, a garbage created_at
+    crashed .isoformat and garbage frozen money crashed
+    float(). Plain sort_order orders the lines (garbage
+    sorts after sound lines, stable; plain id breaks
+    ties), garbage created_at reads unconfigured and
+    garbage money reads zero.
+    """
+    from datetime import datetime as _datetime_line
+
+    lines_source = getattr(stmt, "lines", None)
+    all_lines = getattr(lines_source, "all", None)
+    try:
+        lines = list(all_lines()) if callable(
+            all_lines) else []
+    except Exception:
+        lines = []
+
+    def _line_key(indexed):
+        index, line = indexed
+        sort_order = getattr(line, "sort_order", None)
+        if isinstance(sort_order, bool) or not isinstance(
+                sort_order, int) \
+                or not 0 <= sort_order <= 10 ** 9:
+            return (1, 0, index)
+        line_id = getattr(line, "id", None)
+        plain_id = line_id if (
+            isinstance(line_id, int)
+            and not isinstance(line_id, bool)
+            and 1 <= line_id <= 10 ** 18) else 10 ** 18 + 1
+        return (0, sort_order, plain_id, index)
+
+    rows = []
+    for _index, line in sorted(
+            enumerate(lines), key=_line_key):
+        created_at = getattr(line, "created_at", None)
+        payment_status = _clean_choice(
+            getattr(line, "payment_status", ""),
+            _PAYMENT_STATUSES)
+        rows.append({
+            "order_number": _clean_order_number(
+                getattr(line, "order_number", "")),
+            "created_at": (
+                created_at.isoformat()
+                if isinstance(created_at, _datetime_line)
+                else ""),
+            "customer_name": _clean_customer_name(
+                getattr(line, "customer_name", "")),
+            "total": _clean_frozen_money(
+                getattr(line, "total", 0)),
+            "delivery_fee": _clean_frozen_money(
+                getattr(line, "delivery_fee", 0)),
+            "commission_amount": _clean_frozen_money(
+                getattr(line, "commission_amount", 0)),
+            "commission_captured": _clean_frozen_money(
+                getattr(line, "commission_captured", 0)),
+            # Next134 C fresh: compute_statement serves a
+            # tip_amount row shape live, but the frozen
+            # row dropped it -- a frozen statement read a
+            # different shape than the preview it froze.
+            # Serve it cleaned like sibling money;
+            # garbage/absent reads zero.
+            "tip_amount": _clean_frozen_money(
+                getattr(line, "tip_amount", 0)),
+            "capture_status": _clean_choice(
+                getattr(line, "capture_status", ""),
+                _CAPTURE_STATUSES),
+            "commission_rate_applied": _clean_frozen_money(
+                getattr(line, "commission_rate_applied", 0)),
+            "net_payout": _clean_frozen_money(
+                getattr(line, "net_payout", 0)),
+            "currency": _clean_currency(
+                getattr(line, "currency", "")),
+            "status": _clean_choice(
+                getattr(line, "status", ""), _ORDER_STATUSES),
+            # D-01: frozen payment state ("" on snapshots issued before the
+            # column existed -- they keep serving without a payment marker).
+            "payment_status": payment_status,
+            "is_cod": payment_status == _PAYMENT_UNPAID,
+        })
+    return rows
 
 def issue_statement(profile, year, month, *, issued_by, reissue=False, reason=""):
     """Freeze the (year, month) statement as a persistent snapshot.
@@ -629,7 +1145,26 @@ def issue_statement(profile, year, month, *, issued_by, reissue=False, reason=""
     one CommissionStatementLine per order row, so GET (JSON and PDF) after
     issue is served entirely from frozen data.
     """
-    reason = (reason or "").strip()
+    # Next130 C: a garbage issued_by reads unconfigured
+    # (None) and a garbage reissue reason refuses instead
+    # of str()-coercing into the frozen snapshot.
+    if isinstance(issued_by, bool) \
+            or not isinstance(issued_by, int) \
+            or not 1 <= issued_by <= 10 ** 18:
+        issued_by = None
+    if reason is None:
+        reason = ""
+    if not isinstance(reason, str) \
+            or len(reason.strip()) > 500 \
+            or any((ord(_c) < 32 and _c not in "\n\t")
+                   or 127 <= ord(_c) <= 159
+                   or ord(_c) == 0x200b
+                   or 0x2028 <= ord(_c) <= 0x202e
+                   or 0x2060 <= ord(_c) <= 0x2069
+                   or ord(_c) == 0xfeff for _c in reason):
+        raise StatementReissueReasonRequired(
+            "A plain reissue reason is required.")
+    reason = reason.strip()
     with transaction.atomic():
         existing = (
             CommissionStatement.objects
@@ -676,13 +1211,25 @@ def issue_statement(profile, year, month, *, issued_by, reissue=False, reason=""
         for idx, (order_id, row) in enumerate(
             zip(computed["order_ids"], computed["orders_data"])
         ):
+            if isinstance(order_id, bool) \
+                    or not isinstance(order_id, int) \
+                    or not 1 <= order_id <= 10 ** 18:
+                raise StatementRowUnfreezable(
+                    "A statement row has no plain order id.")
+            try:
+                _row_created = _dt.fromisoformat(
+                    row["created_at"])
+            except (TypeError, ValueError):
+                raise StatementRowUnfreezable(
+                    "A statement row has no plain "
+                    "created_at.") from None
             lines.append(
                 CommissionStatementLine(
                     statement=stmt,
                     order_id=order_id,
                     sort_order=idx,
                     order_number=row["order_number"],
-                    created_at=_dt.fromisoformat(row["created_at"]),
+                    created_at=_row_created,
                     customer_name=row["customer_name"],
                     total=_stmt_money(row["total"]),
                     delivery_fee=_stmt_money(row["delivery_fee"]),
@@ -724,64 +1271,131 @@ def find_statement_drift():
     )
     if not lines:
         return []
-    order_ids = [line.order_id for line in lines]
+    # Next132 C fresh (next131 residual lead): frozen line
+    # order_id read shape in drift -- the served order_id
+    # was cleaned (next129) but matching used the raw
+    # value, so a bool/float order_id collided with real
+    # order 1 in the cancelled/live sets and an unhashable
+    # order_id crashed the check. Matching is exact-type
+    # (the next129 bool-matches-bool identity pin kept);
+    # garbage identity never matches a real order, and
+    # only plain ids reach the DB query.
+    def _drift_key(value):
+        if isinstance(value, bool):
+            return ("bool", value)
+        if isinstance(value, int):
+            return ("int", value) \
+                if 1 <= value <= 10 ** 18 else None
+        if isinstance(value, (float, str)):
+            return (type(value).__name__, value)
+        return None
+
+    order_ids = [
+        _oid for _oid in (
+            getattr(line, "order_id", None)
+            for line in lines)
+        if isinstance(_oid, int)
+        and not isinstance(_oid, bool)
+        and 1 <= _oid <= 10 ** 18]
     # Resolve Order through the module seam (never import it here — circular).
     _Order = _order_model()
-    cancelled_ids = set(
-        _Order.objects.filter(
-            id__in=order_ids, status=_Order.Status.CANCELLED
-        ).values_list("id", flat=True)
-    )
+    cancelled_ids = {
+        _key for _key in (
+            _drift_key(_cid) for _cid in
+            _Order.objects.filter(
+                id__in=order_ids,
+                status=_Order.Status.CANCELLED
+            ).values_list("id", flat=True))
+        if _key is not None}
     # R9-06: live figures for the amount comparison (one query for all lines).
-    live_by_id = {
-        _row["id"]: _row
-        for _row in _Order.objects.filter(id__in=order_ids).values(
-            "id", "status", "total", "commission_amount"
-        )
-    }
+    live_by_id = {}
+    for _row in _Order.objects.filter(
+            id__in=order_ids).values(
+            "id", "status", "total", "commission_amount"):
+        if not isinstance(_row, dict):
+            continue
+        _key = _drift_key(_row.get("id"))
+        if _key is not None:
+            live_by_id[_key] = _row
     drifted = []
     for line in lines:
+        # Next129 C fresh (next128 residual lead): drift
+        # identity beyond order_number was served verbatim
+        # (garbage ids/year/month/revision/status) and a
+        # garbage frozen/live amount crashed the Decimal
+        # comparison. Stored garbage reads unconfigured;
+        # an unreadable amount flags as drift, never crashes.
+        _stmt = getattr(line, "statement", None)
+        # Next133 C fresh (next132 residual lead): the
+        # served statement_id came from the line alone, so
+        # a line whose statement_id mismatched its
+        # statement identity flagged under the wrong
+        # statement. A mismatched/garbage identity reads
+        # unconfigured (0); the drift flag itself and the
+        # next129/132 identity pins stay.
+        _line_stmt_id = _clean_id(
+            getattr(line, "statement_id", None))
+        _stmt_id = _clean_id(getattr(_stmt, "id", None))
         _base = {
-            "statement_id": line.statement_id,
-            "year": line.statement.year,
-            "month": line.statement.month,
-            "revision": line.statement.revision,
-            "order_number": line.order_number,
-            "order_id": line.order_id,
-            "frozen_status": line.status,
+            "statement_id": (
+                _line_stmt_id
+                if _line_stmt_id
+                and _line_stmt_id == _stmt_id else 0),
+            "year": _clean_id(
+                getattr(_stmt, "year", None), 2000, 2100),
+            "month": _clean_id(getattr(_stmt, "month", None), 1, 12),
+            "revision": _clean_id(getattr(_stmt, "revision", None)),
+            "order_number": _clean_order_number(
+                getattr(line, "order_number", "")),
+            "order_id": _clean_id(
+                getattr(line, "order_id", None)),
+            "frozen_status": _clean_choice(
+                getattr(line, "status", ""),
+                _ORDER_STATUSES),
         }
-        if line.order_id in cancelled_ids:
+        _line_key = _drift_key(
+            getattr(line, "order_id", None))
+        if _line_key is not None \
+                and _line_key in cancelled_ids:
             drifted.append({
                 **_base,
                 "reason": "cancelled",
                 "current_status": "cancelled",
             })
             continue
-        _live = live_by_id.get(line.order_id)
+        _live = live_by_id.get(_line_key) \
+            if _line_key is not None else None
         if _live is None:
             continue
-        _live_commission = _live.get("commission_amount")
-        _live_total = _live.get("total")
-        _frozen_commission = getattr(line, "commission_amount", None)
-        _frozen_total = getattr(line, "total", None)
-        # Heavy53 B fresh: Decimal(str(...)) equality let respelled
-        # live/frozen text mask drift; an unreadable stored figure
-        # is itself drift to flag, never a match.
+        _live_commission = _decimal_or_none(
+            _live.get("commission_amount"))
+        _live_total = _decimal_or_none(_live.get("total"))
+        _frozen_commission = _decimal_or_none(
+            getattr(line, "commission_amount", None))
+        _frozen_total = _decimal_or_none(
+            getattr(line, "total", None))
+        # Union (combined integrator): next presence rule
+        # (either side present) + heavy53 strict compare --
+        # respelled/unreadable stored text is itself drift,
+        # never a match via Decimal(str(...)) equality.
         _commission_drifted = (
-            _live_commission is not None
-            and _frozen_commission is not None
-            and _stmt_money_opt(_live_commission)
-            != _stmt_money_opt(_frozen_commission)
+            (_live.get("commission_amount") is not None
+             or getattr(line, "commission_amount", None)
+             is not None)
+            and _stmt_money_opt(_live.get("commission_amount"))
+            != _stmt_money_opt(
+                getattr(line, "commission_amount", None))
         )
         # The total comparison only applies while the order is still COMPLETED:
         # a live (not yet completed) order's total is expected to move.
-        _live_status = str(_live.get("status") or "")
+        _live_status = _clean_choice(
+            _live.get("status"), _ORDER_STATUSES)
         _total_drifted = (
-            _live_total is not None
-            and _frozen_total is not None
+            (_live.get("total") is not None
+             or getattr(line, "total", None) is not None)
             and _live_status == str(_Order.Status.COMPLETED)
-            and _stmt_money_opt(_live_total)
-            != _stmt_money_opt(_frozen_total)
+            and _stmt_money_opt(_live.get("total"))
+            != _stmt_money_opt(getattr(line, "total", None))
         )
         if not (_commission_drifted or _total_drifted):
             continue
@@ -791,9 +1405,17 @@ def find_statement_drift():
                 "commission_changed" if _commission_drifted else "total_changed"
             ),
             "current_status": _live_status,
-            "frozen_commission_amount": str(_frozen_commission),
-            "current_commission_amount": str(_live_commission),
-            "frozen_total": str(_frozen_total),
-            "current_total": str(_live_total),
+            "frozen_commission_amount": (
+                str(_frozen_commission)
+                if _frozen_commission is not None else ""),
+            "current_commission_amount": (
+                str(_live_commission)
+                if _live_commission is not None else ""),
+            "frozen_total": (
+                str(_frozen_total)
+                if _frozen_total is not None else ""),
+            "current_total": (
+                str(_live_total)
+                if _live_total is not None else ""),
         })
     return drifted

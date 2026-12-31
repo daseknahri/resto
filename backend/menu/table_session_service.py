@@ -605,9 +605,18 @@ def reject_round(order, *, waiter_user_id, reason="", tenant_id=None):
 
 # -------------------------------------------------------------------- split
 def _paid_item_ids(session):
+    # Next137 A fresh (next136 residual lead): garbage
+    # paid_item_ids crashed int() or locked a real item
+    # ("11"/True). Plain item ids only lock.
     ids = set()
     for p in session.payments.all():
-        ids.update(int(i) for i in (p.paid_item_ids or []))
+        raw = getattr(p, "paid_item_ids", None)
+        if not isinstance(raw, (list, tuple)):
+            continue
+        for i in raw:
+            plain = _plain_session_id(i)
+            if plain:
+                ids.add(plain)
     return ids
 
 
@@ -615,7 +624,11 @@ def _billable_items(rounds):
     items = []
     for r in rounds:
         for it in r.items.all():
-            if it.is_voided or it.is_comped:
+            # Next137 A: a garbage void/comp flag ("yes"/1)
+            # excluded a billable item; exact True only,
+            # the served-item rule (next136).
+            if getattr(it, "is_voided", None) is True \
+                    or getattr(it, "is_comped", None) is True:
                 continue
             items.append(it)
     return items
@@ -633,8 +646,10 @@ def _split_basis(session, mode, balance):
     double-counting other-mode tenders, which slicing the original total
     would re-charge."""
     already = sum(
-        (_money(p.amount) for p in session.payments.all()
-         if p.split_mode == mode),
+        (_plain_session_money_decimal(
+            getattr(p, "amount", None))
+         for p in session.payments.all()
+         if getattr(p, "split_mode", None) == mode),
         Decimal("0"),
     )
     return _money(balance + already)
@@ -656,13 +671,19 @@ def _split_remaining(session, mode, shares):
     paid_by_key = {}
     pool = Decimal("0")
     for pay in session.payments.all():
-        if pay.split_mode != mode:
+        if getattr(pay, "split_mode", None) != mode:
             continue
-        amt = _money(pay.amount)
+        # Next137 A: garbage split amount/key counted or
+        # crashed; plain money only, a garbage key reads
+        # unkeyed (the legacy excess lane).
+        amt = _plain_session_money_decimal(
+            getattr(pay, "amount", None))
         pool += amt
-        if pay.split_key:
-            paid_by_key[pay.split_key] = (
-                paid_by_key.get(pay.split_key, Decimal("0")) + amt)
+        _key = _plain_session_text(
+            getattr(pay, "split_key", ""), 80)
+        if _key:
+            paid_by_key[_key] = (
+                paid_by_key.get(_key, Decimal("0")) + amt)
     allocated = {}
     excess = Decimal("0")
     for key, amount in shares:
@@ -723,7 +744,7 @@ def _allocate_cents(basis, weights):
 def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
     """Server-computed split shares. Amounts are never trusted from client."""
     b = bill(session)
-    balance = b["balance"]
+    balance = _plain_session_money_decimal(b["balance"])
     items = _billable_items(b["billable_rounds"])
     paid_items = _paid_item_ids(session)
 
@@ -751,7 +772,16 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
     if mode == "seat":
         seat_totals = {}
         for it in items:
-            seat_totals[it.seat or 0] = seat_totals.get(it.seat or 0, Decimal("0")) + _money(it.subtotal)
+            # Next137 A: garbage seat crashed sorting /
+            # invented a seat and garbage subtotal counted
+            # or crashed; plain seat (garbage reads shared
+            # seat 0) and plain money only.
+            _seat = _plain_session_count(
+                getattr(it, "seat", None))
+            seat_totals[_seat] = seat_totals.get(
+                _seat, Decimal("0")) + \
+                _plain_session_money_decimal(
+                    getattr(it, "subtotal", None))
         numbered = sorted(s for s in seat_totals if s > 0)
         shared = seat_totals.pop(0, Decimal("0"))
         if numbered and shared:
@@ -802,7 +832,10 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
             wanted.append(iid)
         if not wanted:
             raise SessionError("bad_item_ids", "Pick at least one item.", 400)
-        by_id = {it.id: it for it in items}
+        by_id = {
+            _plain_session_id(getattr(it, "id", None)): it
+            for it in items
+            if _plain_session_id(getattr(it, "id", None))}
         rows, raw_total = [], Decimal("0")
         for iid in wanted:
             it = by_id.get(iid)
@@ -810,15 +843,29 @@ def split_preview(session, mode, *, seats=None, item_ids=None, shares=None):
                 raise SessionError("item_not_found", f"Item {iid} is not on this bill.", 400)
             if iid in paid_items:
                 raise SessionError("item_already_paid", f"Item {iid} is already paid.")
-            rows.append({"id": it.id, "dish_name": it.dish_name,
-                         "qty": it.qty, "amount": str(_money(it.subtotal))})
-            raw_total += _money(it.subtotal)
+            # Next137 A: item row served stored identity
+            # verbatim; plain write shape only.
+            rows.append({
+                "id": _plain_session_id(it.id),
+                "dish_name": _plain_session_text(
+                    getattr(it, "dish_name", ""), 200),
+                "qty": _plain_session_qty(
+                    getattr(it, "qty", None)),
+                "amount": _plain_session_money(
+                    getattr(it, "subtotal", None))})
+            raw_total += _plain_session_money_decimal(
+                getattr(it, "subtotal", None))
         # Item subtotals are pre-promo/tip: scale by bill-total/food-total
         # so item picks sum to what the table actually owes.
-        food_total = sum((_money(it.subtotal) for it in items), Decimal("0"))
+        food_total = sum(
+            (_plain_session_money_decimal(
+                getattr(it, "subtotal", None))
+             for it in items), Decimal("0"))
         amount = raw_total
-        if food_total > 0 and b["total"] != food_total:
-            amount = (raw_total * b["total"] / food_total).quantize(
+        _bill_total = _plain_session_money_decimal(
+            b["total"])
+        if food_total > 0 and _bill_total != food_total:
+            amount = (raw_total * _bill_total / food_total).quantize(
                 CENT, rounding=ROUND_HALF_UP)
         # Picking every still-unpaid item settles the exact remaining
         # balance (harden23-B): per-pick rounding otherwise strands a
@@ -1493,19 +1540,174 @@ def move_session(session, new_table):
     return session
 
 
+# Next133 A fresh (next132 residual lead): the session
+# payloads served the stored table slug/label verbatim.
+# Plain write shape only; garbage reads unconfigured ("").
+def _plain_table_slug(value):
+    import re as _re_slug
+
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 55 \
+            or not _re_slug.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", value):
+        return ""
+    return value
+
+
+def _bad_table_text(value):
+    return any(
+        ord(_c) < 32 or 127 <= ord(_c) <= 159
+        or ord(_c) == 0x200b
+        or 0x2028 <= ord(_c) <= 0x202e
+        or 0x2060 <= ord(_c) <= 0x2069
+        or ord(_c) == 0xfeff
+        for _c in value)
+
+
+def _plain_table_label(value):
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 40 \
+            or value != value.strip() \
+            or _bad_table_text(value):
+        return ""
+    return value
+
+
+# Next135 A fresh (next134 residual lead): the session
+# payload head/participants served stored identity
+# verbatim and crashed on a garbage created_at. Plain
+# write shape only; garbage reads unconfigured ("", 0,
+# None unassigned), an empty guest label / seat 0 /
+# covers 0 keep their shapes.
+def _plain_session_id(value):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not 1 <= value <= 10 ** 18:
+        return 0
+    return value
+
+
+def _plain_session_count(value, low=0):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not low <= value <= 10000:
+        return 0
+    return value
+
+
+def _plain_guest_label(value):
+    if not isinstance(value, str) \
+            or not 0 <= len(value) <= 40 \
+            or value != value.strip() \
+            or _bad_table_text(value):
+        return ""
+    return value
+
+
+# Next136 A fresh (next135 residual lead): the session
+# rounds/payments/items and the guest-round payload still
+# served stored values verbatim (garbage ids/enums/text/
+# bools/money, a garbage payment created_at crashed).
+# Plain write shape only; garbage reads unconfigured
+# ("", 0, False, None, "0.00"), empty label/seat 0/
+# round 0 kept.
+def _plain_session_text(value, max_len):
+    if not isinstance(value, str) \
+            or len(value) > max_len \
+            or value != value.strip() \
+            or _bad_table_text(value):
+        return ""
+    return value
+
+
+def _plain_session_choice(value, allowed):
+    return value if value in allowed else ""
+
+
+def _plain_session_money_decimal(value):
+    if isinstance(value, bool) or value is None:
+        return Decimal("0.00")
+    if isinstance(value, Decimal):
+        amount = value
+    elif isinstance(value, (int, float)):
+        import math as _math_session_money
+
+        if isinstance(value, float) and not \
+                _math_session_money.isfinite(value):
+            return Decimal("0.00")
+        amount = Decimal(str(value))
+    else:
+        return Decimal("0.00")
+    if not amount.is_finite() or abs(amount) > 10 ** 15:
+        return Decimal("0.00")
+    return amount.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _plain_session_money(value):
+    return str(_plain_session_money_decimal(value))
+
+
+def _plain_session_qty(value):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not 0 <= value <= 10 ** 6:
+        return 0
+    return value
+
+
+def _served_session_item(it):
+    course = getattr(it, "course", None)
+    return {
+        "id": _plain_session_id(getattr(it, "id", None)),
+        "dish_name": _plain_session_text(
+            getattr(it, "dish_name", ""), 200),
+        "qty": _plain_session_qty(getattr(it, "qty", None)),
+        "seat": _plain_session_count(
+            getattr(it, "seat", None)),
+        "station": _plain_session_text(
+            getattr(it, "station", ""), 40),
+        "course": course if isinstance(course, int)
+        and not isinstance(course, bool)
+        and 0 <= course <= 4 else 0,
+        "is_ready": getattr(it, "is_ready", None) is True,
+        "is_voided": getattr(it, "is_voided", None) is True,
+        "is_comped": getattr(it, "is_comped", None) is True,
+        "amount": _plain_session_money(
+            getattr(it, "subtotal", None)),
+    }
+
+
 def session_payload(session, *, include_rounds=True):
+    from datetime import datetime as _datetime_session
+
     b = bill(session)
+    _table_id = _plain_session_id(session.table_id)
+    _assigned = _plain_session_id(
+        session.assigned_waiter_user_id)
     data = {
-        "id": session.pk,
-        "table_id": session.table_id,
-        "table_label": session.display_name,
-        "table_slug": session.table.slug if session.table_id else "",
-        "status": session.status,
-        "covers": session.covers,
-        "assigned_waiter_user_id": session.assigned_waiter_user_id,
-        "waiter_verified": session.waiter_verified_at is not None,
-        "version": session.version,
-        "opened_at": session.created_at.isoformat() if session.created_at else None,
+        "id": _plain_session_id(session.pk),
+        "table_id": _table_id,
+        "table_label": _plain_table_label(
+            session.display_name),
+        "table_slug": _plain_table_slug(
+            session.table.slug)
+        if _table_id else "",
+        "status": session.status if session.status in (
+            "open", "dining", "billing", "paid",
+            "dirty", "closed", "merged") else "",
+        "covers": _plain_session_count(session.covers),
+        "assigned_waiter_user_id": (
+            _assigned if _assigned else None),
+        "waiter_verified": isinstance(
+            session.waiter_verified_at,
+            _datetime_session),
+        "version": _plain_session_count(
+            session.version, low=1),
+        "opened_at": (
+            session.created_at.isoformat()
+            if isinstance(session.created_at,
+                          _datetime_session)
+            else None),
         "bill": {
             "total": str(b["total"]), "paid": str(b["paid"]),
             "balance": str(b["balance"]),
@@ -1513,39 +1715,74 @@ def session_payload(session, *, include_rounds=True):
             "pending_rounds": len(b["pending_rounds"]),
         },
         "participants": [
-            {"label": p.guest_label, "signed": bool(p.customer_id), "seat": p.seat}
+            {"label": _plain_guest_label(p.guest_label),
+             "signed": bool(
+                 _plain_session_id(p.customer_id)),
+             "seat": _plain_session_count(p.seat)}
             for p in session.participants.all()
         ],
     }
     if include_rounds:
-        data["rounds"] = [
-            {
-                "order_id": r.pk, "order_number": r.order_number,
-                "round_number": r.round_number, "status": r.status,
-                "confirm_state": r.confirm_state,
-                "participant_label": r.participant_label,
-                "signed": bool(r.customer_id),
-                "total": str(_money(r.total)),
-                "paid": str(b["collected_by_round"].get(
-                    r.pk, round_collected(r))),
-                "payment_status": r.payment_status,
-                "stations": sorted({it.station for it in r.items.all() if it.station}),
+        def _served_round(r):
+            items = list(r.items.all())
+            order_id = _plain_session_id(r.pk)
+            collected = b["collected_by_round"]
+            try:
+                paid = collected.get(r.pk)
+            except TypeError:
+                paid = None
+            if paid is None:
+                paid = collected.get(order_id, 0)
+            return {
+                "order_id": order_id,
+                "order_number": _plain_session_text(
+                    r.order_number, 20),
+                "round_number": _plain_session_count(
+                    r.round_number),
+                "status": _plain_session_choice(
+                    r.status,
+                    ("scheduled", "pending", "confirmed",
+                     "preparing", "ready",
+                     "out_for_delivery", "completed",
+                     "cancelled")),
+                "confirm_state": _plain_session_choice(
+                    r.confirm_state,
+                    ("none", "pending_confirm",
+                     "confirmed", "rejected")),
+                "participant_label": _plain_guest_label(
+                    r.participant_label),
+                "signed": bool(_plain_session_id(
+                    r.customer_id)),
+                "total": _plain_session_money(r.total),
+                "paid": _plain_session_money(paid),
+                "payment_status": _plain_session_choice(
+                    r.payment_status, ("paid", "unpaid")),
+                "stations": sorted({
+                    _plain_session_text(it.station, 40)
+                    for it in items
+                    if _plain_session_text(it.station, 40)}),
                 "items": [
-                    {"id": it.id, "dish_name": it.dish_name, "qty": it.qty,
-                     "seat": it.seat, "station": it.station,
-                     "course": it.course, "is_ready": it.is_ready,
-                     "is_voided": it.is_voided, "is_comped": it.is_comped,
-                     "amount": str(_money(it.subtotal))}
-                    for it in r.items.all()
-                ],
+                    _served_session_item(it) for it in items],
             }
-            for r in b["rounds"]
-        ]
+
+        data["rounds"] = [
+            _served_round(r) for r in b["rounds"]]
         data["payments"] = [
-            {"id": p.pk, "method": p.method, "amount": str(_money(p.amount)),
-             "split_mode": p.split_mode, "split_key": p.split_key,
-             "recorded_by_name": p.recorded_by_name,
-             "created_at": p.created_at.isoformat() if p.created_at else None}
+            {"id": _plain_session_id(p.pk),
+             "method": _plain_session_choice(
+                 p.method, ("wallet", "cash", "card")),
+             "amount": _plain_session_money(p.amount),
+             "split_mode": _plain_session_choice(
+                 p.split_mode,
+                 ("full", "seat", "item", "equal")),
+             "split_key": _plain_session_text(
+                 p.split_key, 80),
+             "recorded_by_name": _plain_session_text(
+                 p.recorded_by_name, 80),
+             "created_at": (
+                 p.created_at.isoformat()
+                 if isinstance(p.created_at, _datetime_session)
+                 else None)}
             for p in session.payments.all()
         ]
     return data
@@ -1595,9 +1832,13 @@ def guest_session_payload(session, participant):
     from .models import Order
 
     b = bill(session)
-    seat = participant.seat or 0
-    label = participant.guest_label or ""
-    customer_id = participant.customer_id
+    # Next136 A fresh: guest matching/served identity
+    # cleans like the staff payload; a garbage label/seat/
+    # customer id never matches or serves verbatim.
+    seat = _plain_session_count(participant.seat)
+    label = _plain_guest_label(participant.guest_label)
+    customer_id = _plain_session_id(
+        participant.customer_id) or None
 
     def _own_round(r):
         if customer_id and r.customer_id == customer_id:
@@ -1607,7 +1848,9 @@ def guest_session_payload(session, participant):
     def _own_items(r):
         items = list(r.items.all())
         if seat:
-            return [it for it in items if (it.seat or 0) in (0, seat)]
+            return [it for it in items
+                    if _plain_session_count(it.seat)
+                    in (0, seat)]
         return items
 
     rounds_out = []
@@ -1619,30 +1862,40 @@ def guest_session_payload(session, participant):
         if not own and seat:
             # Staff-entered round: surface only this seat's items,
             # never the round total or other seats' items.
-            items = [it for it in items if (it.seat or 0) == seat]
+            items = [it for it in items
+                     if _plain_session_count(it.seat) == seat]
             if not items:
                 continue
         elif not own:
             continue
-        shown_total = sum((_money(it.subtotal) for it in items), Decimal("0"))
+        shown_total = sum(
+            (_plain_session_money_decimal(it.subtotal)
+             for it in items), Decimal("0"))
         pending = r.confirm_state == Order.ConfirmState.PENDING_CONFIRM
         if pending:
             own_pending_total += shown_total
         else:
-            own_billable_total += _money(r.total) if own and not seat else shown_total
+            own_billable_total += (
+                _plain_session_money_decimal(r.total)
+                if own and not seat else shown_total)
         rounds_out.append({
-            "order_id": r.pk, "order_number": r.order_number,
-            "round_number": r.round_number, "status": r.status,
-            "confirm_state": r.confirm_state,
-            "total": str(_money(shown_total)),
+            "order_id": _plain_session_id(r.pk),
+            "order_number": _plain_session_text(
+                r.order_number, 20),
+            "round_number": _plain_session_count(
+                r.round_number),
+            "status": _plain_session_choice(
+                r.status,
+                ("scheduled", "pending", "confirmed",
+                 "preparing", "ready", "out_for_delivery",
+                 "completed", "cancelled")),
+            "confirm_state": _plain_session_choice(
+                r.confirm_state,
+                ("none", "pending_confirm", "confirmed",
+                 "rejected")),
+            "total": _plain_session_money(shown_total),
             "items": [
-                {"id": it.id, "dish_name": it.dish_name, "qty": it.qty,
-                 "seat": it.seat, "station": it.station,
-                 "course": it.course, "is_ready": it.is_ready,
-                 "is_voided": it.is_voided, "is_comped": it.is_comped,
-                 "amount": str(_money(it.subtotal))}
-                for it in items
-            ],
+                _served_session_item(it) for it in items],
         })
 
     own_share = own_billable_total
@@ -1656,13 +1909,25 @@ def guest_session_payload(session, participant):
         except SessionError:
             pass
 
+    _guest_status = _plain_session_choice(
+        session.status,
+        ("open", "dining", "billing", "paid", "dirty",
+         "closed", "merged"))
+    try:
+        _participant_count = _plain_session_count(
+            session.participants.count())
+    except Exception:
+        _participant_count = 0
     return {
-        "id": session.pk,
-        "table_label": session.display_name,
-        "table_slug": session.table.slug if session.table_id else "",
-        "status": session.status,
-        "floor_state": session.status,
-        "participant_count": session.participants.count(),
+        "id": _plain_session_id(session.pk),
+        "table_label": _plain_table_label(
+            session.display_name),
+        "table_slug": _plain_table_slug(
+            session.table.slug)
+        if _plain_session_id(session.table_id) else "",
+        "status": _guest_status,
+        "floor_state": _guest_status,
+        "participant_count": _participant_count,
         "own": {
             "label": label, "seat": seat,
             "signed": bool(customer_id),

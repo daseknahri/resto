@@ -242,22 +242,59 @@ def issue_activation(tenant, user, phone: str = ""):
 
 def _hostname_of(value: str) -> str:
     """Lower-cased hostname of a URL or bare host ("" when there is none)."""
-    raw = (value or "").strip()
+    if not isinstance(value, str):
+        return ""
+    raw = value.strip()
     if not raw:
         return ""
     parsed = urlparse(raw if "://" in raw else f"https://{raw}")
     return (parsed.hostname or "").strip().lower().strip(".")
 
 
+def _plain_domain_suffix(value) -> str:
+    """Normalized plain dotted ASCII labels, or "".
+
+    Next128 A fresh (next127 residual lead): the
+    configured fallback judged nothing -- a garbage
+    TENANT_DOMAIN_SUFFIX (spaces, underscore, scheme/
+    path/@, control/invisible, non-ASCII, trailing/
+    double dots, garbage port, overlong, non-text) was
+    returned verbatim, so an empty explicit suffix
+    provisioned at a garbage address. Garbage reads
+    unconfigured; strip/lower, the single leading dot
+    and a valid port strip keep their pins (the
+    explicit-suffix shape, next127 A).
+    """
+    if not isinstance(value, str):
+        return ""
+    raw = value.strip().lower()
+    if raw.startswith("."):
+        raw = raw[1:]
+    if ":" in raw:
+        raw, _port = raw.rsplit(":", 1)
+        if not (_port.isascii() and _port.isdigit()
+                and 1 <= int(_port) <= 65535):
+            return ""
+    import re as _re_plain_suffix
+
+    if len(raw) > 253 or not _re_plain_suffix.fullmatch(
+            r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+            r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*",
+            raw):
+        return ""
+    return raw
+
+
 def _default_domain_suffix() -> str:
-    configured_suffix = (getattr(settings, "TENANT_DOMAIN_SUFFIX", "") or "").strip().lower().lstrip(".")
+    configured_suffix = _plain_domain_suffix(
+        getattr(settings, "TENANT_DOMAIN_SUFFIX", ""))
     if configured_suffix:
         return configured_suffix
 
     host = _hostname_of(getattr(settings, "PUBLIC_MENU_BASE_URL", "") or "")
     if host.startswith("www."):
         host = host[4:]
-    return host or "localhost"
+    return _plain_domain_suffix(host) or "localhost"
 
 
 def _is_local_suffix(value: str) -> bool:
@@ -272,11 +309,38 @@ def normalize_domain_suffix(domain_suffix: str | None) -> str:
     if domain_suffix is not None and not isinstance(domain_suffix, str):
         raise ValueError("domain_suffix must be text.")
     fallback = _default_domain_suffix()
-    raw = (domain_suffix or "").strip().lower().lstrip(".")
+    raw = (domain_suffix or "").strip().lower()
+    if raw.startswith("."):
+        raw = raw[1:]
     if ":" in raw:
-        raw = raw.split(":", 1)[0]
+        raw, _port = raw.rsplit(":", 1)
+        # Next127 A fresh (next126 residual lead): the port
+        # split accepted any garbage after the colon
+        # ("example.com:abc" provisioned at example.com).
+        if not (_port.isascii() and _port.isdigit()
+                and 1 <= int(_port) <= 65535):
+            raise ValueError(
+                "domain_suffix must be a plain domain suffix.")
     if not raw:
         return fallback
+    # Next127 A fresh (next126 residual lead): an explicit
+    # suffix judged type only -- spaces, underscores, edge
+    # hyphens, consecutive/trailing/double-leading dots,
+    # scheme/path/@, control/invisible or non-ASCII text
+    # and overlong labels provisioned a tenant Domain at
+    # an address nobody asked for (U+202E reverses the
+    # ledger identity, NUL crashes the row create).
+    # Plain dotted ASCII labels only; strip/lower, the
+    # single leading dot, a valid port strip, single-label
+    # and localhost/empty fallback pins kept.
+    import re as _re_suffix
+
+    if len(raw) > 253 or not _re_suffix.fullmatch(
+            r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+            r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*",
+            raw):
+        raise ValueError(
+            "domain_suffix must be a plain domain suffix.")
 
     if _is_local_suffix(raw) and not _is_local_suffix(fallback):
         return fallback
@@ -295,10 +359,17 @@ def is_reserved_slug(slug: str) -> bool:
 
 def _platform_hosts() -> set[str]:
     """Hosts the platform itself serves — a tenant Domain must never equal one of them."""
-    hosts = {_hostname_of(host) for host in (getattr(settings, "PUBLIC_SCHEMA_HOSTS", None) or [])}
-    hosts.add(_hostname_of(getattr(settings, "BRAND_DOMAIN", "") or ""))
-    hosts.add(_hostname_of(getattr(settings, "PUBLIC_MENU_BASE_URL", "") or ""))
-    hosts.discard("")
+    # Next129 A: garbage configured hosts (incl. a bare-
+    # string PUBLIC_SCHEMA_HOSTS iterated as characters and
+    # userinfo URLs) read unconfigured, never platform hosts.
+    from config.brand import plain_configured_host, plain_configured_hosts
+
+    hosts = plain_configured_hosts(
+        getattr(settings, "PUBLIC_SCHEMA_HOSTS", None))
+    for _setting in ("BRAND_DOMAIN", "PUBLIC_MENU_BASE_URL"):
+        host = plain_configured_host(getattr(settings, _setting, ""))
+        if host:
+            hosts.add(host)
     return hosts
 
 

@@ -1804,13 +1804,123 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         cleaned = re.sub(r"-+", "-", cleaned).strip("-")
         return cleaned[:60] or fallback
 
+    def _plain_menu_base_url(self, value):
+        """Normalized plain QR base URL, or "" when garbage.
+
+        Next131 A fresh (next130 residual lead): the explicit/
+        configured base scheme/userinfo shape was unjudged --
+        a javascript:/data:/ftp: base, userinfo credentials,
+        a query/fragment, a garbage port/host/path or an
+        overlong base was encoded verbatim into printed QRs
+        (the host was checked only when an expected host
+        existed). Plain http(s) base only: plain host (no
+        userinfo, fake punycode or garbage IP-like host),
+        canonical port, plain path segments; scheme/host
+        normalize lower, a single trailing slash strips.
+        """
+        if not isinstance(value, str):
+            return ""
+        raw = value.strip()
+        if not raw or len(raw) > 512 or "://" not in raw:
+            return ""
+        if any(ord(_c) < 33 or 127 <= ord(_c) <= 159
+               or ord(_c) == 0x200b
+               or 0x2028 <= ord(_c) <= 0x202e
+               or 0x2060 <= ord(_c) <= 0x2069
+               or ord(_c) == 0xfeff or _c == "\\"
+               for _c in raw):
+            return ""
+        scheme, rest = raw.split("://", 1)
+        scheme = scheme.lower()
+        if scheme not in ("http", "https") \
+                or "?" in rest or "#" in rest:
+            return ""
+        authority, _slash, path = rest.partition("/")
+        if "@" in authority:
+            return ""
+        host = authority
+        port = ""
+        if ":" in authority:
+            host, port = authority.rsplit(":", 1)
+            if not (port.isascii() and port.isdigit()
+                    and str(int(port)) == port
+                    and 1 <= int(port) <= 65535):
+                return ""
+        from config.brand import plain_stored_host
+
+        host = plain_stored_host(host)
+        if not host:
+            return ""
+        _labels = host.split(".")
+        if all(_label.isdigit() for _label in _labels) \
+                and not (len(_labels) == 4 and all(
+                    str(int(_label)) == _label
+                    and int(_label) <= 255
+                    for _label in _labels)):
+            return ""
+        for _label in _labels:
+            if not _label.startswith("xn--"):
+                continue
+            try:
+                _decoded = _label.encode(
+                    "ascii").decode("idna")
+            except (UnicodeError, ValueError):
+                return ""
+            if not any(ord(_c) > 127 for _c in _decoded) \
+                    or _decoded.encode(
+                        "idna").decode("ascii") != _label:
+                return ""
+        segments = path.split("/") if path else []
+        if segments and segments[-1] == "":
+            segments = segments[:-1]
+        from urllib.parse import unquote as _unquote_base
+
+        for _segment in segments:
+            if not _segment or _segment in (".", "..") \
+                    or any(not (_c.isascii() and (
+                        _c.isalnum()
+                        or _c in "-._~%!$&'()*+,;=:@"))
+                        for _c in _segment) \
+                    or re.search(r"%(?![0-9A-Fa-f]{2})",
+                                 _segment):
+                return ""
+            _decoded_segment = _unquote_base(_segment)
+            if _decoded_segment in (".", "..") \
+                    or "/" in _decoded_segment \
+                    or "\\" in _decoded_segment or any(
+                        ord(_c) < 32
+                        or 127 <= ord(_c) <= 159
+                        or ord(_c) == 0x200b
+                        or 0x2028 <= ord(_c) <= 0x202e
+                        or 0x2060 <= ord(_c) <= 0x2069
+                        or ord(_c) == 0xfeff
+                        for _c in _decoded_segment):
+                return ""
+        base = f"{scheme}://{host}"
+        if port:
+            base = f"{base}:{port}"
+        if segments:
+            base = base + "/" + "/".join(segments)
+        return base
+
     def _public_menu_base_url(self, request):
-        explicit = str(request.query_params.get("menu_base_url", "") or "").strip().rstrip("/")
-        if explicit:
-            return explicit
-        configured = str(getattr(settings, "PUBLIC_MENU_BASE_URL", "") or "").strip().rstrip("/")
-        if configured:
-            return configured
+        explicit = request.query_params.get(
+            "menu_base_url", "")
+        if isinstance(explicit, str) and explicit.strip():
+            # Garbage explicit base reads "" and the caller
+            # refuses it 400 in _validate_menu_base_url.
+            return self._plain_menu_base_url(explicit)
+        if explicit not in ("", None) \
+                and not isinstance(explicit, str):
+            return ""
+        configured = getattr(
+            settings, "PUBLIC_MENU_BASE_URL", "")
+        plain_configured = self._plain_menu_base_url(
+            configured)
+        if plain_configured:
+            return plain_configured
+        # Garbage configured base reads unconfigured and
+        # falls through to the request host (next129/130 A).
         scheme = "https" if request.is_secure() else "http"
         host = request.get_host()
         if host.endswith(":8000") and (host.startswith("localhost") or host.endswith(".localhost:8000")):
@@ -1827,34 +1937,61 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         when nothing authoritative is configured (local dev / unit tests) — the
         caller then falls back to the request host, as before.
         """
+        # Next130 A: garbage stored primary domain / slug /
+        # configured suffix/public host reads unconfigured,
+        # never an expected QR host verbatim.
+        from config.brand import (
+            plain_configured_host, plain_stored_host)
+
         hosts = set()
         tenant = getattr(request, "tenant", None)
         if tenant is not None:
             try:
                 primary = tenant.domains.filter(is_primary=True).first()
-                if primary is not None and getattr(primary, "domain", ""):
-                    hosts.add(str(primary.domain).strip().lower())
+                host = plain_stored_host(
+                    getattr(primary, "domain", "")
+                    if primary is not None else "")
+                if host:
+                    hosts.add(host)
             except Exception:
                 pass
-            suffix = str(getattr(settings, "TENANT_DOMAIN_SUFFIX", "") or "").strip().lower()
-            slug = str(getattr(tenant, "slug", "") or "").strip().lower()
-            if suffix and slug:
+            suffix = plain_configured_host(
+                getattr(settings, "TENANT_DOMAIN_SUFFIX", ""))
+            slug = plain_stored_host(getattr(tenant, "slug", ""))
+            if suffix and slug and "." not in slug:
                 hosts.add(f"{slug}.{suffix}")
-        configured = str(getattr(settings, "PUBLIC_MENU_BASE_URL", "") or "").strip()
-        if configured:
-            host = urlparse(configured if "://" in configured else f"https://{configured}").hostname
-            if host:
-                hosts.add(host.lower())
+        # Next131 A: the configured expected host derives
+        # only from a plain base URL -- a garbage configured
+        # base (bare host, overlong path) reads unconfigured
+        # here too, never an expected host verbatim.
+        configured_base = self._plain_menu_base_url(
+            getattr(settings, "PUBLIC_MENU_BASE_URL", ""))
+        host = urlparse(configured_base).hostname \
+            if configured_base else ""
+        if host:
+            hosts.add(host)
         return hosts
 
     def _validate_menu_base_url(self, request, base_url):
         """QR-1: refuse a QR export whose base URL is not the tenant's public
         menu host. Returns a 400 Response, or None when the base is allowed
         (matches an expected host, or nothing authoritative is configured)."""
+        # Next131 A: the base shape judges even when no
+        # expected host is configured -- a garbage scheme/
+        # userinfo/query base never reaches a printed QR.
+        plain_base = self._plain_menu_base_url(base_url)
+        if not plain_base:
+            return Response(
+                {
+                    "detail": "The menu base URL is not a plain public menu address. Pass ?menu_base_url= with the restaurant's public menu address.",
+                    "code": "menu_base_url_invalid",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         expected = self._expected_menu_hosts(request)
         if not expected:
             return None
-        host = urlparse(base_url if "://" in base_url else f"https://{base_url}").hostname
+        host = urlparse(plain_base).hostname
         if host and host.lower() in expected:
             return None
         return Response(
@@ -1866,8 +2003,30 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    def _plain_table_slug(self, table):
+        """Stored table slug in plain write shape, else "".
+
+        Next132 A fresh (next131 residual lead): the stored
+        slug was served verbatim into the QR short URL, the
+        zip manifest and the printed PDF card -- a garbage
+        stored slug (../evil, a/b, a?x=1, control/bidi,
+        uppercase/respelled, overlong, non-text) encoded a
+        dead or forged link into printed QRs. Plain slug
+        only (the slugify write shape: lowercase alnum with
+        single -/_ separators, <=55); garbage reads
+        unconfigured, sound table pins kept.
+        """
+        slug = getattr(table, "slug", None)
+        if not isinstance(slug, str) \
+                or not 1 <= len(slug) <= 55 \
+                or not re.fullmatch(
+                    r"[a-z0-9]+(?:[-_][a-z0-9]+)*", slug):
+            return ""
+        return slug
+
     def _table_short_url(self, table, base_url):
-        return f"{base_url}/t/{table.slug}"
+        slug = self._plain_table_slug(table)
+        return f"{base_url}/t/{slug}" if slug else ""
 
     # R6-30: _table_full_url is gone — it built {base}/menu?table=<label>, a
     # URL no page ever honoured (nothing reads a ?table= query param, and the
@@ -1890,6 +2049,9 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         return output.getvalue()
 
     def _qr_pdf_bytes(self, rows, base_url, tenant_name):
+        # Next132 A: a garbage stored slug gets no card --
+        # its QR would encode a dead/forged link.
+        rows = [t for t in rows if self._plain_table_slug(t)]
         buffer = BytesIO()
         doc = canvas.Canvas(buffer, pagesize=A4)
         page_width, page_height = A4
@@ -1912,11 +2074,31 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             y = page_height - margin - ((row_idx + 1) * card_height) - (row_idx * gap_y)
 
             doc.roundRect(x, y, card_width, card_height, 6, stroke=1, fill=0)
+            # Next133 A fresh (next132 residual lead): the
+            # card str()-coerced and truncated a garbage
+            # label/tenant_name into print (123, "['x']",
+            # bidi spoof). Plain text only; garbage prints
+            # blank, sound text keeps layout truncation.
+            def _plain_print_text(value, cap):
+                if not isinstance(value, str) \
+                        or not 1 <= len(value) <= cap \
+                        or value != value.strip() \
+                        or any(
+                            ord(_c) < 32
+                            or 127 <= ord(_c) <= 159
+                            or ord(_c) == 0x200b
+                            or 0x2028 <= ord(_c) <= 0x202e
+                            or 0x2060 <= ord(_c) <= 0x2069
+                            or ord(_c) == 0xfeff
+                            for _c in value):
+                    return ""
+                return value
+
             doc.setFont("Helvetica-Bold", 9)
-            doc.drawString(x + 8, y + card_height - 16, str(tenant_name)[:42])
+            doc.drawString(x + 8, y + card_height - 16, _plain_print_text(tenant_name, 200)[:42])
 
             doc.setFont("Helvetica-Bold", 14)
-            doc.drawString(x + 8, y + card_height - 34, str(table.label)[:26])
+            doc.drawString(x + 8, y + card_height - 34, _plain_print_text(table.label, 40)[:26])
 
             short_url = self._table_short_url(table, base_url)
             qr_png = self._qr_png_bytes(short_url)
@@ -1938,6 +2120,13 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             # R9-17: an inactive table's code is dead — TableContextView 404s
             # it and the bulk export (R8-30) omits it. Refuse the single
             # download the same way instead of serving a printable dead code.
+            return Response(
+                {"detail": "Table link is unavailable.", "code": "table_unavailable"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if not self._plain_table_slug(table):
+            # Next132 A: a garbage stored slug is a dead
+            # code, refused like an inactive table.
             return Response(
                 {"detail": "Table link is unavailable.", "code": "table_unavailable"},
                 status=status.HTTP_404_NOT_FOUND,
@@ -1992,7 +2181,7 @@ class TableLinkViewSet(viewsets.ModelViewSet):
             # inventory (manifest only in the zip), not a code a guest
             # can scan. An all-inactive export yields an empty PDF;
             # the zip still carries the manifest.
-            pdf_bytes = self._qr_pdf_bytes(rows=[t for t in rows if t.is_active], base_url=base_url, tenant_name=tenant_name)
+            pdf_bytes = self._qr_pdf_bytes(rows=[t for t in rows if t.is_active and self._plain_table_slug(t)], base_url=base_url, tenant_name=tenant_name)
             filename = f"{tenant_slug}-qr-export.pdf"
             response = HttpResponse(pdf_bytes, content_type="application/pdf")
             response["Content-Disposition"] = f'attachment; filename="{filename}"'
@@ -2006,13 +2195,17 @@ class TableLinkViewSet(viewsets.ModelViewSet):
         zip_buffer = BytesIO()
         with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
             for table in rows:
+                # Next132 A: garbage stored slug reads
+                # unconfigured in the manifest too -- no
+                # slug, no URL, no QR PNG for it.
+                slug = self._plain_table_slug(table)
                 short_url = self._table_short_url(table, base_url)
-                csv_writer.writerow([_csv_safe(table.label), table.slug, short_url, "true" if table.is_active else "false"])
-                if not table.is_active:
+                csv_writer.writerow([_csv_safe(table.label), slug, short_url, "true" if table.is_active else "false"])
+                if not table.is_active or not slug:
                     # R8-30: manifest only — no QR PNG for an inactive
                     # table (its code would 404 at the table).
                     continue
-                qr_name = f"qr/{self._safe_filename_token(table.slug, fallback='table')}.png"
+                qr_name = f"qr/{self._safe_filename_token(slug, fallback='table')}.png"
                 archive.writestr(qr_name, self._qr_png_bytes(short_url))
 
             archive.writestr("manifest.csv", csv_buffer.getvalue())
@@ -3003,7 +3196,14 @@ class OwnerRepeatAnalyticsView(APIView):
 
 def _bad_view_text(value, multiline=False):
     """Next123 C fresh (next122 residual): menu view-side text
-    lanes never had the serializer control/invisible belt."""
+    lanes never had the serializer control/invisible belt.
+    Next124 C fresh (next123 residual lead): the rating/
+    clock/payment/append-item note lanes judged type/length
+    only and rating-reply/customer-notes crashed .strip()
+    on a non-string -- they refuse here too; multiline
+    comment/reply/customer-notes keep newline/tab, short
+    notes stay single-line, ZWNJ/ZWJ + LRM/RLM/ALM marks
+    and absent/null/empty-clear lanes unchanged."""
     if not isinstance(value, str):
         return False
     for _c in value:
@@ -3320,16 +3520,37 @@ class TableContextView(PublishAccessMixin, APIView):
             )
 
         table = TableLink.objects.filter(slug=slug, is_active=True).first()
-        if table is None:
+        # Next133 A fresh (next132 residual lead): a garbage
+        # stored slug/label was served verbatim here. A
+        # garbage slug is a dead code (the QR rule,
+        # next132) and 404s; a garbage label reads
+        # unconfigured.
+        _slug = getattr(table, "slug", None)
+        if table is None or not isinstance(_slug, str) \
+                or not 1 <= len(_slug) <= 55 \
+                or not re.fullmatch(
+                    r"[a-z0-9]+(?:[-_][a-z0-9]+)*", _slug):
             return Response(
                 {"detail": "Table link is unavailable.", "code": "table_unavailable"},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        _label = getattr(table, "label", None)
+        if not isinstance(_label, str) \
+                or not 1 <= len(_label) <= 40 \
+                or _label != _label.strip() \
+                or any(
+                    ord(_c) < 32 or 127 <= ord(_c) <= 159
+                    or ord(_c) == 0x200b
+                    or 0x2028 <= ord(_c) <= 0x202e
+                    or 0x2060 <= ord(_c) <= 0x2069
+                    or ord(_c) == 0xfeff
+                    for _c in _label):
+            _label = ""
 
         return Response(
             {
-                "slug": table.slug,
-                "label": table.label,
+                "slug": _slug,
+                "label": _label,
                 "is_active": table.is_active,
             },
             status=status.HTTP_200_OK,
@@ -7947,9 +8168,12 @@ class StaffOrderListView(APIView):
         except Exception:
             section_name_by_slug = None
         if section_name_by_slug is None:
-            section_name_by_slug = dict(
-                TableLink.objects.exclude(section__isnull=True).values_list("slug", "section__name")
-            )
+            section_name_by_slug = {
+                _slug: _plain_section_name(_name)
+                for _slug, _name in TableLink.objects
+                .exclude(section__isnull=True)
+                .values_list("slug", "section__name")
+            }
             try:
                 cache.set(_sn_cache_key, section_name_by_slug, 60)
             except Exception:
@@ -8958,7 +9182,8 @@ class StaffAppendOrderItemsView(APIView):
             _raw_note = entry.get("note")
             if _raw_note is not None and (
                     not isinstance(_raw_note, str)
-                    or len(_raw_note) > 120):
+                    or len(_raw_note) > 120
+                    or _bad_view_text(_raw_note)):
                 return Response({"detail": f"items[{idx}].note must be text of 120 characters or fewer.", "code": "invalid_items"},
                                 status=status.HTTP_400_BAD_REQUEST)
             note = _raw_note or ""
@@ -9445,7 +9670,8 @@ class StaffVoidOrderItemView(APIView):
         _raw_void_reason = request.data.get("reason")
         if _raw_void_reason is not None and (
                 not isinstance(_raw_void_reason, str)
-                or len(_raw_void_reason) > 120):
+                or len(_raw_void_reason) > 120
+                or _bad_view_text(_raw_void_reason)):
             return Response(
                 {"detail": "reason must be text of 120 "
                            "characters or fewer.",
@@ -10009,7 +10235,8 @@ class StaffCompOrderItemView(APIView):
         _raw_comp_reason = request.data.get("reason")
         if _raw_comp_reason is not None and (
                 not isinstance(_raw_comp_reason, str)
-                or len(_raw_comp_reason) > 300):
+                or len(_raw_comp_reason) > 300
+                or _bad_view_text(_raw_comp_reason)):
             return Response(
                 {"detail": "reason must be text of 300 "
                            "characters or fewer.",
@@ -10640,18 +10867,32 @@ class StaffTableListView(APIView):
         )
         # R10-06: today's reservations per table (best-effort -- {} on error).
         _reservations_by_table = _today_table_reservations(request)
-        data = [
-            {
-                "id": t.id,
-                "slug": t.slug,
-                "label": t.label,
-                "section": t.section.name if t.section_id else None,
-                "status": t.status,
-                "capacity": t.capacity,
-                "reservations": _reservations_by_table.get(t.slug, []),
-            }
-            for t in tables
-        ]
+        # Next134 A: stored picker identity served plain
+        # only (see _serialize_section helpers); a garbage
+        # slug carries no reservations under a blank slug.
+        data = []
+        for t in tables:
+            _slug = _plain_served_table_slug(
+                getattr(t, "slug", None))
+            data.append({
+                "id": _plain_served_id(
+                    getattr(t, "id", None)),
+                "slug": _slug,
+                "label": _plain_served_table_label(
+                    getattr(t, "label", None)),
+                "section": (
+                    _plain_section_name(
+                        getattr(t.section, "name", None))
+                    if getattr(t, "section_id", None)
+                    else None),
+                "status": _plain_served_table_status(
+                    getattr(t, "status", None)),
+                "capacity": _plain_served_capacity(
+                    getattr(t, "capacity", None)),
+                "reservations": (
+                    _reservations_by_table.get(_slug, [])
+                    if _slug else []),
+            })
         return Response(data)
 
 
@@ -11390,7 +11631,8 @@ class StaffClockInView(APIView):
         _raw_clock_note = request.data.get("note")
         if _raw_clock_note is not None and (
                 not isinstance(_raw_clock_note, str)
-                or len(_raw_clock_note.strip()) > 200):
+                or len(_raw_clock_note.strip()) > 200
+                or _bad_view_text(_raw_clock_note)):
             return Response(
                 {"detail": "note must be text of 200 "
                            "characters or fewer.",
@@ -11604,7 +11846,8 @@ class StaffOrderPaymentView(APIView):
         _raw_pay_note = request.data.get("note")
         if _raw_pay_note is not None and (
                 not isinstance(_raw_pay_note, str)
-                or len(_raw_pay_note) > 120):
+                or len(_raw_pay_note) > 120
+                or _bad_view_text(_raw_pay_note)):
             return Response(
                 {"detail": "note must be text of 120 "
                            "characters or fewer.",
@@ -13791,8 +14034,14 @@ class OwnerOrderListView(APIView):
                 for r in _tl_rows:
                     _waiters = [_name_map.get(uid, "") for uid in _servers_by_section.get(r["section_id"], [])]
                     section_by_slug[r["slug"]] = {
-                        "name": r["section__name"] or "",
-                        "waiters": [w for w in _waiters if w],
+                        "name": _plain_section_name(
+                            r["section__name"]),
+                        "waiters": [
+                            w for w in _waiters
+                            if isinstance(w, str) and w
+                            and len(w) <= 254
+                            and w == w.strip()
+                            and not _bad_view_text(w)],
                     }
         except Exception:
             section_by_slug = {}  # best-effort — never break the order list
@@ -14149,7 +14398,8 @@ class OwnerCustomerRatingView(APIView):
         _raw_rating_note = request.data.get("note")
         if _raw_rating_note is not None and (
                 not isinstance(_raw_rating_note, str)
-                or len(_raw_rating_note.strip()) > 200):
+                or len(_raw_rating_note.strip()) > 200
+                or _bad_view_text(_raw_rating_note)):
             return Response(
                 {"detail": "note must be text of 200 "
                            "characters or fewer.",
@@ -15925,7 +16175,8 @@ class OwnerOrderStatusUpdateView(APIView):
         _raw_cancel_note = request.data.get("cancel_note")
         if _raw_cancel_note is not None and (
                 not isinstance(_raw_cancel_note, str)
-                or len(_raw_cancel_note) > 300):
+                or len(_raw_cancel_note) > 300
+                or _bad_view_text(_raw_cancel_note)):
             return Response(
                 {"detail": "cancel_note must be text of 300 "
                            "characters or fewer.",
@@ -15933,7 +16184,8 @@ class OwnerOrderStatusUpdateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST)
         if owner_note is not None and (
                 not isinstance(owner_note, str)
-                or len(owner_note) > 500):
+                or len(owner_note) > 500
+                or _bad_view_text(owner_note)):
             return Response(
                 {"detail": "owner_note must be text of 500 "
                            "characters or fewer.",
@@ -19626,7 +19878,8 @@ def rate_order_in_current_schema(request, order_number, cache_bust_slug=""):
     _raw_comment = request.data.get("comment")
     if _raw_comment is not None and (
             not isinstance(_raw_comment, str)
-            or len(_raw_comment) > 1000):
+            or len(_raw_comment) > 1000
+            or _bad_view_text(_raw_comment, multiline=True)):
         return Response(
             {"detail": "comment must be text of 1000 "
                        "characters or fewer.",
@@ -19722,20 +19975,141 @@ def _strict_section_position(raw):
     return value if 0 <= value <= 10000 else None
 
 
-def _serialize_section(section, server_map):
+# Next134 A fresh (next133 residual lead): the owner
+# section serializer, the waiter table picker, the floor
+# section name and the order-list section_name lanes still
+# served stored section/table text verbatim. Plain write
+# shape only; garbage reads unconfigured ("", capacity /
+# position 0, is_active False, section None unassigned).
+def _plain_section_name(value):
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 60 \
+            or value != value.strip() \
+            or _bad_view_text(value):
+        return ""
+    return value
+
+
+def _plain_section_color(value):
+    if not isinstance(value, str) \
+            or len(value) > 9 \
+            or value != value.strip() \
+            or _bad_view_text(value):
+        return ""
+    return value
+
+
+def _plain_served_table_slug(value):
+    import re as _re_served_slug
+
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 55 \
+            or not _re_served_slug.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", value):
+        return ""
+    return value
+
+
+def _plain_served_table_label(value):
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 40 \
+            or value != value.strip() \
+            or _bad_view_text(value):
+        return ""
+    return value
+
+
+def _plain_served_table_status(value):
+    return value if value in (
+        "open", "occupied", "dirty", "reserved") else ""
+
+
+def _plain_served_id(value):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not 1 <= value <= 10 ** 18:
+        return 0
+    return value
+
+
+def _plain_served_capacity(value):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not 1 <= value <= 10000:
+        return 0
+    return value
+
+
+def _plain_served_position(value):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not 0 <= value <= 10000:
+        return 0
+    return value
+
+
+def _plain_server_entry(entry, fallback_id):
+    if not isinstance(entry, dict):
+        entry = {}
+    name = entry.get("name")
+    if not isinstance(name, str) \
+            or not 1 <= len(name) <= 80 \
+            or name != name.strip() \
+            or _bad_view_text(name):
+        name = ""
+    email = entry.get("email")
+    if not isinstance(email, str) \
+            or not 3 <= len(email) <= 254 \
+            or email != email.strip() \
+            or email.count("@") != 1 \
+            or "." not in email.split("@")[1] \
+            or _bad_view_text(email) \
+            or any(_c.isspace() for _c in email):
+        email = ""
     return {
-        "id": section.id,
-        "name": section.name,
-        "color": section.color,
-        "position": section.position,
-        "is_active": section.is_active,
+        "id": _plain_served_id(
+            entry.get("id", fallback_id)),
+        "name": name,
+        "email": email,
+    }
+
+
+def _serialize_section(section, server_map):
+    def _server_entry(server):
+        user_id = getattr(server, "user_id", None)
+        try:
+            entry = (server_map or {}).get(user_id)
+        except Exception:
+            entry = None
+        return _plain_server_entry(entry, user_id)
+
+    return {
+        "id": _plain_served_id(getattr(section, "id", None)),
+        "name": _plain_section_name(
+            getattr(section, "name", None)),
+        "color": _plain_section_color(
+            getattr(section, "color", None)),
+        "position": _plain_served_position(
+            getattr(section, "position", None)),
+        "is_active": getattr(
+            section, "is_active", None) is True,
         "tables": [
-            {"id": t.id, "label": t.label, "slug": t.slug}
-            for t in sorted(section.tables.all(), key=lambda t: (t.position, t.label))
+            {"id": _plain_served_id(
+                getattr(t, "id", None)),
+             "label": _plain_served_table_label(
+                 getattr(t, "label", None)),
+             "slug": _plain_served_table_slug(
+                 getattr(t, "slug", None))}
+            for t in sorted(
+                section.tables.all(),
+                key=lambda t: (
+                    _plain_served_position(
+                        getattr(t, "position", None)),
+                    _plain_served_table_label(
+                        getattr(t, "label", None))))
         ],
         "servers": [
-            server_map.get(s.user_id, {"id": s.user_id, "name": "", "email": ""})
-            for s in section.servers.all()
+            _server_entry(s) for s in section.servers.all()
         ],
     }
 
@@ -19773,7 +20147,7 @@ class OwnerSectionListCreateView(APIView):
         name = (_raw_name or "").strip()
         if not name:
             return Response({"detail": "Name is required.", "code": "name_required"}, status=status.HTTP_400_BAD_REQUEST)
-        if len(name) > 60:
+        if len(name) > 60 or _bad_view_text(name):
             return Response(
                 {"detail": "name must be 60 characters or fewer.",
                  "code": "bad_name"},
@@ -19786,7 +20160,7 @@ class OwnerSectionListCreateView(APIView):
                  "code": "bad_color"},
                 status=status.HTTP_400_BAD_REQUEST)
         color = (_raw_color or "").strip()
-        if len(color) > 9:
+        if len(color) > 9 or _bad_view_text(color):
             return Response(
                 {"detail": "color must be 9 characters or fewer.",
                  "code": "bad_color"},
@@ -19852,7 +20226,8 @@ class OwnerSectionDetailView(APIView):
                      "code": "bad_name"},
                     status=status.HTTP_400_BAD_REQUEST)
             _strict_name = request.data.get("name").strip()
-            if len(_strict_name) > 60:
+            if len(_strict_name) > 60 \
+                    or _bad_view_text(_strict_name):
                 return Response(
                     {"detail": "name must be 60 characters "
                                "or fewer.",
@@ -19868,7 +20243,8 @@ class OwnerSectionDetailView(APIView):
                      "code": "bad_color"},
                     status=status.HTTP_400_BAD_REQUEST)
             _strict_color = (_raw_color or "").strip()
-            if len(_strict_color) > 9:
+            if len(_strict_color) > 9 \
+                    or _bad_view_text(_strict_color):
                 return Response(
                     {"detail": "color must be 9 characters "
                                "or fewer.",
@@ -20125,7 +20501,12 @@ class OwnerRatingReplyView(APIView):
         rating, err = self._get_rating(request, pk)
         if err:
             return err
-        reply = (request.data.get("reply") or "").strip()
+        _raw_reply = request.data.get("reply")
+        if _raw_reply is not None and (
+                not isinstance(_raw_reply, str)
+                or _bad_view_text(_raw_reply, multiline=True)):
+            return Response({"detail": "Reply must be plain text."}, status=status.HTTP_400_BAD_REQUEST)
+        reply = (_raw_reply or "").strip()
         if not reply:
             return Response({"detail": "Reply text is required."}, status=status.HTTP_400_BAD_REQUEST)
         if len(reply) > 1000:
@@ -20323,8 +20704,32 @@ class OwnerClosureDateListCreateView(APIView):
         return Response(data)
 
     def post(self, request, *args, **kwargs):
-        date_str = (request.data.get("date") or "").strip()
-        label = (request.data.get("label") or "").strip()[:100]
+        # Next125 C fresh (next124 residual lead): the
+        # closure label truncated [:100] and a non-string
+        # date/label crashed .strip(); control/invisible
+        # label text stored verbatim. Real text within
+        # cap only, refused before any create; absent
+        # label keeps "".
+        _raw_date = request.data.get("date")
+        _raw_label = request.data.get("label")
+        if _raw_date is not None and not isinstance(
+                _raw_date, str):
+            return Response(
+                {"detail": "Invalid date format. "
+                           "Use YYYY-MM-DD.",
+                 "code": "bad_date"},
+                status=status.HTTP_400_BAD_REQUEST)
+        if _raw_label is not None and (
+                not isinstance(_raw_label, str)
+                or len(_raw_label.strip()) > 100
+                or _bad_view_text(_raw_label)):
+            return Response(
+                {"detail": "label must be text of 100 "
+                           "characters or fewer.",
+                 "code": "bad_label"},
+                status=status.HTTP_400_BAD_REQUEST)
+        date_str = (_raw_date or "").strip()
+        label = (_raw_label or "").strip()
         if not date_str:
             return Response({"detail": "date is required (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         try:
@@ -20568,14 +20973,26 @@ class OwnerCommissionStatementView(APIView):
         # default month matches what the owner sees on their wall clock).
         local_now = _profile_now(profile) if profile is not None else timezone.now()
         src = data if data is not None else request.query_params
-        try:
-            year = int(src.get("year", local_now.year))
-            month = int(src.get("month", local_now.month))
-            # Bound the year both ways — an unbounded large year (e.g. 99999) passes int() but
-            # overflows the month-bucket datetime → ValueError → 500.
-            if not (1 <= month <= 12) or not (2000 <= year <= 2100):
-                raise ValueError
-        except (TypeError, ValueError):
+        # Next130 C fresh: int() respelled year/month
+        # ("2_026", "+2026", "02026", 2026.0, True, unicode
+        # digits) into a month never asked for. Plain int
+        # or canonical digit text only.
+        def _plain(value):
+            if isinstance(value, bool):
+                return None
+            if isinstance(value, int):
+                return value
+            if isinstance(value, str) and value.isascii() \
+                    and value.isdigit() \
+                    and str(int(value)) == value:
+                return int(value)
+            return None
+
+        year = _plain(src.get("year", local_now.year))
+        month = _plain(src.get("month", local_now.month))
+        if year is None or month is None \
+                or not (1 <= month <= 12) \
+                or not (2000 <= year <= 2100):
             return None, None
         return year, month
 
@@ -20583,10 +21000,14 @@ class OwnerCommissionStatementView(APIView):
         from calendar import month_name
 
         from .commission_statement import (
+            clean_per_currency,
+            clean_summary,
             compute_statement,
             frozen_orders_data,
             get_issued_statement,
             render_statement_pdf,
+            statement_is_issued,
+            statement_period_matches,
         )
 
         _profile = self._profile(request)
@@ -20595,12 +21016,19 @@ class OwnerCommissionStatementView(APIView):
             return Response({"detail": "Invalid year/month parameters."}, status=400)
 
         branch = None
-        branch_raw = request.query_params.get("branch", "").strip()
+        branch_raw = request.query_params.get("branch", "")
         if branch_raw:
-            try:
-                branch_id = int(branch_raw)
-            except (TypeError, ValueError):
+            # Next130 C: int() respelled branch identity
+            # ("+3", "03", "3_0", padded, unicode digits,
+            # huge) into another branch. Canonical positive
+            # plain id only.
+            if not isinstance(branch_raw, str) \
+                    or not branch_raw.isascii() \
+                    or not branch_raw.isdigit() \
+                    or str(int(branch_raw)) != branch_raw \
+                    or not 1 <= int(branch_raw) <= 10 ** 18:
                 return Response({"detail": "Invalid branch parameter."}, status=400)
+            branch_id = int(branch_raw)
             try:
                 branch = Branch.objects.get(pk=branch_id)
             except Branch.DoesNotExist:
@@ -20609,18 +21037,30 @@ class OwnerCommissionStatementView(APIView):
         fmt = request.query_params.get("format", "json").lower()
 
         stmt = get_issued_statement(year, month)
+        # Next131 C: a present non-issued stored status
+        # reads provisional -- the live preview serves,
+        # never the superseded/garbage snapshot as issued.
+        # Next132 C: a present stored year/month that is
+        # garbage or mismatches the requested month reads
+        # provisional too, never frozen figures under the
+        # wrong envelope.
+        if stmt is not None and (
+                not statement_is_issued(stmt)
+                or not statement_period_matches(
+                    stmt, year, month)):
+            stmt = None
         if stmt is not None:
             # Issued month: serve the FROZEN snapshot. Post-issue voids/cancels
             # recompute live order state, but they can never move these figures.
             orders_data = frozen_orders_data(stmt)
-            per_currency = stmt.per_currency
-            summary = stmt.summary
-            issued_meta = {
-                "issued": True,
-                "provisional": False,
-                "issued_at": stmt.issued_at.isoformat() if stmt.issued_at else None,
-                "revision": stmt.revision,
-            }
+            # Next129 C: frozen summary/per_currency JSON is
+            # a stored read lane -- garbage reads unconfigured.
+            per_currency = clean_per_currency(stmt.per_currency)
+            summary = clean_summary(stmt.summary)
+            from .commission_statement import (
+                issued_meta as _issued_meta)
+
+            issued_meta = _issued_meta(stmt)
         else:
             computed = compute_statement(
                 _profile, year, month, branch_id=branch.id if branch is not None else None
@@ -20641,10 +21081,29 @@ class OwnerCommissionStatementView(APIView):
                 **issued_meta,
             }
             if branch is not None:
+                # Next130 C: branch_filter identity was served
+                # verbatim -- garbage stored id/slug/name now
+                # reads unconfigured, sound identity kept.
+                from .commission_statement import (
+                    _clean_id, _clean_identity)
+
+                _slug = _clean_identity(
+                    getattr(branch, "slug", ""))
+                if not _slug or any(
+                        not (_c.isascii()
+                             and (_c.islower() or _c.isdigit()
+                                  or _c == "-"))
+                        for _c in _slug) \
+                        or _slug.startswith("-") \
+                        or _slug.endswith("-") \
+                        or "--" in _slug:
+                    _slug = ""
                 payload["branch_filter"] = {
-                    "branch_id": branch.id,
-                    "branch_slug": branch.slug,
-                    "branch_name": branch.name,
+                    "branch_id": _clean_id(
+                        getattr(branch, "id", None)),
+                    "branch_slug": _slug,
+                    "branch_name": _clean_identity(
+                        getattr(branch, "name", "")),
                     "applied": stmt is None,
                 }
                 if stmt is not None:
@@ -20693,8 +21152,12 @@ class OwnerCommissionStatementView(APIView):
         from .commission_statement import (
             StatementAlreadyIssued,
             StatementReissueReasonRequired,
+            StatementRowUnfreezable,
+            clean_per_currency,
+            clean_summary,
             frozen_orders_data,
             issue_statement,
+            issued_meta,
         )
 
         _profile = self._profile(request)
@@ -20714,8 +21177,16 @@ class OwnerCommissionStatementView(APIView):
                  "code": "future_month"},
                 status=400,
             )
+        # Next130 C: respelled booleans ("true"/"1"/1)
+        # confirmed/reissued; exact bool only.
+        for _flag in ("confirm_current", "reissue"):
+            if _flag in data and not isinstance(data[_flag], bool):
+                return Response(
+                    {"detail": f"Invalid {_flag} parameter."},
+                    status=400,
+                )
         if (year, month) == (_now_local.year, _now_local.month):
-            _confirmed = data.get("confirm_current") in (True, "true", "True", "1", 1)
+            _confirmed = data.get("confirm_current") is True
             if not _confirmed:
                 return Response(
                     {"detail": "This month is still in progress. Pass "
@@ -20736,8 +21207,26 @@ class OwnerCommissionStatementView(APIView):
                 status=400,
             )
 
-        reissue = data.get("reissue") in (True, "true", "True", "1", 1)
-        reason = str(data.get("reason") or "").strip()
+        reissue = data.get("reissue") is True
+        # Next130 C: reason str()-coerced list/dict/int and
+        # stored control/overlong text verbatim.
+        _raw_reason = data.get("reason")
+        if _raw_reason is None:
+            _raw_reason = ""
+        if not isinstance(_raw_reason, str) \
+                or len(_raw_reason.strip()) > 500 \
+                or any((ord(_c) < 32 and _c not in "\n\t")
+                       or 127 <= ord(_c) <= 159
+                       or ord(_c) == 0x200b
+                       or 0x2028 <= ord(_c) <= 0x202e
+                       or 0x2060 <= ord(_c) <= 0x2069
+                       or ord(_c) == 0xfeff
+                       for _c in _raw_reason):
+            return Response(
+                {"detail": "Invalid reason parameter."},
+                status=400,
+            )
+        reason = _raw_reason.strip()
         try:
             stmt = issue_statement(
                 _profile,
@@ -20760,19 +21249,28 @@ class OwnerCommissionStatementView(APIView):
                 {"detail": "A reason is required when reissuing a statement."},
                 status=400,
             )
+        except StatementRowUnfreezable:
+            # Next136 C fresh: a garbage stored row
+            # refuses the freeze cleanly, never crashes.
+            return Response(
+                {
+                    "detail": "A statement row cannot be "
+                    "frozen cleanly; fix the stored order "
+                    "data and retry.",
+                    "code": "statement_row_unfreezable",
+                },
+                status=409,
+            )
 
         return Response(
             {
                 "year": year,
                 "month": month,
                 "month_name": month_name[month],
-                "summary": stmt.summary,
-                "per_currency": stmt.per_currency,
+                "summary": clean_summary(stmt.summary),
+                "per_currency": clean_per_currency(stmt.per_currency),
                 "orders": frozen_orders_data(stmt),
-                "issued": True,
-                "provisional": False,
-                "issued_at": stmt.issued_at.isoformat() if stmt.issued_at else None,
-                "revision": stmt.revision,
+                **issued_meta(stmt),
             },
             status=201,
         )
@@ -21141,9 +21639,13 @@ class WaitlistJoinView(APIView):
                 {"detail": "Request body must be a JSON object.",
                  "code": "invalid_body"},
                 status=status.HTTP_400_BAD_REQUEST)
+        # hp is governed by the exact-empty honeypot rule
+        # below (next129 A), not the text belt: any
+        # non-exact-empty hp is the silent honeypot ok,
+        # never a bad_hp 400 that tells the bot it failed.
         for _field, _bound in (("name", 150), ("phone", 50),
                                ("email", 254), ("booked_for", 64),
-                               ("notes", 1000), ("hp", 200)):
+                               ("notes", 1000)):
             _raw = request.data.get(_field)
             if _raw is not None and not isinstance(_raw, str):
                 return Response(
@@ -21169,7 +21671,10 @@ class WaitlistJoinView(APIView):
             _raw_field = request.data.get(_field)
             if _raw_field is not None and (
                     not isinstance(_raw_field, str)
-                    or len(_raw_field) > _cap):
+                    or len(_raw_field) > _cap
+                    or _bad_view_text(
+                        _raw_field,
+                        multiline=(_field == "notes"))):
                 return Response(
                     {"detail": f"{_field} must be text of "
                                f"{_cap} characters or fewer.",
@@ -21229,8 +21734,13 @@ class WaitlistJoinView(APIView):
             except _VE:
                 return Response({"detail": "Invalid email."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Honeypot check (text-only, enforced above)
-        if (request.data.get("hp") or "").strip():
+        # Honeypot check. Next129 A fresh (next128 residual
+        # lead): hp was str()-coerced/strip-judged, so a
+        # whitespace/NBSP/0/False/[] hp created an entry.
+        # Exact-empty (absent/null/empty) proceeds; anything
+        # else is the silent honeypot ok (the signup/lead
+        # exact-empty rule, next128 A).
+        if request.data.get("hp") not in (None, ""):
             return Response({"status": "ok"})
 
         # Same horizon rule as reservations (sales validate_reservation_booked_for):
@@ -21805,7 +22315,15 @@ class OwnerCustomerNotesView(APIView):
                 {"detail": "Customer has no orders at this restaurant.", "code": "no_orders"},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        notes_text = (request.data.get("notes") or "").strip()
+        _raw_notes = request.data.get("notes")
+        if _raw_notes is not None and (
+                not isinstance(_raw_notes, str)
+                or _bad_view_text(_raw_notes, multiline=True)):
+            return Response(
+                {"detail": "notes must be plain text.",
+                 "code": "bad_notes"},
+                status=status.HTTP_400_BAD_REQUEST)
+        notes_text = (_raw_notes or "").strip()
         obj, _ = CustomerNote.objects.update_or_create(
             customer_id=customer_id,
             defaults={"notes": notes_text},
@@ -21870,7 +22388,8 @@ class OwnerCustomerLoyaltyGrantView(APIView):
         _raw_grant_reason = request.data.get("reason")
         if _raw_grant_reason is not None and (
                 not isinstance(_raw_grant_reason, str)
-                or len(_raw_grant_reason) > 500):
+                or len(_raw_grant_reason) > 500
+                or _bad_view_text(_raw_grant_reason)):
             return Response(
                 {"detail": "reason must be text of 500 "
                            "characters or fewer.",
@@ -24212,6 +24731,14 @@ class OwnerWalletChargeView(APIView):
                                "characters or fewer.",
                      "code": f"bad_{_field}"},
                     status=status.HTTP_400_BAD_REQUEST)
+        # Next126 C fresh: charge note judged type/length
+        # only -- control/invisible text stored verbatim
+        # in the wallet ledger note.
+        if _bad_view_text(request.data.get("note")):
+            return Response(
+                {"detail": "note must be plain text.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
         _raw_amt_text = request.data.get("amount")
         if isinstance(_raw_amt_text, str):
             _amt_text = _raw_amt_text.strip()
@@ -25038,6 +25565,14 @@ class OwnerWalletTopupView(APIView):
                 _raw_note_topup.strip()) > 200:
             return Response(
                 {"detail": "note must be 200 characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
+        # Next126 C fresh: topup note judged type/length
+        # only -- control/invisible text stored verbatim
+        # in the wallet ledger note.
+        if _bad_view_text(_raw_note_topup):
+            return Response(
+                {"detail": "note must be plain text.",
                  "code": "bad_note"},
                 status=status.HTTP_400_BAD_REQUEST)
         _raw_amt_topup = request.data.get("amount")
@@ -26448,6 +26983,19 @@ class DrawerOpenView(APIView):
             return Response({"detail": "note must be a string.",
                              "code": "bad_note"},
                             status=status.HTTP_400_BAD_REQUEST)
+        # Next126 C fresh (next125 residual lead): drawer
+        # open note judged type only and truncated [:300]
+        # -- control/invisible text stored verbatim in the
+        # audited session note. Refuse bad/overlong like
+        # the other view belts; numeric note pin kept.
+        if isinstance(_note_raw, str) and (
+                _bad_view_text(_note_raw)
+                or len(_note_raw.strip()) > 300):
+            return Response(
+                {"detail": "note must be plain text of 300 "
+                           "characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
         opening_float_raw = request.data.get("opening_float", "0")
         try:
             # Next9 B: bool became 1.00 and sub-cent floats rounded
@@ -26601,6 +27149,14 @@ class DrawerTransactionView(APIView):
             return Response(
                 {"detail": "reason must be text of 200 "
                            "characters or fewer.",
+                 "code": "bad_reason"},
+                status=status.HTTP_400_BAD_REQUEST)
+        # Next126 C fresh: drawer reason judged type/length
+        # only -- control/invisible text stored verbatim
+        # in the audited transaction row.
+        if _bad_view_text(_raw_reason):
+            return Response(
+                {"detail": "reason must be plain text.",
                  "code": "bad_reason"},
                 status=status.HTTP_400_BAD_REQUEST)
         # Next29 B carried: reserved-prefix block (see append lane).
@@ -26812,6 +27368,17 @@ class DrawerCloseView(APIView):
             return Response({"detail": "note must be a string.",
                              "code": "bad_note"},
                             status=status.HTTP_400_BAD_REQUEST)
+        # Next126 C fresh: drawer close note judged type
+        # only and truncated [:300] -- control/invisible
+        # text stored verbatim in the audited session note.
+        if isinstance(_note_raw, str) and (
+                _bad_view_text(_note_raw)
+                or len(_note_raw.strip()) > 300):
+            return Response(
+                {"detail": "note must be plain text of 300 "
+                           "characters or fewer.",
+                 "code": "bad_note"},
+                status=status.HTTP_400_BAD_REQUEST)
         counted_raw = request.data.get("counted_total")
         if counted_raw is None:
             return Response(
@@ -27109,6 +27676,25 @@ class BranchSerializer(StrictModelSerializer):
             "created_at", "updated_at",
         )
         read_only_fields = ("id", "created_at", "updated_at")
+
+    def validate(self, attrs):
+        # Next126 C fresh (next125 residual lead): branch
+        # text was a plain ModelSerializer -- control/
+        # invisible characters stored verbatim in the
+        # customer-facing branch identity (ingredient
+        # name/unit refuse them via the serializer belt).
+        # Address keeps multiline newline/tab; short
+        # lanes stay single-line.
+        for _field in ("name", "slug", "phone",
+                       "whatsapp"):
+            if _bad_view_text(attrs.get(_field)):
+                raise serializers.ValidationError(
+                    {_field: "Must be plain text."})
+        if _bad_view_text(attrs.get("address"),
+                          multiline=True):
+            raise serializers.ValidationError(
+                {"address": "Must be plain text."})
+        return attrs
 
 
 def _branch_plan_limit(request):

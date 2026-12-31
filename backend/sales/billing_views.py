@@ -341,9 +341,29 @@ class PublicSignupView(APIView):
         # honeypot and passed; a list captcha token was stringified
         # into the verifier. Both fields are text or refused.
         _hp = data.get("hp")
-        if _hp is not None and (not isinstance(_hp, str) or _hp.strip()):
+        # Next128 A fresh (next127 residual lead): filled-
+        # after-strip only -- a whitespace/overlong-
+        # whitespace hp passed as an empty honeypot. A
+        # honeypot is exact-empty or refused.
+        if _hp is not None and _hp != "":
             return Response({"detail": "Invalid submission."}, status=status.HTTP_400_BAD_REQUEST)
         _captcha = data.get("captcha_token")
+        # Next127 A fresh (next126 residual lead): the token
+        # judged type only -- control/invisible/space text
+        # and overlong tokens reached the verifier (or
+        # passed the no-secret seam) verbatim. Plain token
+        # text only (Turnstile tokens are ASCII word/dot/
+        # hyphen text, max 2048); absent/empty kept.
+        if isinstance(_captcha, str) and _captcha and (
+                len(_captcha) > 2048
+                or any(not (_c.isascii()
+                            and (_c.isalnum()
+                                 or _c in "._-"))
+                       for _c in _captcha)):
+            return Response(
+                {"detail": "Captcha verification failed.", "code": "captcha_failed"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if _captcha is not None and not isinstance(_captcha, str):
             return Response(
                 {"detail": "Captcha verification failed.", "code": "captcha_failed"},
@@ -459,7 +479,22 @@ class PublicSignupView(APIView):
         # 150 = username max_length: the owner username IS the email,
         # so a longer address passed validation then 500'd inside
         # provisioning, leaking the phone claim for an hour.
-        if len(email) > 150 or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        # Next126 A fresh (next125 residual lead): the loose
+        # regex admitted control/invisible characters, edge/
+        # consecutive dots, edge-hyphen/underscore domain
+        # labels, a one-letter/digit TLD and non-ASCII text
+        # into the owner username identity (the lead
+        # serializer email refuses bad text since next123 A;
+        # signup names since next103 A). Plain ASCII email
+        # shape only; strip/lower identity normalisation
+        # (next100 pin), plus addressing and subdomains kept.
+        if len(email) > 150 or not re.fullmatch(
+                r"[a-z0-9!#$%&'*+/=?^_`{|}~-]{1,64}"
+                r"(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+                r"@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+                r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}"
+                r"[a-z0-9])?)*\.[a-z]{2,63}", email) \
+                or len(email.split("@", 1)[0]) > 64:
             errors.setdefault("email", "A valid email is required.")
         phone_e164 = normalize_e164(phone_raw, "212")
         if len(phone_e164) > 16:

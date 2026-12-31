@@ -169,18 +169,25 @@ class CommissionRowFloatTests(SimpleTestCase):
                         self._line(total=bad)])))
                 self.assertEqual(
                     frozen_orders_data(stmt)[0]["total"], 0.0)
+        # Combined integrator (next137 merge): the next-line
+        # frozen-money rule wins over the heavy53 plain-text
+        # pin -- frozen money is stored Decimal, so a plain
+        # string reads zero like any garbage shape
+        # (next131/135 C); sound Decimal rows keep.
         stmt = SimpleNamespace(lines=MagicMock(
             all=MagicMock(return_value=[self._line()])))
         row = frozen_orders_data(stmt)[0]
+        self.assertEqual(row["total"], 0.0)
+        self.assertEqual(row["net_payout"], 0.0)
+        stmt = SimpleNamespace(lines=MagicMock(
+            all=MagicMock(return_value=[self._line(
+                total=Decimal("100.00"),
+                net_payout=Decimal("85.00"),
+                commission_rate_applied=Decimal("0.105"))])))
+        row = frozen_orders_data(stmt)[0]
         self.assertEqual(row["total"], 100.0)
         self.assertEqual(row["net_payout"], 85.0)
-        # Plain sub-cent rate keeps.
-        stmt = SimpleNamespace(lines=MagicMock(
-            all=MagicMock(return_value=[
-                self._line(commission_rate_applied="0.105")])))
-        self.assertEqual(
-            frozen_orders_data(stmt)[0]["commission_rate_applied"],
-            0.105)
+        self.assertEqual(row["commission_rate_applied"], 0.105)
 
 
 class GuestCodTotalTests(SimpleTestCase):

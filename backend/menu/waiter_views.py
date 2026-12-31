@@ -53,14 +53,62 @@ def _same_tenant_staff(request):
     )
 
 
+# Next135 A fresh (next134 residual lead): the waiter-call
+# serializer served the stored table identity/note/status
+# verbatim and crashed on a garbage created_at. Plain
+# write shape only; garbage reads unconfigured ("", 0),
+# an empty note keeps its shape.
+def _plain_call_text(value, cap, allow_empty=False):
+    if not isinstance(value, str) \
+            or not (0 if allow_empty else 1) \
+            <= len(value) <= cap \
+            or value != value.strip() \
+            or any(ord(_c) < 32
+                   or 127 <= ord(_c) <= 159
+                   or ord(_c) == 0x200b
+                   or 0x2028 <= ord(_c) <= 0x202e
+                   or 0x2060 <= ord(_c) <= 0x2069
+                   or ord(_c) == 0xfeff
+                   for _c in value):
+        return ""
+    return value
+
+
+def _plain_call_slug(value):
+    import re as _re_call_slug
+
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 55 \
+            or not _re_call_slug.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", value):
+        return ""
+    return value
+
+
 def _serialize(call):
+    from datetime import datetime as _datetime_call
+
+    call_id = getattr(call, "id", None)
+    created_at = getattr(call, "created_at", None)
     return {
-        "id": call.id,
-        "table_label": call.table_label,
-        "table_slug": call.table_slug,
-        "note": call.note,
-        "status": call.status,
-        "created_at": call.created_at.isoformat(),
+        "id": call_id if (
+            isinstance(call_id, int)
+            and not isinstance(call_id, bool)
+            and 1 <= call_id <= 10 ** 18) else 0,
+        "table_label": _plain_call_text(
+            getattr(call, "table_label", None), 40),
+        "table_slug": _plain_call_slug(
+            getattr(call, "table_slug", None)),
+        "note": _plain_call_text(
+            getattr(call, "note", None), 200,
+            allow_empty=True),
+        "status": getattr(call, "status", None) if (
+            getattr(call, "status", None) in (
+                "pending", "acknowledged")) else "",
+        "created_at": (
+            created_at.isoformat()
+            if isinstance(created_at, _datetime_call)
+            else ""),
     }
 
 
@@ -135,10 +183,11 @@ class WaiterCallCreateView(APIView):
         call = WaiterCall.objects.create(
             table_label=table.label, table_slug=table.slug, note=note
         )
+        _served_call = _serialize(call)
         broadcast(_schema(), "owner", "waiter.call", {
-            "id": call.id,
-            "table_label": call.table_label,
-            "note": call.note,
+            "id": _served_call["id"],
+            "table_label": _served_call["table_label"],
+            "note": _served_call["note"],
         })
         return Response(_serialize(call), status=status.HTTP_201_CREATED)
 

@@ -31,6 +31,28 @@ from .tax import tva_breakdown_by_rate
 _CENT = Decimal("0.01")
 
 
+def _clean_identity(value, fallback=""):
+    """Next127 C fresh (next126 residual lead): the snapshot
+    froze stored identity text verbatim into the immutable
+    facture -- control/invisible characters in a legacy/
+    imported legal_name/address/ICE/customer_name (U+202E
+    reverses the printed identity, NUL crashes the row
+    create on Postgres) and non-string stored values
+    (crash on .strip) issued as-is. Stored garbage reads
+    unconfigured; sound text and ZWNJ/ZWJ + LRM/RLM/ALM
+    marks keep their shapes."""
+    if not isinstance(value, str):
+        return fallback
+    for _c in value:
+        if (ord(_c) < 32 or 127 <= ord(_c) <= 159
+                or ord(_c) == 0x200b
+                or 0x2028 <= ord(_c) <= 0x202e
+                or 0x2060 <= ord(_c) <= 0x2069
+                or ord(_c) == 0xfeff):
+            return fallback
+    return value
+
+
 def _dec(value) -> Decimal:
     # Heavy52 B fresh (heavy51-B residual): Decimal(str(...))
     # coerced respelled stored text -- Arabic-Indic/fullwidth,
@@ -77,7 +99,7 @@ def build_snapshot(order, profile, tenant_name=""):
             rate = legacy_rates.get(item.dish_slug, default_rate)
         gross_total += gross
         lines.append({
-            "name": item.dish_name,
+            "name": _clean_identity(item.dish_name),
             "qty": item.qty,
             "unit_price": _money(item.unit_price),
             "gross_ttc": _money(gross),
@@ -128,28 +150,44 @@ def build_snapshot(order, profile, tenant_name=""):
                              + _dec(order.tip_amount))
     ).quantize(_CENT, ROUND_HALF_UP)
     payments = [
-        {"method": p.method, "amount": _money(p.amount)}
+        {"method": _clean_identity(p.method),
+         "amount": _money(p.amount)}
         for p in order.payments.all()
     ]
+    _tenant_name = _clean_identity(tenant_name)
+    _legal_name = _clean_identity(
+        getattr(profile, "legal_name", "") if profile else "")
+    _ice = _clean_identity(
+        getattr(profile, "ice", "") if profile else "")
+    if not (_ice.isascii() and _ice.isdigit()
+            and len(_ice) == 15):
+        # Respelled stored ICE reads unconfigured, like
+        # the settings door (exactly 15 digits or blank).
+        _ice = ""
+    _currency = _clean_identity(order.currency, "MAD")
+    if not (len(_currency) == 3 and _currency.isascii()
+            and _currency.isalpha()
+            and _currency == _currency.upper()):
+        _currency = "MAD"
     return {
-        "legal_name": (getattr(profile, "legal_name", "") or "").strip() or tenant_name,
-        "tenant_name": tenant_name,
-        "address": (getattr(profile, "address", "") or "") if profile else "",
-        "phone": (getattr(profile, "phone", "") or "") if profile else "",
-        "ice": (getattr(profile, "ice", "") or "") if profile else "",
-        "rc_number": (getattr(profile, "rc_number", "") or "") if profile else "",
-        "if_number": (getattr(profile, "if_number", "") or "") if profile else "",
-        "patente_number": (getattr(profile, "patente_number", "") or "") if profile else "",
-        "vat_label": ((getattr(profile, "vat_label", "") or "").strip() or "TVA") if profile else "TVA",
+        "legal_name": _legal_name.strip() or _tenant_name,
+        "tenant_name": _tenant_name,
+        "address": _clean_identity(getattr(profile, "address", "")) if profile else "",
+        "phone": _clean_identity(getattr(profile, "phone", "")) if profile else "",
+        "ice": _ice,
+        "rc_number": _clean_identity(getattr(profile, "rc_number", "")) if profile else "",
+        "if_number": _clean_identity(getattr(profile, "if_number", "")) if profile else "",
+        "patente_number": _clean_identity(getattr(profile, "patente_number", "")) if profile else "",
+        "vat_label": _clean_identity(getattr(profile, "vat_label", ""), "TVA").strip() or "TVA",
         # Heavy51 C: legacy medicine receipt copy scrubbed.
         "receipt_message": _public_profile_copy(
-            (getattr(profile, "receipt_message", "") or "")
+            _clean_identity(getattr(profile, "receipt_message", ""))
             if profile else ""),
-        "order_number": order.order_number,
-        "fulfillment_type": order.fulfillment_type,
-        "table_label": order.table_label,
-        "customer_name": order.customer_name,
-        "currency": order.currency or "MAD",
+        "order_number": _clean_identity(order.order_number),
+        "fulfillment_type": _clean_identity(order.fulfillment_type),
+        "table_label": _clean_identity(order.table_label),
+        "customer_name": _clean_identity(order.customer_name),
+        "currency": _currency,
         "lines": lines,
         "discount": _money(discount),
         "other_adjustment": _money(other_adjustment),
@@ -160,7 +198,7 @@ def build_snapshot(order, profile, tenant_name=""):
         "total_tva": _money(total_tva),
         "tva_breakdown": breakdown,
         "payments": payments,
-        "payment_status": order.payment_status,
+        "payment_status": _clean_identity(order.payment_status),
     }
 
 
@@ -197,16 +235,79 @@ def issue_receipt(order, profile, tenant_name="", user_id=None):
     return receipt, True
 
 
+def _clean_snapshot(snapshot):
+    """Next128 C fresh (next127 residual lead): the READ
+    lane (thermal/browser payload + PDF) spread the
+    stored snapshot unchecked, so a pre-belt/imported
+    snapshot's garbage identity, respelled ICE/currency,
+    non-dict lines/payments, or keys overriding the
+    receipt id/number/year served/printed as-is (a
+    non-dict snapshot crashed the spread). Stored
+    garbage reads unconfigured, exactly as build time
+    (next127 C); sound snapshots keep their shapes."""
+    if not isinstance(snapshot, dict):
+        return {}
+    cleaned = {
+        _k: _v for _k, _v in snapshot.items()
+        if _k not in ("id", "number", "year",
+                      "display_number", "issued_at", "created")
+    }
+    for _field in ("tenant_name", "address", "phone",
+                   "rc_number", "if_number", "patente_number",
+                   "receipt_message", "order_number",
+                   "fulfillment_type", "table_label",
+                   "customer_name", "payment_status"):
+        if _field in cleaned:
+            cleaned[_field] = _clean_identity(cleaned[_field])
+    if "legal_name" in cleaned or "tenant_name" in cleaned:
+        cleaned["legal_name"] = (
+            _clean_identity(cleaned.get("legal_name")).strip()
+            or cleaned.get("tenant_name", ""))
+    if "ice" in cleaned:
+        _ice = _clean_identity(cleaned["ice"])
+        cleaned["ice"] = _ice if (
+            _ice.isascii() and _ice.isdigit()
+            and len(_ice) == 15) else ""
+    if "vat_label" in cleaned:
+        cleaned["vat_label"] = (
+            _clean_identity(cleaned["vat_label"], "TVA").strip()
+            or "TVA")
+    if "currency" in cleaned:
+        _currency = _clean_identity(cleaned["currency"], "MAD")
+        cleaned["currency"] = _currency if (
+            len(_currency) == 3 and _currency.isascii()
+            and _currency.isalpha()
+            and _currency == _currency.upper()) else "MAD"
+    for _field, _text_key in (("lines", "name"),
+                              ("payments", "method")):
+        if _field in cleaned:
+            _rows = cleaned[_field]
+            cleaned[_field] = [
+                {**_row,
+                 _text_key: _clean_identity(_row.get(_text_key))}
+                if _text_key in _row else dict(_row)
+                for _row in _rows if isinstance(_row, dict)
+            ] if isinstance(_rows, list) else []
+    if "tva_breakdown" in cleaned:
+        _rows = cleaned["tva_breakdown"]
+        cleaned["tva_breakdown"] = [
+            dict(_row) for _row in _rows
+            if isinstance(_row, dict)
+        ] if isinstance(_rows, list) else []
+    return cleaned
+
+
 def receipt_payload(receipt, created=False):
-    return {
+    payload = _clean_snapshot(receipt.snapshot)
+    payload.update({
         "id": receipt.id,
         "number": receipt.number,
         "year": receipt.year,
         "display_number": receipt.display_number,
         "issued_at": receipt.issued_at.isoformat() if receipt.issued_at else None,
         "created": created,
-        **receipt.snapshot,
-    }
+    })
+    return payload
 
 
 def render_receipt_pdf(receipt) -> bytes:
@@ -219,7 +320,7 @@ def render_receipt_pdf(receipt) -> bytes:
     from reportlab.lib.units import mm
     from reportlab.pdfgen import canvas
 
-    s = receipt.snapshot or {}
+    s = _clean_snapshot(receipt.snapshot)
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
     width, height = A4
