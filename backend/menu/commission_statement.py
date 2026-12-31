@@ -699,6 +699,36 @@ _MONTH_NAMES = [
 ]
 
 
+# Next137 C fresh (next136 residual lead): PDF money was
+# cleaned (next129) but the header/stamp/date lanes served
+# stored values verbatim. Plain write shape only; garbage
+# reads unconfigured (blank name/date, no rev, year 0).
+def _clean_pdf_date(value):
+    """Plain ISO date from a datetime or ISO text, else ""."""
+    if isinstance(value, _dt):
+        return value.strftime("%Y-%m-%d")
+    if not isinstance(value, str):
+        return ""
+    try:
+        parsed = _dt.fromisoformat(value)
+    except ValueError:
+        return ""
+    # Exact isoformat shape only: a respelled/padded date
+    # never prints as a different-looking plain date.
+    if value not in (parsed.date().isoformat(),
+                     parsed.isoformat()):
+        return ""
+    return parsed.strftime("%Y-%m-%d")
+
+
+def _clean_tenant_name(value):
+    value = _clean_identity(value)
+    if not 1 <= len(value) <= 200 \
+            or value != value.strip():
+        return ""
+    return value
+
+
 def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False,
                          revision=None, issued_at=None, tenant_name=None):
     """Render the statement PDF and return its bytes.
@@ -731,7 +761,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
         _clean_rows.append({
             "order_number": _clean_order_number(
                 _row.get("order_number")),
-            "created_at": _clean_identity(
+            "created_at": _clean_pdf_date(
                 _row.get("created_at")),
             "total": _clean_money(_row.get("total")),
             "commission_amount": _clean_money(
@@ -751,7 +781,8 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     if isinstance(month, bool) or not isinstance(month, int) \
             or not 1 <= month <= 12:
         month = 1
-    if isinstance(year, bool) or not isinstance(year, int):
+    if isinstance(year, bool) or not isinstance(year, int) \
+            or not 2000 <= year <= 2100:
         year = 0
     order_count = len(orders_data)
     month_name = _MONTH_NAMES
@@ -792,12 +823,15 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     def _issued_stamp():
         """D-05: the provisional/issued marker. Provisional months are still
         moving; issued months are frozen at a revision."""
-        if not issued:
+        # Next137 C: a truthy non-bool issued flag, garbage
+        # revision or garbage issued_at stamped verbatim.
+        # Exact True, plain revision, plain ISO date only.
+        if issued is not True:
             return "PROVISIONAL \u2014 not yet issued"
-        _date = ""
-        if issued_at is not None:
-            _date = issued_at.strftime("%Y-%m-%d") if hasattr(issued_at, "strftime") else str(issued_at)[:10]
-        _rev = f"rev {revision}" if revision is not None else "issued"
+        _date = _clean_pdf_date(issued_at)
+        _plain_revision = _clean_id(revision)
+        _rev = (f"rev {_plain_revision}"
+                if _plain_revision else "issued")
         return f"ISSUED {_rev} \u00b7 {_date}" if _date else f"ISSUED {_rev}"
 
     # Header bar
@@ -810,7 +844,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     doc.setFont("Helvetica", 10)
     # D-06: tenant identity — a restaurant with several tenants (or an admin
     # collecting statements) can tell whose statement a PDF is.
-    _tenant_name = _clean_identity(tenant_name)
+    _tenant_name = _clean_tenant_name(tenant_name)
     if _tenant_name:
         doc.drawString(margin, page_h - 27 * mm, _tenant_name)
     doc.drawString(margin, page_h - 36 * mm, f"{month_name[month]} {year}")
@@ -818,7 +852,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
     # D-05: status stamp directly under the header bar, before any figures.
     y = page_h - 52 * mm
     doc.setFont("Helvetica-Bold", 10)
-    if issued:
+    if issued is True:
         doc.setFillColorRGB(0.05, 0.45, 0.20)  # green: frozen
     else:
         doc.setFillColorRGB(0.65, 0.30, 0.05)  # amber-red: still moving
