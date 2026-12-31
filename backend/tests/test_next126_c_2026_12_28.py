@@ -16,8 +16,12 @@ silently. They now refuse like the other view belts;
 drawer note refuses overlong instead of truncating.
 Branch address keeps multiline newline/tab; short
 lanes stay single-line; ZWNJ/ZWJ + LRM/RLM/ALM marks,
-exact non-ASCII, absent/null, the numeric drawer-open
-note pin and fitting caps unchanged. Wallet OFF.
+exact non-ASCII, absent/null and fitting caps unchanged.
+Combined integrator: the numeric drawer-open note pin is
+superseded by heavy29 B (non-text note is a clean 400);
+overlong note with an idempotency key stays accepted with
+the full note bound in the fingerprint (heavy31 B).
+Wallet OFF.
 """
 from datetime import datetime, timezone as dt_timezone
 from types import SimpleNamespace
@@ -69,7 +73,7 @@ class Next126CDrawerTextTests(TransactionTestCase):
             closed_at=None, closed_by_name="",
             counted_total=None, expected_total=None,
             over_short=None, note="")
-        for note in (123, "x" * 300, "محسوب\u200dجدا\u200f",
+        for note in ("x" * 300, "محسوب\u200dجدا\u200f",
                      "", None):
             with self.subTest(note=repr(note)[:24]):
                 with patch("menu.views.transaction") as tx, \

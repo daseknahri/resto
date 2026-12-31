@@ -459,9 +459,14 @@ def _capture_status(captured, amount):
         if isinstance(value, str):
             import re as _re_figure
 
+            # Combined integrator (heavy52 B): plain text is
+            # cent-exact money here -- a sub-cent string
+            # ("10.005") reads zero, never captured/partial.
             if _re_figure.fullmatch(
-                    r"-?[0-9]+(?:\.[0-9]+)?", value):
-                value = Decimal(value)
+                    r"[+-]?[0-9]+(?:\.[0-9]+)?", value.strip()):
+                _amount = Decimal(value.strip())
+                value = _amount if _amount == _amount.quantize(
+                    Decimal("0.01")) else Decimal("0")
         return _clean_live_money_decimal(value)
 
     captured = _figure(captured)

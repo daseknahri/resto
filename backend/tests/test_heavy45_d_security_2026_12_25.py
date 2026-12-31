@@ -332,12 +332,19 @@ class WaitlistStrictDoorTests(SimpleTestCase):
 
     def test_non_text_refused_not_coerced(self):
         for over in ({"name": ["Alice"]},
-                     {"phone": ["0612"]}, {"notes": {"x": 1}},
-                     {"hp": 0}):
+                     {"phone": ["0612"]}, {"notes": {"x": 1}}):
             with self.subTest(over=list(over)):
                 resp, entry = self._post(self._valid(**over))
                 self.assertEqual(resp.status_code, 400, resp.data)
                 entry.objects.create.assert_not_called()
+        # Combined integrator: hp is governed by the next129 A
+        # exact-empty honeypot rule, superseding the heavy45
+        # hp=0 400 pin -- silent ok, no entry, never a 400
+        # that tells the bot it failed.
+        resp, entry = self._post(self._valid(hp=0))
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data, {"status": "ok"})
+        entry.objects.create.assert_not_called()
 
     def test_party_size_spellings_not_mapped(self):
         for size in (True, 1.9, ["2"], {"n": 2}):

@@ -26971,26 +26971,28 @@ class DrawerOpenView(APIView):
     def post(self, request, *args, **kwargs):
         # Next41 C carried: drawer-open note str()-coerced garbage
         # into the session note ("['x']" stored). Refuse bad_note
-        # before any lookup/mutation; a numeric note still coerces
-        # (pinned next9: note=123 opens, does not 500).
+        # before any lookup/mutation. Combined integrator: a
+        # numeric note refuses too (heavy29 B / next9 combined
+        # pin supersedes the next126 carried coerce pin).
         if not isinstance(request.data, dict):
             return Response({"detail": "Request body must be an object."},
                             status=status.HTTP_400_BAD_REQUEST)
         _note_raw = request.data.get("note")
-        if _note_raw is not None and not isinstance(
-                _note_raw, (str, int, float)) or isinstance(
-                _note_raw, bool):
+        if _note_raw is not None and not isinstance(_note_raw, str):
             return Response({"detail": "note must be a string.",
                              "code": "bad_note"},
                             status=status.HTTP_400_BAD_REQUEST)
-        # Next126 C fresh (next125 residual lead): drawer
-        # open note judged type only and truncated [:300]
-        # -- control/invisible text stored verbatim in the
-        # audited session note. Refuse bad/overlong like
-        # the other view belts; numeric note pin kept.
+        # Next126 C fresh: control/invisible note text refuses.
+        # Overlong refuses (no silent truncation) unless an
+        # idempotency key is present: then heavy31 B binds the
+        # FULL note in the fingerprint (stored column [:300]),
+        # bounded at 2000 so the fingerprint input stays sane.
+        _key_for_note = request.data.get("idempotency_key")
+        _note_cap = 2000 if isinstance(_key_for_note, str) \
+            and _key_for_note.strip() else 300
         if isinstance(_note_raw, str) and (
                 _bad_view_text(_note_raw)
-                or len(_note_raw.strip()) > 300):
+                or len(_note_raw.strip()) > _note_cap):
             return Response(
                 {"detail": "note must be plain text of 300 "
                            "characters or fewer.",
@@ -27022,10 +27024,6 @@ class DrawerOpenView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Combined integrator: the duplicate text-only note
-        # belt here contradicted the numeric-note pin above
-        # (next9/next126: note=123 opens); the belt at the
-        # top of post() already refuses garbage/bad text.
         # Heavy31 B: fingerprint binds the FULL note; truncating
         # before hashing aliased notes differing only past 300.
         _note_full = str(_note_raw or "").strip()
@@ -27366,12 +27364,16 @@ class DrawerCloseView(APIView):
             return Response({"detail": "note must be a string.",
                              "code": "bad_note"},
                             status=status.HTTP_400_BAD_REQUEST)
-        # Next126 C fresh: drawer close note judged type
-        # only and truncated [:300] -- control/invisible
-        # text stored verbatim in the audited session note.
+        # Next126 C fresh: control/invisible note text refuses.
+        # Combined integrator: overlong refuses unless an
+        # idempotency key binds the full note (heavy31 B,
+        # see DrawerOpenView), bounded at 2000.
+        _key_for_note = request.data.get("idempotency_key")
+        _note_cap = 2000 if isinstance(_key_for_note, str) \
+            and _key_for_note.strip() else 300
         if isinstance(_note_raw, str) and (
                 _bad_view_text(_note_raw)
-                or len(_note_raw.strip()) > 300):
+                or len(_note_raw.strip()) > _note_cap):
             return Response(
                 {"detail": "note must be plain text of 300 "
                            "characters or fewer.",
