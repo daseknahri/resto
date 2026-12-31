@@ -143,7 +143,7 @@
               :class="todayStats.revenueRaw >= yesterdayStats.revenue ? 'text-emerald-500' : 'text-slate-500'"
             >{{ todayStats.revenueRaw >= yesterdayStats.revenue ? '+' : '' }}{{ Math.round((todayStats.revenueRaw - yesterdayStats.revenue) / yesterdayStats.revenue * 100) }}%</span>
           </div>
-          <p v-if="todayStats.cashLabel !== null" class="text-[10px] tabular-nums text-slate-400">{{ t("ownerHome.todayCashCollected") }} {{ todayStats.cashLabel }} · {{ t("ownerHome.todayWalletCollected") }} {{ todayStats.walletLabel }}</p>
+          <p v-if="todayStats.cashLabel !== null" class="text-[10px] tabular-nums text-slate-400">{{ t("ownerHome.todayCashCollected") }} {{ todayStats.cashLabel }}<span v-if="todayStats.walletLabel !== null"> · {{ t("ownerHome.todayWalletCollected") }} {{ todayStats.walletLabel }}</span></p>
         </div>
 
         <!-- Avg ticket today -->
@@ -412,8 +412,9 @@
       <!-- Busy mode: snooze new orders (timed auto-resume) + slow-the-kitchen quote bump -->
       <BusyModeControl />
 
-      <!-- Cash drawer card — only rendered once drawer data has loaded; tenants
-           who never open a drawer see nothing (default-preserving). -->
+      <!-- Cash drawer card (P0 truth 31 Dec: rendered for every full_pos
+           tenant once /current/ returns, including a fresh tenant with no
+           session yet; hidden only off-plan or when the fetch fails). -->
       <div
         v-if="drawerLoaded && !tenant.isOnlineOrdering"
         class="space-y-3 rounded-2xl border px-4 py-3 transition-colors"
@@ -586,7 +587,8 @@
       <!-- Marketplace commission (D-10) — the dashboard aggregate already
            ships revenue_summary.marketplace / .statement on every load; render
            them instead of throwing them away. 7-day window (days=7 fetch). -->
-      <div v-if="marketplaceStats" class="rounded-2xl border border-slate-800 bg-slate-950/40 px-4 py-3 space-y-2">
+      <!-- P0 truth: no marketplace orders in window = no block of zeros. -->
+      <div v-if="marketplaceStats && marketplaceStats.order_count > 0" class="rounded-2xl border border-slate-800 bg-slate-950/40 px-4 py-3 space-y-2">
         <div class="flex items-center justify-between gap-2">
           <p class="ui-stat-label">{{ t('ownerHome.marketplaceTitle') }}</p>
           <span class="text-[11px] text-slate-500">{{ t('ownerHome.marketplacePeriod') }}</span>
@@ -611,7 +613,6 @@
             <p class="text-base font-semibold tabular-nums text-slate-100">{{ fmtMarketplaceMoney(marketplaceNet) }}</p>
           </div>
         </div>
-        <p v-if="!marketplaceStats.order_count" class="text-xs text-slate-500">{{ t('ownerHome.marketplaceEmpty') }}</p>
       </div>
 
       <!-- Daily revenue goal -->
@@ -1229,7 +1230,11 @@ const todayStats = computed(() => {
     revenue: revenueLabel,
     revenueRaw: revenue,
     cashLabel: split ? fmtSplit(split.cash) : null,
-    walletLabel: split ? fmtSplit(split.wallet) : null,
+    // P0 truth: wallet money is only shown while the licence rail is ON.
+    // While OFF (or flag absent) historical/test wallet figures must not
+    // read as today's collection; cash collected stays truthful alone.
+    walletLabel: split && revenueSummary.value?.wallet_real_money_enabled === true
+      ? fmtSplit(split.wallet) : null,
     pending: order.orders.filter((o) => o.status === "pending").length,
   };
 });
@@ -1453,9 +1458,10 @@ const formatTimeAgo = (iso) => {
 };
 
 // ── Cash drawer (default-preserving) ─────────────────────────────────────────
-// drawerLoaded starts false; once the /current/ call returns we show the card.
-// Tenants who never open a drawer get {open: false} → the card stays hidden
-// until the first open, so existing UX is unchanged.
+// drawerLoaded starts false; once the /current/ call returns we show the
+// card to every full_pos tenant (P0 truth: a fresh tenant with no session
+// must still get the open-caisse door).
+// Fetch error / off-plan keeps it hidden (no false door).
 const drawerLoaded = ref(false);
 const drawerOpen = ref(false);
 const drawerSession = ref(null);
@@ -1500,11 +1506,10 @@ const fetchDrawerState = async () => {
     drawerSession.value = data.session || null;
     drawerTransactions.value = Array.isArray(data.transactions)
       ? data.transactions : [];
-    // Only show the card if the drawer has ever been used OR is currently open.
-    // A fresh tenant (no session) gets open:false + session:null → card stays hidden.
-    if (drawerOpen.value || drawerSession.value) {
-      drawerLoaded.value = true;
-    }
+    // P0 truth: show the card on any successful /current/ answer. The old
+    // gate (open || session) hid it from a fresh tenant forever: no session
+    // yet meant no door to ever open the first one.
+    drawerLoaded.value = true;
   } catch {
     // Silently ignore — the drawer card simply won't appear (no regression).
   }

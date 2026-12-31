@@ -5174,6 +5174,9 @@ class OwnerDashboardView(APIView):
         # The statement.gross / statement.net above intentionally include all
         # billable-status orders (committed revenue for management accounting);
         # this split is the "money in the drawer" view and must be narrower.
+        from accounts.wallet_service import (
+            wallet_real_money_enabled as _wallet_real_money_enabled,
+        )
         from menu.revenue import split_revenue_for_orders as _split_revenue
         from menu.models import Order as _OrderForSplit
         _paid_qs = revenue_qs.filter(
@@ -5384,6 +5387,9 @@ class OwnerDashboardView(APIView):
                     "loyalty_promo": loyalty_promo,
                     "payment_split": payment_split,
                     "today_payment_split": today_payment_split,
+                    # P0 truth: FE hides wallet-collected while the licence
+                    # rail is OFF; explicit flag, fail-closed on absence.
+                    "wallet_real_money_enabled": _wallet_real_money_enabled(),
                     "top_items_by_revenue": top_items_by_revenue,
                     "food_cost": food_cost,
                     "statement": statement,

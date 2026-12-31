@@ -2163,10 +2163,10 @@ const txLabel = (tx) => {
 const walletVerified = computed(() => !!customerStore.customer?.phone_verified);
 // Licence gate: until wallet real money opens, top-up / voucher /
 // pay-code / transfer / loyalty-to-wallet are dead ends -- hide them
-// and say so plainly. Balance + history stay visible. Explicit false
-// only: an older payload without the flag keeps legacy behaviour.
+// and say so plainly. Balance + history stay visible. Fail-closed
+// (P0 truth): explicit true only, unloaded/older payloads stay OFF.
 const walletUnavailable = computed(
-  () => customerStore.platform?.wallet_real_money_enabled === false,
+  () => customerStore.platform?.wallet_real_money_enabled !== true,
 );
 
 // ── Pay code (QR) — a restaurant scans this to top up the wallet ───────────────

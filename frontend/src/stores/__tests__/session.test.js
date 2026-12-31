@@ -104,3 +104,41 @@ describe("useSessionStore -- canKitchen (daily-readiness integration)", () => {
     expect(store.canKitchen).toBe(false);
   });
 });
+
+describe("useSessionStore -- P0 truth: granular permissions fail closed", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it("staff without a permissions object gets no doors (was fail-open)", () => {
+    const store = useSessionStore();
+    store.user = { role: "tenant_staff" };
+    expect(store.canManageOrders).toBe(false);
+    expect(store.canViewRevenue).toBe(false);
+    expect(store.canEditMenu).toBe(false);
+  });
+
+  it("signed-out user gets no doors", () => {
+    const store = useSessionStore();
+    store.user = null;
+    expect(store.canManageOrders).toBe(false);
+    expect(store.canViewRevenue).toBe(false);
+    expect(store.canEditMenu).toBe(false);
+  });
+
+  it("owner always can, even without a permissions object", () => {
+    const store = useSessionStore();
+    store.user = { role: "tenant_owner" };
+    expect(store.canManageOrders).toBe(true);
+    expect(store.canViewRevenue).toBe(true);
+    expect(store.canEditMenu).toBe(true);
+  });
+
+  it("staff need explicit true per flag", () => {
+    const store = useSessionStore();
+    store.user = { role: "tenant_staff", permissions: { manage_orders: true, view_revenue: false } };
+    expect(store.canManageOrders).toBe(true);
+    expect(store.canViewRevenue).toBe(false);
+    expect(store.canEditMenu).toBe(false);
+  });
+});

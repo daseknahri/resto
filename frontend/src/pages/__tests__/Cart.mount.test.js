@@ -297,6 +297,8 @@ describe("Cart — cash on handover vs scheduled order (M1)", () => {
   it("hides the cash option, explains why, and pays from the wallet while scheduling", async () => {
     seedOrderableTenant();
     useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: "500.00" });
+    // P0 truth: wallet rail is fail-closed; this M1 pin is the licence-ON world.
+    useCustomerStore().platform = { wallet_real_money_enabled: true };
     useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
     _routes["/order-eligibility/"] = { data: { cod_eligible: true } };
     wrapper = mountCart();
@@ -354,6 +356,7 @@ describe("Cart — checkout preview parity (auto promo, points, replay)", () => 
   const mountPickup = async ({ wallet = "105.00", price = 100, customer = {} } = {}) => {
     seedOrderableTenant();
     useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: wallet, ...customer });
+    useCustomerStore().platform = { wallet_real_money_enabled: true }; // licence-ON pin
     useCartStore().add({ slug: "burger", name: "Burger", price, qty: 1, currency: "MAD" });
     wrapper = mountCart();
     await flushPromises();
@@ -549,6 +552,7 @@ describe("Cart — Run 8 S2-C (C-03, C-06, C-07, C-13, C-21)", () => {
     // a direct meta assignment never fires it, so sync explicitly here.
     useTenantStore().syncCartEntitlements();
     useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: wallet });
+    useCustomerStore().platform = { wallet_real_money_enabled: true }; // licence-ON pin
     useCartStore().add({ slug: "burger", name: "Burger", price: 100, qty: 1, currency: "MAD" });
     wrapper = mountCart();
     await flushPromises();
@@ -841,6 +845,7 @@ describe("Cart — Run 8 S2-C (C-03, C-06, C-07, C-13, C-21)", () => {
     // opt-in block (with the switch) renders for a customer with credits.
     seedOrderableTenant();
     useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: "500.00" });
+    useCustomerStore().platform = { wallet_real_money_enabled: true }; // licence-ON pin
     useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
     wrapper = mountCart();
     await flushPromises();
@@ -1024,5 +1029,54 @@ describe("Cart \u2014 A7 no-order-channel banner", () => {
     wrapper = mountCart();
     await flushPromises();
     expect(banner().exists()).toBe(false);
+  });
+});
+
+describe("Cart -- P0 truth: wallet rail fails closed while OFF/unloaded", () => {
+  let wrapper;
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  it("platform payload not loaded yet: wallet unavailable, method cash", async () => {
+    seedOrderableTenant();
+    useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: "500.00" });
+    useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+    expect(useCustomerStore().platform).toBeNull();
+    expect(wrapper.vm.walletUnavailable).toBe(true);
+    expect(wrapper.vm.paymentMethod).toBe("cash");
+    expect(wrapper.vm.canPayWithCredits).toBe(false);
+  });
+
+  it("explicit licence OFF: wallet unavailable, method cash", async () => {
+    seedOrderableTenant();
+    useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: "500.00" });
+    useCustomerStore().platform = { wallet_real_money_enabled: false };
+    useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+    expect(wrapper.vm.walletUnavailable).toBe(true);
+    expect(wrapper.vm.paymentMethod).toBe("cash");
+  });
+
+  it("explicit licence ON: wallet rail available", async () => {
+    seedOrderableTenant();
+    useCustomerStore().setCustomer({ id: 1, name: "Ali", wallet_balance: "500.00" });
+    useCustomerStore().platform = { wallet_real_money_enabled: true };
+    useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+    expect(wrapper.vm.walletUnavailable).toBe(false);
+    expect(wrapper.vm.canPayWithCredits).toBe(true);
   });
 });

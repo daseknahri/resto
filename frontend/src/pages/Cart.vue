@@ -1611,10 +1611,12 @@ const walletBalance = computed(() => {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : 0;
 });
-// Licence gate: explicit false only, so an older session payload keeps
-// legacy behaviour. While off, wallet is not a selectable/dead-end rail.
+// Licence gate, fail-closed (P0 truth): wallet is available only on an
+// explicit true. Before the platform payload loads (undefined) or on an
+// older payload without the flag, the rail must not flash selectable and
+// park the customer in a wallet dead-end while OFF.
 const walletUnavailable = computed(
-  () => customerStore.platform?.wallet_real_money_enabled === false,
+  () => customerStore.platform?.wallet_real_money_enabled !== true,
 );
 const canPayWithCredits = computed(() =>
   customerStore.isAuthenticated && !walletUnavailable.value && walletBalance.value > 0 && !isBrowseOnlyPlan.value && tenant.isMenuOnlyMode !== true
@@ -1717,7 +1719,9 @@ const guestMode = computed(() =>
 const whatsappGuestMode = computed(() =>
   isMenuOnlyMode.value && !customerStore.isAuthenticated && !isTableContextOrder.value
 );
-const paymentMethod = ref('wallet'); // 'wallet' | 'cash' (cash only when codEligible)
+// P0 truth: default cash/COD; wallet is chosen only when the licence rail
+// is explicitly ON (fetchCodEligibility flips non-COD customers to wallet).
+const paymentMethod = ref('cash'); // 'wallet' | 'cash' (cash only when codEligible)
 // The server only honours cash-on-handover for IMMEDIATE orders — a scheduled
 // (advance) order silently falls back to the wallet. So while "Schedule for later"
 // is on, cash is not offered and never reported as chosen (the wallet panel shows).
@@ -1794,7 +1798,7 @@ const fetchCodEligibility = async () => {
       enabled: res.data?.guest_cod_enabled !== false,
       cap: Number(res.data?.guest_cod_max_total) || 0,
     };
-    if (!codEligible.value && paymentMethod.value === 'cash') paymentMethod.value = 'wallet';
+    if (!codEligible.value && paymentMethod.value === 'cash' && !walletUnavailable.value) paymentMethod.value = 'wallet';
   } catch {
     codEligible.value = false;
     codConfirmationRequired.value = false;

@@ -218,7 +218,7 @@ const walletRoutes = () => ({
         wallet_balance: "125.50",
         loyalty_points: 40,
       },
-      platform: { enabled_verticals: ["food"], psp_topup_enabled: true },
+      platform: { enabled_verticals: ["food"], psp_topup_enabled: true, wallet_real_money_enabled: true },
     },
   },
   "/customer/orders/?page=": {
@@ -482,13 +482,15 @@ describe("CustomerAccount — wallet unavailable until licence (21 Dec 2026)", (
     wrapper.unmount();
   });
 
-  it("keeps wallet surfaces when platform flag is absent (legacy payload)", async () => {
-    routes.current = walletRoutes();
+  it("hides wallet surfaces when platform flag is absent (P0 truth fail-closed)", async () => {
+    const r = walletRoutes();
+    delete r["/customer/session/"].data.platform.wallet_real_money_enabled;
+    routes.current = r;
     const wrapper = await mountWallet();
-    expect(wrapper.text()).not.toContain("customerAccount.walletUnavailableTitle");
-    expect(wrapper.text()).toContain("customerAccount.payCodeShow");
-    expect(wrapper.text()).toContain("customerAccount.topUpBtn");
-    expect(wrapper.text()).toContain("customerAccount.voucherTitle");
+    expect(wrapper.text()).toContain("customerAccount.walletUnavailableTitle");
+    expect(wrapper.text()).not.toContain("customerAccount.payCodeShow");
+    expect(wrapper.text()).not.toContain("customerAccount.topUpBtn");
+    expect(wrapper.text()).not.toContain("customerAccount.voucherTitle");
     wrapper.unmount();
   });
 });
