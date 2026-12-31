@@ -137,6 +137,36 @@ def _clean_frozen_money(value):
     return _clean_money(value)
 
 
+def _clean_rate(value):
+    """Stored commission rate as a plain 0..1 fraction.
+
+    Next138 C fresh (next137 residual lead): live/frozen
+    rows served commission_rate_applied through the money
+    cleaners, so a garbage stored rate (5, -0.5, "0.10",
+    True, NaN -- the write shape is a 0-1 fraction, the
+    admin bound) served verbatim and the PDF printed it
+    as a label up to 1000%. Plain finite Decimal/int/
+    float fraction in 0..1 only; garbage reads zero.
+    """
+    if isinstance(value, bool) or value is None:
+        return 0.0
+    if isinstance(value, Decimal):
+        amount = value
+    elif isinstance(value, (int, float)):
+        import math as _math_rate
+
+        if isinstance(value, float) and not \
+                _math_rate.isfinite(value):
+            return 0.0
+        amount = Decimal(str(value))
+    else:
+        return 0.0
+    if not amount.is_finite() \
+            or not Decimal("0") <= amount <= Decimal("1"):
+        return 0.0
+    return float(amount)
+
+
 def _clean_count(value):
     if isinstance(value, bool) or not isinstance(value, int) \
             or not 0 <= value <= 10 ** 9:
@@ -564,9 +594,8 @@ def compute_statement(profile, year, month, *, branch_id=None):
             "capture_status": _capture_status(
                 _captured, _commission),
             # A5: surface the snapshotted rate so each row's commission is auditable.
-            "commission_rate_applied": float(
-                _clean_live_money_decimal(
-                    o.commission_rate_applied)),
+            "commission_rate_applied": _clean_rate(
+                o.commission_rate_applied),
             # R7-25: the customer tip belongs to staff, not the restaurant —
             # it passes through the order total but must NOT inflate the payout.
             # getattr: the mock-based suites feed SimpleNamespace rows that
@@ -768,11 +797,7 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
                 _row.get("commission_amount")),
             "commission_captured": _clean_money(
                 _row.get("commission_captured")),
-            "commission_rate_applied": (
-                float(_rate) if not isinstance(_rate, bool)
-                and isinstance(_rate, (int, float))
-                and _rate == _rate and abs(_rate) != float("inf")
-                and 0 <= _rate <= 10 else 0.0),
+            "commission_rate_applied": _clean_rate(_rate),
             "net_payout": _clean_money(_row.get("net_payout")),
             "currency": _clean_currency(_row.get("currency")),
             "is_cod": _row.get("is_cod") is True,
@@ -1081,7 +1106,7 @@ def frozen_orders_data(stmt):
             "capture_status": _clean_choice(
                 getattr(line, "capture_status", ""),
                 _CAPTURE_STATUSES),
-            "commission_rate_applied": _clean_frozen_money(
+            "commission_rate_applied": _clean_rate(
                 getattr(line, "commission_rate_applied", 0)),
             "net_payout": _clean_frozen_money(
                 getattr(line, "net_payout", 0)),
