@@ -68,6 +68,7 @@ import api from "../../lib/api";
 import adminApi from "../../lib/adminApi";
 import AdminConsole from "../../pages/AdminConsole.vue";
 import WaiterPage from "../../pages/WaiterPage.vue";
+import { useSessionStore } from "../../stores/session";
 
 const btns = (w, text) => w.findAll("button").filter((b) => b.text().trim() === text);
 const btn = (w, text) => btns(w, text)[0];
@@ -334,6 +335,11 @@ const order = (id, slug, label) => ({
   created_at: new Date().toISOString(), status_updated_at: new Date().toISOString(),
 });
 const mountWaiter = async () => {
+  // P0 truth: permissions fail closed; seed a waiter who may manage orders.
+  useSessionStore().user = {
+    id: 1, role: "tenant_staff",
+    permissions: { manage_orders: true, view_revenue: true, edit_menu: true, kitchen: true },
+  };
   waiterOrders = [order(1, "t5", "Table 5"), order(2, "t6", "Table 6")];
   waiterTables = [
     { id: 5, slug: "t5", status: "open", capacity: 4 },

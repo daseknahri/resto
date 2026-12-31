@@ -157,15 +157,30 @@ const menuFixture = (...dishes) => ({
 });
 const serveMenu = (menu) =>
   api.get.mockImplementation((url) =>
-    Promise.resolve({ data: String(url).includes("/marketplace/menu/") ? menu : {} }),
+    Promise.resolve({
+      data: String(url).includes("/marketplace/menu/")
+        ? menu
+        : String(url).includes("/customer/session/")
+          ? { platform: { wallet_real_money_enabled: true } }
+          : {},
+    }),
   );
 const menuFetchCount = () =>
   api.get.mock.calls.filter(([url]) => String(url).includes("/marketplace/menu/")).length;
 const resetMocks = () => {
   setActivePinia(createPinia());
+  // Licence-ON pins: wallet rail explicit (P0 truth fail-closed supersedes
+  // the implicit legacy wallet). OFF behaviour pinned in the P0 describe.
+  useCustomerStore().platform = { wallet_real_money_enabled: true };
   vi.clearAllMocks();
   localStorage.clear(); // the marketplace cart is persisted per-restaurant
-  api.get.mockImplementation(() => Promise.resolve({ data: {} }));
+  api.get.mockImplementation((url) =>
+    Promise.resolve(
+      String(url).includes("/customer/session/")
+        ? { data: { platform: { wallet_real_money_enabled: true } } }
+        : { data: {} },
+    ),
+  );
   api.post.mockReset();
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
 };
@@ -644,5 +659,32 @@ describe("MarketplaceMenuPage — auto promo vs flash sale preview (M8)", () => 
     await flushPromises();
     expect(wrapper.vm.checkoutError).toBe("");
     expect(api.post).toHaveBeenCalledWith("/marketplace/order/", expect.any(Object));
+  });
+});
+
+describe("MarketplaceMenuPage -- P0 truth: wallet rail fails closed", () => {
+  beforeEach(resetMocks);
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("platform unloaded: wallet unavailable, method cash", async () => {
+    useCustomerStore().setCustomer({ id: 1, name: "Ali", phone: "0611", wallet_balance: "500.00" });
+    const wrapper = mountPage();
+    await flushPromises();
+    useCustomerStore().platform = null;
+    await flushPromises();
+    expect(wrapper.vm.walletUnavailable).toBe(true);
+    expect(wrapper.vm.paymentMethod).toBe("cash");
+    wrapper.unmount();
+  });
+
+  it("explicit licence OFF: wallet unavailable, method cash", async () => {
+    useCustomerStore().setCustomer({ id: 1, name: "Ali", phone: "0611", wallet_balance: "500.00" });
+    const wrapper = mountPage();
+    await flushPromises();
+    useCustomerStore().platform = { wallet_real_money_enabled: false };
+    await flushPromises();
+    expect(wrapper.vm.walletUnavailable).toBe(true);
+    expect(wrapper.vm.paymentMethod).toBe("cash");
+    wrapper.unmount();
   });
 });

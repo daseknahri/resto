@@ -75,9 +75,16 @@ vi.mock("../../lib/qr", () => ({
 }));
 
 import WaiterPage from "../WaiterPage.vue";
+import { useSessionStore } from "../../stores/session";
 
-const mountPage = () =>
-  shallowMount(WaiterPage, {
+const mountPage = () => {
+  // P0 truth: permissions fail closed; seed a waiter who may manage orders
+  // (these pins previously rode the fail-open getter with no session user).
+  useSessionStore().user = {
+    id: 1, role: "tenant_staff",
+    permissions: { manage_orders: true, view_revenue: true, edit_menu: true, kitchen: true },
+  };
+  return shallowMount(WaiterPage, {
     global: {
       stubs: {
         RouterLink: { template: "<a><slot /></a>" },
@@ -86,6 +93,7 @@ const mountPage = () =>
       },
     },
   });
+};
 
 const tableOrder = (overrides = {}) => ({
   id: 1,

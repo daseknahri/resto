@@ -1844,9 +1844,10 @@ const walletBalanceNum = computed(() => {
   return Number.isFinite(n) && n > 0 ? n : 0;
 });
 const walletCoversTotal = computed(() => walletBalanceNum.value >= orderTotal.value);
-// Licence gate: explicit false only (older payloads keep legacy behaviour).
+// Licence gate, fail-closed (P0 truth): explicit true only; unloaded or
+// older payloads must not offer the wallet rail while OFF.
 const walletUnavailable = computed(
-  () => customerStore.platform?.wallet_real_money_enabled === false,
+  () => customerStore.platform?.wallet_real_money_enabled !== true,
 );
 // Trusted-customer cash-on-handover (COD): eligibility comes from the marketplace
 // menu payload (backend reports cod_eligible for the signed-in customer).
@@ -1861,7 +1862,8 @@ const codConfirmationRequired = computed(
 const guestCodEligible = computed(
   () => !customerStore.isAuthenticated && restaurant.value?.guest_cod_enabled === true
 );
-const paymentMethod = ref('wallet'); // 'wallet' | 'cash' (cash only when codEligible)
+// P0 truth: default cash/COD until the wallet rail is explicitly ON.
+const paymentMethod = ref('cash'); // 'wallet' | 'cash' (cash only when codEligible)
 // The server only honours cash-on-handover for IMMEDIATE orders — a scheduled (advance)
 // order silently falls back to the wallet. So while "Schedule for later" is on, cash is
 // not offered and never reported as chosen (the wallet panel + shortfall gate apply).
@@ -1876,7 +1878,7 @@ watch(guestCodEligible, (ok) => {
 }, { immediate: true });
 // If eligibility drops (e.g. a different restaurant), fall back to wallet.
 watch(codEligible, (ok) => {
-  if (!ok && paymentMethod.value === 'cash') paymentMethod.value = 'wallet';
+  if (!ok && paymentMethod.value === 'cash' && !walletUnavailable.value) paymentMethod.value = 'wallet';
   if (ok && walletUnavailable.value && !scheduleBlocksCash.value) paymentMethod.value = 'cash';
 });
 watch(walletUnavailable, (unavailable) => {
