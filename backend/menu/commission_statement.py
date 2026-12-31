@@ -102,7 +102,7 @@ def _clean_choice(value, allowed):
     return value if value in allowed else ""
 
 
-def _clean_money(value):
+def _clean_money(value, *, signed=False):
     """Stored statement money as a plain finite float, else 0.
 
     Next129 C fresh (next128 residual lead): the frozen
@@ -111,6 +111,12 @@ def _clean_money(value):
     and crashed the PDF formatter. JSON money is a plain
     finite number only; garbage reads zero (the stored-
     respelled-reads-unconfigured rule).
+
+    Next140 C fresh: a negative stored figure still
+    served verbatim (negative revenue/delivery/
+    commission/captured/tips -- the write shape is
+    non-negative money, the rate rule next138).
+    Negative reads zero; only net_payout is signed.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0.0
@@ -118,10 +124,12 @@ def _clean_money(value):
 
     if not _math_money.isfinite(value) or abs(value) > 10 ** 15:
         return 0.0
+    if value < 0 and not signed:
+        return 0.0
     return float(value)
 
 
-def _clean_frozen_money(value):
+def _clean_frozen_money(value, *, signed=False):
     """Frozen line money as a plain finite float, else 0.
 
     Next131 C fresh: frozen line money is stored Decimal
@@ -133,8 +141,10 @@ def _clean_frozen_money(value):
     if isinstance(value, Decimal):
         if not value.is_finite() or abs(value) > 10 ** 15:
             return 0.0
+        if value < 0 and not signed:
+            return 0.0
         return float(value)
-    return _clean_money(value)
+    return _clean_money(value, signed=signed)
 
 
 def _clean_rate(value):
@@ -192,7 +202,8 @@ def clean_summary(value):
         value = {}
     summary = {"order_count": _clean_count(value.get("order_count"))}
     for _key in _SUMMARY_MONEY:
-        summary[_key] = _clean_money(value.get(_key))
+        summary[_key] = _clean_money(
+            value.get(_key), signed=_key == "net_payout")
     summary["currency"] = _clean_currency(value.get("currency"))
     if value.get("mixed_currency") is True:
         summary["mixed_currency"] = True
@@ -227,7 +238,9 @@ def clean_per_currency(value):
         for _key in _PER_CURRENCY_MONEY:
             bucket[_key] = float(
                 Decimal(str(bucket[_key]))
-                + Decimal(str(_clean_money(entry.get(_key)))))
+                + Decimal(str(_clean_money(
+                    entry.get(_key),
+                    signed=_key == "net_payout"))))
     return order
 
 
@@ -428,6 +441,10 @@ def _clean_live_money_decimal(value):
     else:
         return Decimal("0")
     if not amount.is_finite() or abs(amount) > 10 ** 15:
+        return Decimal("0")
+    if amount < 0:
+        # Next140 C: negative live money reads zero,
+        # the frozen-row rule.
         return Decimal("0")
     return amount
 
@@ -798,7 +815,8 @@ def render_statement_pdf(year, month, orders_data, per_currency, *, issued=False
             "commission_captured": _clean_money(
                 _row.get("commission_captured")),
             "commission_rate_applied": _clean_rate(_rate),
-            "net_payout": _clean_money(_row.get("net_payout")),
+            "net_payout": _clean_money(
+                _row.get("net_payout"), signed=True),
             "currency": _clean_currency(_row.get("currency")),
             "is_cod": _row.get("is_cod") is True,
         })
@@ -1109,7 +1127,8 @@ def frozen_orders_data(stmt):
             "commission_rate_applied": _clean_rate(
                 getattr(line, "commission_rate_applied", 0)),
             "net_payout": _clean_frozen_money(
-                getattr(line, "net_payout", 0)),
+                getattr(line, "net_payout", 0),
+                signed=True),
             "currency": _clean_currency(
                 getattr(line, "currency", "")),
             "status": _clean_choice(
