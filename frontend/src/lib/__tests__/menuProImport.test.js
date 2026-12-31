@@ -8,6 +8,7 @@ import {
   buildCsvExample,
   photoKey,
   dishesMissingPhoto,
+  photoAssignCandidates,
   planBulkPhotos,
 } from "../menuProImport";
 
@@ -135,6 +136,22 @@ describe("bulk photos", () => {
       ["inconnu.jpg", "noMatch"],
       ["exemple demo.jpg", "noMatch"],
     ]);
+  });
+
+  it("unmatched entries carry candidate ids; assign candidates never guess (A8)", () => {
+    const rows = [
+      dish(1, 1, { name: "Soupe", image_url: "/media/s.jpg" }),
+      dish(2, 1, { name: "Soupe" }),
+      dish(3, 1, { name: "Tajine" }),
+      dish(4, 1, { name: "Demo", is_demo: true }),
+    ];
+    const plan = planBulkPhotos(rows, ["soupe.jpg", "inconnu.jpg"]);
+    expect(plan.unmatched[0]).toMatchObject({ reason: "ambiguous", candidateDishIds: [1, 2] });
+    // Ambiguous: exactly the same-name rows (replace stays possible, confirmed in page).
+    expect(photoAssignCandidates(rows, plan.unmatched[0]).map((d) => d.id)).toEqual([1, 2]);
+    // No-match: only rows still missing a photo, demo excluded.
+    expect(photoAssignCandidates(rows, plan.unmatched[1]).map((d) => d.id)).toEqual([2, 3]);
+    expect(photoAssignCandidates(rows, null).map((d) => d.id)).toEqual([2, 3]);
   });
 
   it("empty inputs plan nothing", () => {
