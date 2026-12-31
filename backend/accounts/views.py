@@ -1239,10 +1239,18 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # signing-key id, the same collapsed fingerprint)
     # verified. Present sub/aud/azp/kid/jti/nonce/sid
     # are pairwise distinct, except aud == azp.
+    # Next139 B fresh (Google tokeninfo lane):
+    # preferred_username, the other present identity
+    # claim, was never cross-checked against the
+    # subject/client/token identities, so the identical
+    # value as the username and the sub/aud/azp/kid/
+    # jti/nonce/sid (a collapsed fingerprint) verified.
+    # It joins the pairwise-distinct set; the email lane
+    # stays outside it (a username may be the email).
     _identity_claims = [
         (_k, data[_k]) for _k in
         ("sub", "aud", "azp", "kid", "jti", "nonce",
-         "sid")
+         "sid", "preferred_username")
         if _k in data]
     for _i, (_k1, _v1) in enumerate(_identity_claims):
         for _k2, _v2 in _identity_claims[_i + 1:]:
