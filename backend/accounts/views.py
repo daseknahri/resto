@@ -1247,10 +1247,19 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
     # jti/nonce/sid (a collapsed fingerprint) verified.
     # It joins the pairwise-distinct set; the email lane
     # stays outside it (a username may be the email).
+    # Next140 B fresh (Google tokeninfo lane): the
+    # remaining present identity/hash claims were never
+    # cross-checked either -- hd identical to the
+    # subject/client/username identity, or at_hash/
+    # c_hash identical to a token id (the same collapsed
+    # fingerprint), verified. Present hd/at_hash/c_hash
+    # join the pairwise-distinct set; aud == azp and
+    # the email lane stay pinned outside it.
     _identity_claims = [
         (_k, data[_k]) for _k in
         ("sub", "aud", "azp", "kid", "jti", "nonce",
-         "sid", "preferred_username")
+         "sid", "preferred_username", "hd", "at_hash",
+         "c_hash")
         if _k in data]
     for _i, (_k1, _v1) in enumerate(_identity_claims):
         for _k2, _v2 in _identity_claims[_i + 1:]:
