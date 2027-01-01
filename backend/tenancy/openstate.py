@@ -85,7 +85,21 @@ def tenant_timezone(profile):
     try:
         from zoneinfo import ZoneInfo
         from django.conf import settings
-        tz_name = (getattr(profile, "timezone", "") or "").strip() or getattr(settings, "TIME_ZONE", "") or "UTC"
+        # Next141 C fresh (next140 residual lead): a
+        # padded stored profile timezone was strip()-
+        # coerced into a live zone instead of reading
+        # unconfigured. Plain write shape only
+        # (unpadded text, <=64, the Profile.timezone
+        # cap); garbage/padded/non-text reads the
+        # platform fallback, like blank/invalid.
+        _stored_tz = getattr(profile, "timezone", "")
+        if isinstance(_stored_tz, str) \
+                and 1 <= len(_stored_tz) <= 64 \
+                and _stored_tz == _stored_tz.strip():
+            tz_name = _stored_tz
+        else:
+            tz_name = getattr(
+                settings, "TIME_ZONE", "") or "UTC"
         return ZoneInfo(tz_name)
     except Exception:
         return _tz.utc  # invalid/unknown tz → safe UTC fallback
