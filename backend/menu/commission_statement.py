@@ -546,12 +546,21 @@ def compute_statement(profile, year, month, *, branch_id=None):
     for _candidate in (
             getattr(profile, "timezone", None),
             getattr(settings, "TIME_ZONE", None), "UTC"):
+        # Next142 C fresh (next141 residual lead): the
+        # padded stored profile timezone was belted in
+        # openstate.tenant_timezone, but here it was
+        # still strip()-coerced into the live bucket
+        # zone (and the stripped tz_name stamped).
+        # Plain write shape only (unpadded, <=64, the
+        # Profile.timezone cap); garbage/padded reads
+        # the platform fallback, like blank/invalid.
         if not isinstance(_candidate, str) \
-                or not _candidate.strip():
+                or not 1 <= len(_candidate) <= 64 \
+                or _candidate != _candidate.strip():
             continue
         try:
-            _tz = ZoneInfo(_candidate.strip())
-            tz_name = _candidate.strip()
+            _tz = ZoneInfo(_candidate)
+            tz_name = _candidate
             break
         except Exception:
             continue
