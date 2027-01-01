@@ -12,6 +12,7 @@ import {
   planBulkPhotos,
   cardPreviewDishes,
   shouldSuggestCardLayout,
+  fittingLite,
 } from "../menuProImport";
 
 const cat = (id, extra = {}) => ({ id, name: `Cat${id}`, is_published: true, ...extra });
@@ -211,5 +212,38 @@ describe("card-layout suggestion (A8 item 1)", () => {
     expect(shouldSuggestCardLayout({ attached: 1, layout: "card", dishes: [withPhoto] })).toBe(false);
     expect(shouldSuggestCardLayout({ attached: 1, layout: "row", dishes: [dish(2, 1)] })).toBe(false);
     expect(shouldSuggestCardLayout({ attached: 1, layout: "row", dishes: [dish(3, 1, { is_demo: true, image_url: "/media/d.jpg" })] })).toBe(false);
+  });
+});
+
+describe("fittingLite (next147-B)", () => {
+  it("skippable: no answers preselects nothing and never walls", () => {
+    expect(fittingLite()).toEqual({
+      packKey: null, businessType: null, doors: ["qr"], skippable: true,
+    });
+    expect(fittingLite({ what: "unknown", where: "x", how: "y" }).packKey).toBeNull();
+  });
+
+  it("store first: a Tangier shop answering WhatsApp + cash gets the store pack", () => {
+    const fit = fittingLite({ what: "store", where: "whatsapp", how: "cash" });
+    expect(fit.packKey).toBe("convenience_store");
+    expect(fit.businessType).toBe("grocery");
+    expect(fit.doors).toEqual(["qr", "whatsapp"]);
+  });
+
+  it("cafe/restaurant/bakery/pharmacy map to their packs and doors", () => {
+    expect(fittingLite({ what: "cafe", where: "in_store", how: "cash" }))
+      .toMatchObject({ packKey: "cafe", businessType: "cafe", doors: ["qr", "caisse"] });
+    expect(fittingLite({ what: "restaurant", where: "delivery", how: "cash" }))
+      .toMatchObject({ packKey: "moroccan", businessType: "restaurant", doors: ["qr", "whatsapp", "delivery"] });
+    expect(fittingLite({ what: "bakery" }))
+      .toMatchObject({ packKey: "bakery_traditional", businessType: "bakery" });
+    expect(fittingLite({ what: "pharmacy", where: "whatsapp", how: "transfer" }))
+      .toMatchObject({ packKey: "parapharmacie", businessType: "pharmacy", doors: ["qr", "whatsapp"] });
+  });
+
+  it("how they are paid today never invents a wallet door", () => {
+    for (const how of ["cash", "transfer", "card"]) {
+      expect(fittingLite({ what: "store", how }).doors).not.toContain("wallet");
+    }
   });
 });
