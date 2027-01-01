@@ -1427,6 +1427,31 @@ def _clean_subscription_status(value):
     return value
 
 
+
+def _clean_stored_plan_code(value) -> str:
+    """Next147 A fresh (next146 residual lead): the billing
+    envelope stored text cleans on read, but the stored
+    plan code still served through external_plan_code,
+    which strip/lower-coerces it -- a respelled, control/
+    bidi, inner-space or overlong code served as a sound
+    plan identity and a non-text code crashed .strip().
+    Plain slug write shape only (Plan.code SlugField,
+    <=50); garbage reads unconfigured (""), the canonical/
+    external mapping, alias codes and the unknown plain
+    plan_code pin kept."""
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 50 \
+            or not value[0].isascii() \
+            or not (value[0].islower()
+                    or value[0].isdigit()) \
+            or any(not (_c.isascii()
+                        and (_c.islower() or _c.isdigit()
+                             or _c in "-_"))
+                   for _c in value):
+        return ""
+    return external_plan_code(value)
+
+
 def arrears_state(invoices, today: date | None = None) -> dict:
     today = today or timezone.localdate()
     # Next22 A fresh: an invalid-period invoice cannot be paid or
@@ -1682,7 +1707,9 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
                 getattr(sub, "status", None)) if sub else None),
         "subscription_end_date": sub.end_date.isoformat() if sub and sub.end_date else None,
         "pending_plan_code": (
-            external_plan_code(sub.pending_plan.code)
+            _clean_stored_plan_code(
+                getattr(getattr(sub, "pending_plan", None),
+                        "code", "")) or None
             if sub is not None and getattr(sub, "pending_plan_id", None) else None
         ),
         "pending_plan_effective_date": (
@@ -1783,7 +1810,9 @@ def serialize_invoice(invoice) -> dict:
         "tenant_slug": _slug,
         "tenant_name": _plain(
             getattr(invoice.tenant, "name", None), 200),
-        "plan_code": external_plan_code(getattr(invoice.plan, "code", "")),
+        "plan_code": _clean_stored_plan_code(
+            getattr(getattr(invoice, "plan", None),
+                    "code", "")),
         "amount": str(invoice_amount_value(invoice.amount)),
         "currency": _currency,
         "period_start": invoice.period_start.isoformat(),
