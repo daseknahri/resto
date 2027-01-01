@@ -4982,7 +4982,16 @@ class OwnerDashboardView(APIView):
             from zoneinfo import ZoneInfo as _ZoneInfo
             from django.conf import settings as _djsettings
             _profile = getattr(tenant, "profile", None)
-            _tz_name = (getattr(_profile, "timezone", "") or "").strip() or getattr(_djsettings, "TIME_ZONE", "UTC")
+            # Next143 C: padded stored tz reads
+            # unconfigured (see _profile_now).
+            _stored_tz = getattr(
+                _profile, "timezone", "")
+            _tz_name = _stored_tz if (
+                isinstance(_stored_tz, str)
+                and 1 <= len(_stored_tz) <= 64
+                and _stored_tz
+                == _stored_tz.strip()) else getattr(
+                _djsettings, "TIME_ZONE", "UTC")
             _tenant_tz = _ZoneInfo(_tz_name)
         except Exception:
             _tenant_tz = None  # fall back to DB default (UTC) on invalid tz
