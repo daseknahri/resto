@@ -124,8 +124,9 @@ def test_stamp_format_lane_style():
         head="2e89342c1e0ce3803fb7cf948212e36a6dae347d",
         branch="gap-hunt/kepoli-next147-c-20270101",
         chunk_passed=[3622, 1925, 1552, 4017],
-        passed=11116,
+        passed=11115,
         failed=0,
+        skipped=1,
         known=0,
         new=0,
         files=1029,
@@ -134,7 +135,7 @@ def test_stamp_format_lane_style():
         finished="2027-01-01T21:18:00+00:00",
         duration_s=2880,
     )
-    assert "11,116 passed / 0 failed" in stamp
+    assert "11,115 passed / 0 failed / 1 skipped" in stamp
     assert "(3622/1925/1552/4017)" in stamp
     assert "wallet 4x False" in stamp
     assert "2e89342c" in stamp

@@ -60,7 +60,7 @@ Printed and written to the state dir
 logs beside them):
 
 ```
-BE sequential recount **11,116 passed / 0 failed** (3622/1925/1552/4017)
+BE sequential recount **11,116 passed / 0 failed / 0 skipped** (3650/1836/1531/4098)
 head <full sha> branch <branch> chunks 4 files 1029 known-failures 0 new-failures 0
 wallet 4x False (SHARED_WALLET_ENABLED/WALLET_P2P_ENABLED/WALLET_PARTNER_P2P_ENABLED/WALLET_REAL_MONEY_ENABLED=false)
 env DJANGO_DEBUG=True PYTEST_REQUIRE_DB=1 pg throwaway tuned (...) port 5437
@@ -69,6 +69,14 @@ started ... finished ... duration ...s
 
 Paste the stamp into the lane record verbatim. `--expect-passed`
 makes a baseline drift fail loudly instead of being eyeballed.
+Chunk logs carry `-rs` skip reasons. One known wall-clock skip:
+`test_delivery_wave_dd.py::test_shift_reminder_dedupes` skips
+"near midnight" when chunk 1 reaches it at/after 20:00
+Africa/Casablanca (shift end = now+4h wraps) — an evening recount
+therefore stamps baseline-1 passed / +1 skipped, 0 failed
+(proven 1 Jan 2027: 11,115/0/1 vs 11,116/0/0 before 20:00).
+Run before 20:00 local for the exact baseline, or classify the
+skip from the chunk log.
 
 ## Proof tests
 

@@ -231,6 +231,7 @@ def format_stamp(
     chunk_passed,
     passed,
     failed,
+    skipped=0,
     known,
     new,
     files,
@@ -243,8 +244,8 @@ def format_stamp(
     return "\n".join(
         [
             (
-                f"BE sequential recount **{passed:,} passed / {failed} failed** "
-                f"({per_chunk})"
+                f"BE sequential recount **{passed:,} passed / {failed} failed "
+                f"/ {skipped} skipped** ({per_chunk})"
             ),
             (
                 f"head {head} branch {branch} chunks {len(chunk_passed)} "
@@ -409,6 +410,7 @@ def main(argv=None):
         for i, chunk in enumerate(chunks, 1):
             if not chunk:
                 results.append({"passed": 0, "failed": 0, "errors": 0,
+                                "skipped": 0,
                                 "failed_ids": [], "summary_line": "empty chunk"})
                 continue
             digest = hashlib.sha256(
@@ -433,7 +435,7 @@ def main(argv=None):
             with open(log_path, "w", encoding="utf-8") as log:
                 proc = subprocess.run(
                     [args.python, "-u", "-m", "pytest", "-q",
-                     "-p", "no:cacheprovider", "-rf",
+                     "-p", "no:cacheprovider", "-rf", "-rs",
                      "--basetemp", os.path.join(state_dir, f"basetemp{i}"),
                      *chunk],
                     cwd=os.path.join(repo, "backend"),
@@ -462,7 +464,9 @@ def main(argv=None):
     stamp = format_stamp(
         head=head, branch=branch,
         chunk_passed=[r["passed"] for r in results],
-        passed=passed, failed=failed, known=len(known), new=len(new) + errors,
+        passed=passed, failed=failed,
+        skipped=sum(r.get("skipped", 0) for r in results),
+        known=len(known), new=len(new) + errors,
         files=len(files), port=args.port,
         started=started_dt.isoformat(), finished=finished_dt.isoformat(),
         duration_s=int((finished_dt - started_dt).total_seconds()),
