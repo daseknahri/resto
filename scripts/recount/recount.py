@@ -302,27 +302,37 @@ def start_pg(container, port, password):
     )
     if out.returncode != 0:
         raise RecountError(f"docker run failed: {out.stderr.strip()}")
+    # pg_isready alone is not enough: during initdb a temporary server
+    # answers, then restarts and drops connections. Require a real
+    # SELECT 1 through psql before declaring readiness.
     for _ in range(90):
         ready = _run(
-            ["docker", "exec", container, "pg_isready", "-U", "kepoli_recount"]
+            ["docker", "exec", container, "psql", "-U", "kepoli_recount",
+             "-d", "postgres", "-tAc", "SELECT 1"]
         )
-        if ready.returncode == 0:
+        if ready.returncode == 0 and ready.stdout.strip() == "1":
             return
         time.sleep(1)
     raise RecountError("throwaway pg did not become ready in 90s")
 
 
-def create_chunk_dbs(container, chunks):
+def create_chunk_dbs(container, chunks, attempts=30):
     for i in range(1, chunks + 1):
         db = f"kep_recount_chunk{i}"
-        out = _run(
-            [
-                "docker", "exec", container, "psql", "-U", "kepoli_recount",
-                "-d", "postgres", "-c", f"CREATE DATABASE {db}",
-            ]
-        )
-        if out.returncode != 0:
-            raise RecountError(f"create {db} failed: {out.stderr.strip()}")
+        out = None
+        for _ in range(attempts):
+            out = _run(
+                [
+                    "docker", "exec", container, "psql", "-U", "kepoli_recount",
+                    "-d", "postgres", "-c", f"CREATE DATABASE {db}",
+                ]
+            )
+            if out.returncode == 0:
+                break
+            time.sleep(1)  # initdb restart window: connection dropped
+        if out is None or out.returncode != 0:
+            detail = out.stderr.strip() if out else "no attempt"
+            raise RecountError(f"create {db} failed: {detail}")
 
 
 def main(argv=None):
@@ -483,4 +493,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except RecountError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
