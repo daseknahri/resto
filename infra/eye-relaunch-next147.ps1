@@ -1,6 +1,6 @@
 # Combined-next147 eye relaunch (integrator, 1 Jan 2027).
 # DO NOT RUN until: C acceptance recount finished, combined-next147
-# sequential recount green (expect 11140) + FE recount/walk green,
+# sequential recount green (expect 11156 after content+xtenant fold) + FE recount/walk green,
 # expected-head file written. Eye stays 2e89342c TEST NOW until then.
 # Wallet gate assert (lane-B corrected copy, single-quoted values
 # accepted) is inlined AFTER .env copy, BEFORE env-load/migrate/
@@ -16,18 +16,36 @@ $envSrc="$old\backend\.env"; if(-not (Test-Path $envSrc)){ $envSrc="$old\backend
 "envSrc=$envSrc exists=$(Test-Path $envSrc)"
 Copy-Item $envSrc "$wt\backend\.env" -Force
 if(Test-Path "$old\frontend\.env"){ Copy-Item "$old\frontend\.env" "$wt\frontend\.env" -Force }
-# --- WALLET GATE ASSERT (abort = eye untouched, nothing killed yet) ---
+# --- WALLET GATE ASSERT (fixed fail-closed 20:13, abort = eye untouched) ---
 $walletFlags=@('SHARED_WALLET_ENABLED','WALLET_P2P_ENABLED','WALLET_PARTNER_P2P_ENABLED','WALLET_REAL_MONEY_ENABLED')
 $seen=@{}
+foreach($f in $walletFlags){ $seen[$f]=@() }
+$bad=@()
 Get-Content "$wt\backend\.env" | ForEach-Object {
-  if($_ -match '^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*["'']?([^"''\s#]*)["'']?\s*(?:#.*)?$'){
-    if($walletFlags -contains $Matches[1]){ $seen[$Matches[1]]=@($seen[$Matches[1]])+$Matches[2] }
+  $line=$_
+  if($line -match '^\s*(#.*)?$'){ return }
+  if($line -match '^\s*(?:([A-Za-z]+)\s+)?([A-Za-z0-9_]+)\s*=\s*(?:"([^"]*)"|([^"\s#]*))\s*(?:#.*)?$'){
+    $exp=$Matches[1]; $rawName=$Matches[2]; $val=$Matches[3]
+    if([string]::IsNullOrEmpty($val)){ $val=$Matches[4] }
+    $norm=$rawName.ToUpperInvariant()
+    if($walletFlags -contains $norm){
+      if([string]::IsNullOrEmpty($exp)){ $exp='-' }
+      $seen[$norm] += "$rawName`t$val`t$exp"
+    }
+  } else {
+    foreach($f in $walletFlags){
+      if($line -match "(?i)\b$f\b"){ $bad += $f }
+    }
   }
 }
 foreach($f in $walletFlags){
-  $vals=@($seen[$f] | Where-Object { $null -ne $_ })
+  $vals=@($seen[$f])
+  if($bad -contains $f){ "WALLET GATE FAIL $f malformed mention - abort, eye untouched"; exit 1 }
   if($vals.Count -ne 1){ "WALLET GATE FAIL $f count=$($vals.Count) - abort, eye untouched"; exit 1 }
-  if($vals[0].ToLower() -notin @('false','0')){ "WALLET GATE FAIL $f not false - abort, eye untouched"; exit 1 }
+  $parts=$vals[0] -split "`t",3
+  if($parts[0] -cne $f){ "WALLET GATE FAIL $f non-canonical name case '$($parts[0])' - abort, eye untouched"; exit 1 }
+  if($parts[2] -cnotin @('-','export')){ "WALLET GATE FAIL $f non-canonical prefix '$($parts[2])' - abort, eye untouched"; exit 1 }
+  if($parts[1].ToLowerInvariant() -notin @('false','0')){ "WALLET GATE FAIL $f not false - abort, eye untouched"; exit 1 }
   "$f=false OK"
 }
 # --- end wallet gate assert ---
@@ -62,3 +80,4 @@ schtasks /run /tn KepoliCombBackend | Out-Null
 schtasks /run /tn KepoliCombFrontend | Out-Null
 "started $(Get-Date -Format o)"
 exit 0
+
