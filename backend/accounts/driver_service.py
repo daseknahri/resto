@@ -139,7 +139,12 @@ def _tenant_timezone(tenant_id) -> str:
             .values_list("timezone", flat=True)
             .first()
         )
-        name = (name or "").strip()
+        # Next143 C: padded stored tz reads
+        # unconfigured (see _profile_now).
+        if not isinstance(name, str) \
+                or not 1 <= len(name) <= 64 \
+                or name != name.strip():
+            name = ""
         if name:
             from zoneinfo import ZoneInfo
 

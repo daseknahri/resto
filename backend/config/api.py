@@ -242,8 +242,12 @@ def _tenant_timezones():
         # in _tenant_timezone_errors so _check_tzdata can say so instead of
         # reporting an empty list as clean.
         for z in Profile.objects.values_list("timezone", flat=True).distinct():
-            if z and str(z).strip():
-                zones.add(str(z).strip())
+            # Next143 C: a padded stored tz reads
+            # unconfigured everywhere else, so it is
+            # not a configured zone here either.
+            if isinstance(z, str) and 1 <= len(z) <= 64 \
+                    and z == z.strip():
+                zones.add(z)
     except Exception:
         logger.exception("tzdata check: could not read tenant timezones")
         _tenant_timezone_errors.append("profile-read")

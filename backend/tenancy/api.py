@@ -314,7 +314,17 @@ def _refresh_meta_is_open_now(payload):
             from .openstate import schedule_open_now
             try:
                 from zoneinfo import ZoneInfo
-                tz_name = (raw.get("timezone") or "").strip() or getattr(settings, "TIME_ZONE", "") or "UTC"
+                # Next143 C: padded stored tz
+                # reads unconfigured (see
+                # menu.views._profile_now).
+                _stored_tz = raw.get("timezone")
+                tz_name = _stored_tz if (
+                    isinstance(_stored_tz, str)
+                    and 1 <= len(_stored_tz) <= 64
+                    and _stored_tz
+                    == _stored_tz.strip()) else (
+                    getattr(settings, "TIME_ZONE", "")
+                    or "UTC")
                 now_local = _dt.now(ZoneInfo(tz_name))
             except Exception:
                 now_local = _dt.now(_utc.utc)
