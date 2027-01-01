@@ -366,14 +366,43 @@ def issued_meta(stmt):
 
 
 def _decimal_or_none(value):
-    """Plain finite Decimal from a stored/live amount, else None."""
+    """Plain finite Decimal from a stored/live amount, else None.
+
+    Next144 C fresh (stored-statement lane): the drift
+    amount reader coerced through Decimal(str(...)), so
+    a respelled string amount ("1e3", padded, signed-plus,
+    leading-zero, huge) read as a sound figure, compared
+    equal to the live amount (no drift flagged) and
+    served verbatim in the drift dict. Plain finite
+    Decimal/int/float or plain decimal text only, the
+    sibling money cap; garbage reads unconfigured
+    (None, flags as drift). The _capture_status
+    plain-text pin is untouched.
+    """
     if isinstance(value, bool) or value is None:
         return None
-    try:
+    if isinstance(value, Decimal):
+        amount = value
+    elif isinstance(value, (int, float)):
+        import math as _math_drift
+
+        if isinstance(value, float) \
+                and not _math_drift.isfinite(value):
+            return None
         amount = Decimal(str(value))
-    except Exception:
+    elif isinstance(value, str):
+        import re as _re_drift
+
+        if not _re_drift.fullmatch(
+                r"-?(?:0|[1-9][0-9]{0,14})"
+                r"(?:\.[0-9]+)?", value):
+            return None
+        amount = Decimal(value)
+    else:
         return None
-    return amount if amount.is_finite() else None
+    if not amount.is_finite() or abs(amount) > 10 ** 15:
+        return None
+    return Decimal(format(amount, "f"))
 
 
 _ORDER_STATUSES = (
