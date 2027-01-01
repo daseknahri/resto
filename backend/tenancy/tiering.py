@@ -8,6 +8,9 @@ PRODUCTS = {
     "menu_whatsapp": {
         "plan_code": "starter", "external_code": "basic", "order": 1,
         "name": "Menu + WhatsApp", "price_monthly_mad": "99.00",
+        # Jyoti YES 1 Jan 2027: 99/149/249 are TTC (client pays the
+        # printed number; TVA inside, never added on invoice).
+        "price_tax_basis": "TTC",
         "price_status": "decided",
         "capabilities": {
             "online_menu": True, "menu_builder": True,
@@ -25,7 +28,8 @@ PRODUCTS = {
         # 149 MAD/mo decided-for-start (user ruling 19 Dec 2026: keep 149
         # first). Market anchor: Amplify Commandes 100 DH/mo + 500 once,
         # Amplify POS 199 HT / Restaurant 349 HT, inyad Food Lite 199 HT.
-        "price_monthly_mad": "149.00", "price_status": "decided_for_start",
+        "price_monthly_mad": "149.00", "price_tax_basis": "TTC",
+        "price_status": "decided_for_start",
         "capabilities": {
             "online_menu": True, "menu_builder": True,
             "whatsapp_orders": True, "whatsapp_reservations": True,
@@ -39,6 +43,7 @@ PRODUCTS = {
     "full_pos": {
         "plan_code": "pro", "external_code": "pro", "order": 3,
         "name": "Full POS", "price_monthly_mad": "249.00",
+        "price_tax_basis": "TTC",
         "price_status": "decided",
         "capabilities": {
             "online_menu": True, "menu_builder": True,

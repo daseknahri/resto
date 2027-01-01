@@ -88,6 +88,9 @@ class TierMatrixBackendTests(SimpleTestCase):
         self.assertEqual(PRODUCTS[P1]["price_monthly_mad"], "99.00")
         self.assertEqual(PRODUCTS[P2]["price_monthly_mad"], "149.00")
         self.assertEqual(PRODUCTS[P3]["price_monthly_mad"], "249.00")
+        # Jyoti YES 1 Jan 2027: printed price is TTC on every tier.
+        for code in ALL:
+            self.assertEqual(PRODUCTS[code]["price_tax_basis"], "TTC", code)
 
     def test_capability_matrix(self):
         expected = {

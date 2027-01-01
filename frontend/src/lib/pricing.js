@@ -1,7 +1,9 @@
 /**
- * Platform pricing — three tiers (user decisions 14 + 19 Dec 2026):
- * menu + WhatsApp 99 MAD/mo, online ordering 149 MAD/mo
- * (decided-for-start), full POS 249 MAD/mo. Those seed prices live on
+ * Platform pricing — three tiers (user decisions 14 + 19 Dec 2026,
+ * TTC ruling 1 Jan 2027): menu + WhatsApp 99 MAD TTC/mo, online
+ * ordering 149 MAD TTC/mo (decided-for-start), full POS 249 MAD
+ * TTC/mo. Client pays the printed number; TVA inside, never added.
+ * Those seed prices live on
  * the backend Plan rows; this module never invents a price.
  *
  * Prices come from the backend (GET /api/public/plans/, owner-editable

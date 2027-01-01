@@ -259,7 +259,7 @@
 
                     <div role="group" :aria-label="t('ownerLayout.groupAccount')">
                       <p class="owner-settings-section" aria-hidden="true">{{ t("ownerLayout.groupAccount") }}</p>
-                      <RouterLink v-if="!isMenuOnly && !tenant.isOnlineOrdering" class="owner-settings-item" role="menuitem" :to="{ name: 'owner-staff' }" @click="closeSettingsMenu">
+                      <RouterLink v-if="!isMenuOnly" class="owner-settings-item" role="menuitem" :to="{ name: 'owner-staff' }" @click="closeSettingsMenu">
                         <AppIcon name="user" class="owner-settings-item-icon" />
                         <span>{{ t("ownerLayout.staff") }}</span>
                       </RouterLink>

@@ -40,6 +40,7 @@
           </button>
           <p v-else-if="notificationPermission === 'denied'" class="max-w-56 text-[11px] leading-snug text-slate-500">{{ t('ownerOrders.notificationsDeniedHint') }}</p>
           <button
+            v-if="canSeeMoney"
             class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 px-3 py-1.5 text-sm"
             :disabled="exporting || !order.orders.length"
             :aria-label="exporting ? t('ownerOrders.exporting') : t('ownerOrders.exportCsv')"
@@ -83,7 +84,7 @@
           <p class="truncate text-xl font-bold text-white tabular-nums leading-none sm:text-2xl">{{ todayStats.count }}</p>
           <p class="mt-1 truncate text-[10px] uppercase tracking-[0.15em] text-slate-400">{{ t("ownerOrders.todayOrders") }}</p>
         </div>
-        <div class="min-w-0 border-x border-slate-800 px-1 text-center">
+        <div v-if="canSeeMoney" class="min-w-0 border-x border-slate-800 px-1 text-center">
           <p class="truncate text-xl font-bold text-[var(--color-secondary)] tabular-nums leading-none sm:text-2xl" :title="formatCurrency(todayStats.revenue, todayStats.currency)">{{ formatCurrency(todayStats.revenue, todayStats.currency) }}</p>
           <p class="mt-1 truncate text-[10px] uppercase tracking-[0.15em] text-slate-400">{{ t("ownerOrders.todayRevenue") }}</p>
         </div>
@@ -756,7 +757,7 @@
               {{ t('waiterPage.paidSoFar', { paid: formatCurrency(o.amount_paid, o.currency), left: formatCurrency(o.outstanding, o.currency) }) }}
             </p>
             <!-- Next21 B carried: refund-due drawer (see WaiterOrderCard). -->
-            <p v-if="Number.isFinite(Number(o.refund_due)) && Number(o.refund_due) > 0" class="text-[10px] font-semibold tabular-nums text-red-300" data-testid="refund-due">
+            <p v-if="canSeeMoney && Number.isFinite(Number(o.refund_due)) && Number(o.refund_due) > 0" class="text-[10px] font-semibold tabular-nums text-red-300" data-testid="refund-due">
               {{ t('ownerOrders.refundDue', { amount: formatCurrency(o.refund_due, o.currency) }) }}<span v-if="refundDueSplit(o)"> ({{ refundDueSplit(o) }})</span>
               <button type="button" class="ms-1 underline disabled:opacity-50" data-testid="refund-handed-back" :disabled="refundHandingBackIds.has(o.id)" @click.stop="markRefundHandedBack(o)">{{ t('ownerOrders.refundHandedBack') }}</button>
             </p>
@@ -966,6 +967,7 @@
                     @click="deliveryAction(o, 'redispatch')"
                   >{{ t('ownerOrders.djRedispatch') }}</button>
                   <button
+                    v-if="canSeeMoney"
                     class="ui-touch-target min-h-[44px] rounded-full border border-red-500/30 bg-red-500/15 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-50"
                     :disabled="deliveryActing === o.id"
                     @click="djConfirmId = o.id"
@@ -1373,7 +1375,7 @@
           <!-- Settle / Mark paid — record payment collected (cash/card); on a
                ready dine-in order this also closes the open tab. -->
           <button
-            v-if="o.payment_status !== 'paid' && o.status !== 'cancelled' && o.confirmation_state !== 'awaiting_call'"
+            v-if="canSeeMoney && o.payment_status !== 'paid' && o.status !== 'cancelled' && o.confirmation_state !== 'awaiting_call'"
             class="ui-touch-target inline-flex items-center justify-center ui-btn-outline ui-press inline-flex items-center gap-1.5 border-emerald-500/40 px-3 py-1.5 text-xs text-emerald-300 hover:border-emerald-400"
             :disabled="settlingOrderId === o.id"
             :aria-busy="settlingOrderId === o.id"
@@ -1571,6 +1573,7 @@ import { ownerOrderLabelKey } from "../lib/deliveryVocab";
 import { useOrderStore } from "../stores/order";
 import { useToastStore } from "../stores/toast";
 import { useTenantStore } from "../stores/tenant";
+import { useSessionStore } from "../stores/session";
 import { usePrintTicket } from "../composables/usePrintTicket";
 import { useOwnerRealtime } from "../composables/useOwnerRealtime";
 import { useToastClearance } from "../composables/useToastClearance";
@@ -1590,6 +1593,12 @@ const { t, itemCountLabel, formatNumber, formatDateTime, currentLocale } = useI1
 const order = useOrderStore();
 const toast = useToastStore();
 const tenant = useTenantStore();
+const session = useSessionStore();
+// P2 staff confirmer (jyoti YES 1 Jan 2027): orders only, no money.
+// Staff without view_revenue see no revenue stat, no CSV export, no
+// refund/mark-paid doors. Owners (canViewRevenue) unchanged. The BE
+// refuses these doors for staff regardless; this keeps the SPA honest.
+const canSeeMoney = computed(() => session.canViewRevenue);
 // Confirm centre segment: default to "to confirm" once a due count
 // is known, unless the owner already picked a segment.
 const ordersSegment = ref("all");
