@@ -80,4 +80,3 @@ schtasks /run /tn KepoliCombBackend | Out-Null
 schtasks /run /tn KepoliCombFrontend | Out-Null
 "started $(Get-Date -Format o)"
 exit 0
-

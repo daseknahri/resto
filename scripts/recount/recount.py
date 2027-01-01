@@ -443,7 +443,7 @@ def main(argv=None):
             with open(log_path, "w", encoding="utf-8") as log:
                 proc = subprocess.run(
                     [args.python, "-u", "-m", "pytest", "-q",
-                     "-p", "no:cacheprovider", "-rf",
+                     "-p", "no:cacheprovider", "-rf", "-rs",
                      "--basetemp", os.path.join(state_dir, f"basetemp{i}"),
                      *chunk],
                     cwd=os.path.join(repo, "backend"),
