@@ -27,6 +27,7 @@ import fr from "../../i18n/messages-fr.js";
 import ar from "../../i18n/messages-ar.js";
 import WaiterPageRaw from "../WaiterPage.vue?raw";
 import OwnerMenuBuilderRaw from "../OwnerMenuBuilder.vue?raw";
+import { useSessionStore } from "../../stores/session";
 
 vi.mock("../../composables/useI18n", () => ({
   useI18n: () => ({
@@ -194,6 +195,7 @@ describe("Wave G — OwnerOrders one filter band (POS-UX-22)", () => {
   });
 
   const mountWith = async (orders) => {
+    useSessionStore().user = { role: "tenant_owner" };
     wrapper = shallowMount(OwnerOrders);
     await flushPromises();
     useOrderStore().orders = orders;

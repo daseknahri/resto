@@ -67,6 +67,7 @@ const _match = (url) => {
   return hit ? _routes[hit] : { data: {} };
 };
 vi.mock("../../lib/api", () => ({
+  extractApiErrorMessage: () => "error",
   default: {
     get: vi.fn((url) => Promise.resolve(_match(url))),
     post: vi.fn(() => Promise.resolve({ data: {} })),
@@ -100,9 +101,11 @@ vi.mock("vue-router", () => ({
 }));
 
 import OwnerOrders from "../OwnerOrders.vue";
+import { useSessionStore } from "../../stores/session";
 
-const mountOrders = () =>
-  shallowMount(OwnerOrders, {
+const mountOrders = () => {
+  useSessionStore().user = { role: "tenant_owner" };
+  return shallowMount(OwnerOrders, {
     global: {
       stubs: {
         RouterLink: RouterLinkStub,
@@ -111,6 +114,7 @@ const mountOrders = () =>
       },
     },
   });
+};
 
 // A minimal-but-realistic active order carrying exactly the fields the active-board card and
 // its computeds read (order_number, status, fulfillment_type, currency, total, created_at,
