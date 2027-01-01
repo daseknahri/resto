@@ -103,10 +103,10 @@ class Next143AFactureSnapshotMoneyTests(SimpleTestCase):
             "payments": [{
                 "method": "cash", "amount": "110"}]})
         self.assertEqual(payload["total_ttc"], "110")
+        self.assertEqual(
+            payload["payments"][0]["amount"], "110")
         payload = _payload({"lines": [{
             "name": "Tajine", "qty": 1,
             "tva_rate": "10"}]})
         self.assertEqual(
             payload["lines"][0]["tva_rate"], "10")
-        self.assertEqual(
-            payload["payments"][0]["amount"], "110")
