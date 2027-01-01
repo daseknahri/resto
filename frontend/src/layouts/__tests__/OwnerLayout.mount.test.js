@@ -342,6 +342,72 @@ describe("OwnerLayout — mount smoke (owner chrome crash guard)", () => {
     expect(badges.map((b) => b.text())).toEqual(["3", "3"]);
   });
 
+  // next141 B (gap hunt P1-2): kitchen is a daily P3 surface, not a
+  // settings-menu secret -- it gets a top-nav door whenever showKitchen.
+  it("kitchen gets a top-nav door for a full-POS tenant", async () => {
+    useTenantStore().$patch({
+      meta: {
+        name: "Chez Testville",
+        profile: { is_menu_published: true },
+        entitlements: { product_code: "full_pos" },
+      },
+    });
+    wrapper = mountLayout();
+    await flushPromises();
+    await flushPromises();
+    const nav = wrapper.find("nav");
+    expect(nav.exists()).toBe(true);
+    expect(nav.text()).toContain("ownerLayout.kitchen");
+  });
+
+  it("menu-only tenant: no kitchen door in the top nav", async () => {
+    useTenantStore().$patch({
+      meta: { name: "Menu Only", profile: { menu_only_mode: true, is_menu_published: true } },
+    });
+    wrapper = mountLayout();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find("nav").text()).not.toContain("ownerLayout.kitchen");
+  });
+
+  // next141 B: while the wallet licence gate is OFF the wallet door's
+  // real job is cash hand-in + driver commission, so it is labelled
+  // cashAndDrivers; only an explicit shared_wallet_enabled entitlement
+  // (which itself requires real money) earns the Wallet label.
+  it("wallet door reads cashAndDrivers while the wallet gate is off", async () => {
+    useTenantStore().$patch({
+      meta: {
+        name: "Chez Testville",
+        profile: { is_menu_published: true },
+        entitlements: { product_code: "full_pos", shared_wallet_enabled: false },
+      },
+    });
+    wrapper = mountLayout();
+    await flushPromises();
+    await flushPromises();
+    await wrapper.find("button.owner-settings-trigger").trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("ownerLayout.cashAndDrivers");
+    expect(wrapper.text()).not.toContain("ownerLayout.wallet");
+  });
+
+  it("wallet door reads Wallet only when shared wallet is explicitly on", async () => {
+    useTenantStore().$patch({
+      meta: {
+        name: "Chez Testville",
+        profile: { is_menu_published: true },
+        entitlements: { product_code: "full_pos", shared_wallet_enabled: true },
+      },
+    });
+    wrapper = mountLayout();
+    await flushPromises();
+    await flushPromises();
+    await wrapper.find("button.owner-settings-trigger").trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("ownerLayout.wallet");
+    expect(wrapper.text()).not.toContain("ownerLayout.cashAndDrivers");
+  });
+
   // ── (4) menu-only: reservations module stays hidden, never fetched ──────
   it("menu-only tenant: no reservations fetch, no badge", async () => {
     useTenantStore().$patch({

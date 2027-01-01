@@ -1549,6 +1549,7 @@ ownerLayout: {
   customers: "Customers",
   loyalty: "Loyalty",
   wallet: "Wallet",
+  cashAndDrivers: "Cash & drivers",
   notifications: "Notifications",
   profile: "Profile",
   billing: "Billing",

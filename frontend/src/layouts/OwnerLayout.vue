@@ -98,6 +98,21 @@
                 </span>
                 <span>{{ t("ownerLayout.reservations") }}</span>
               </RouterLink>
+              <!-- Kitchen: a daily P3 surface, promoted out of the settings
+                   menu (next141 B, gap hunt P1-2). Settings door stays for
+                   mobile; the dock is already full. -->
+              <RouterLink
+                v-if="showKitchen"
+                :to="{ name: 'owner-kitchen' }"
+                class="owner-main-nav-item"
+                :data-active="$route.path.startsWith('/owner/kitchen')"
+                :aria-current="$route.path.startsWith('/owner/kitchen') ? 'page' : undefined"
+                active-class=""
+                exact-active-class=""
+              >
+                <AppIcon name="menu" class="owner-nav-icon" />
+                <span>{{ t("ownerLayout.kitchen") }}</span>
+              </RouterLink>
               <!-- Menu-only: renewal-proof analytics + help basics -->
               <RouterLink
                 v-if="isMenuOnly"
@@ -234,7 +249,7 @@
                       </RouterLink>
                       <RouterLink class="owner-settings-item" role="menuitem" :to="{ name: 'owner-wallet' }" @click="closeSettingsMenu">
                         <AppIcon name="wallet" class="owner-settings-item-icon" />
-                        <span>{{ t("ownerLayout.wallet") }}</span>
+                        <span>{{ walletDoorLabel }}</span>
                       </RouterLink>
                       <RouterLink class="owner-settings-item" role="menuitem" :to="{ name: 'owner-notifications' }" @click="closeSettingsMenu">
                         <AppIcon name="info" class="owner-settings-item-icon" />
@@ -509,6 +524,16 @@ const showTables = computed(() => !isMenuOnly.value && tenant.capabilities.table
 const showReservations = computed(() => !isMenuOnly.value && tenant.capabilities.reservations !== false);
 const showWaiter = computed(() => !isMenuOnly.value && tenant.capabilities.waiter !== false && !tenant.isOnlineOrdering);
 const showKitchen = computed(() => !isMenuOnly.value && tenant.capabilities.kitchen !== false && !tenant.isOnlineOrdering);
+// Wallet door truth (next141 B): while the licence gate is OFF this
+// page's real job is cash hand-in + driver commission, so the door
+// says so. Only an explicit shared_wallet_enabled entitlement (which
+// server-side already requires WALLET_REAL_MONEY_ENABLED) earns the
+// Wallet label; absent/false fails closed to the cash label.
+const walletDoorLabel = computed(() => (
+  tenant.entitlements?.shared_wallet_enabled === true
+    ? t("ownerLayout.wallet")
+    : t("ownerLayout.cashAndDrivers")
+));
 // Confirm centre: the orders badge counts DUE confirmations only
 // (snoozed callbacks do not badge). Falls back to the pending count
 // until the first queue-header fetch succeeds.
@@ -563,7 +588,7 @@ const activeWorkspaceLabel = computed(() => {
   if (path.startsWith("/owner/ratings")) return t("ownerLayout.ratings");
   if (path.startsWith("/owner/kitchen")) return t("ownerLayout.kitchen");
   if (path.startsWith("/owner/loyalty")) return t("ownerLayout.loyalty");
-  if (path.startsWith("/owner/wallet")) return t("ownerLayout.wallet");
+  if (path.startsWith("/owner/wallet")) return walletDoorLabel.value;
   if (path.startsWith("/owner/promotions")) return t("ownerLayout.promotions");
   if (path.startsWith("/owner/customers")) return t("ownerLayout.customers");
   return t("ownerLayout.dashboard");

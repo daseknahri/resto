@@ -629,6 +629,7 @@ const arabicMessages = {
     "customers": "العملاء",
     "loyalty": "الولاء",
     "wallet": "المحفظة",
+    "cashAndDrivers": "الصندوق والسائقون",
     "notifications": "الإشعارات",
     "profile": "الملف الشخصي",
     "billing": "الفوترة",

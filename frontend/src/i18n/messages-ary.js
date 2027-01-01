@@ -580,6 +580,7 @@ ownerLayout: {
   customers: "الكليان",
   loyalty: "الوفاء",
   wallet: "المحفظة",
+  cashAndDrivers: "لاكيس والشيفورات",
   notifications: "الإشعارات",
   profile: "البروفايل",
   billing: "الفوترة",

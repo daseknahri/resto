@@ -1548,6 +1548,7 @@ ownerLayout: {
   customers: "Clients",
   loyalty: "Fidelite",
   wallet: "Portefeuille",
+  cashAndDrivers: "Caisse & livreurs",
   notifications: "Notifications",
   profile: "Profil",
   billing: "Facturation",
