@@ -126,6 +126,30 @@ def canonical_plan_code(code: str | None) -> str:
 
 
 def external_plan_code(code: str | None) -> str:
+    # Next148 A fresh (next147 residual lead): the
+    # billing lanes clean the stored plan code on read
+    # (next147), but every other served lane
+    # (serializers/views) served it through here
+    # directly, and canonical_plan_code strip/lower-
+    # coerces -- a respelled, control/bidi, inner-space
+    # or overlong stored code served as a sound plan
+    # identity and a non-text code crashed .strip().
+    # Plain slug write shape only (Plan.code SlugField,
+    # <=50); garbage reads unconfigured (""), the
+    # canonical/external mapping, alias codes and the
+    # unknown/empty plain plan_code pins kept.
+    # canonical_plan_code (input/internal identity)
+    # keeps its coercion.
+    if not isinstance(code, str) \
+            or not 1 <= len(code) <= 50 \
+            or not code[0].isascii() \
+            or not (code[0].islower()
+                    or code[0].isdigit()) \
+            or any(not (_c.isascii()
+                        and (_c.islower() or _c.isdigit()
+                             or _c in "-_"))
+                   for _c in code):
+        return ""
     canonical = canonical_plan_code(code)
     return PLAN_CODE_EXTERNAL.get(canonical, canonical)
 
@@ -223,7 +247,8 @@ def is_plan_sellable(plan) -> bool:
 def plan_not_sellable_message(reason: str | None, code: str | None = None) -> str:
     """Operator-facing refusal for a sellability reason, one wording for
     every selling surface (signup, provision, upgrade, downgrade)."""
-    label = f"Plan '{external_plan_code(code)}'" if code else "This plan"
+    _external = external_plan_code(code)
+    label = f"Plan '{_external}'" if _external else "This plan"
     if reason == "plan_inactive":
         return f"{label} is not launched yet. Activate this plan before selling it."
     if reason == "plan_currency_unsupported":
