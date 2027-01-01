@@ -2109,6 +2109,21 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         _host, _sep, _rest = _url[
             len("https://"):].partition("/")
         _path = _sep + _rest
+        # Next143 B fresh (Google tokeninfo lane): the
+        # normalized distinctness above never folded
+        # the empty-path / empty-query spellings, so
+        # https://example.com vs https://example.com/
+        # (or a trailing empty "?") as picture and
+        # profile/website verified as two URLs. Empty
+        # path folds to "/", an empty query drops;
+        # profile == website stays pinned sound.
+        _base, _qsep, _query = _path.partition("?")
+        if _qsep and not _query:
+            _path = _base
+        elif _qsep and not _base:
+            _path = "/?" + _query
+        if not _path:
+            _path = "/"
 
         def _fold_escape(_m):
             _ch = chr(int(_m.group(1), 16))
