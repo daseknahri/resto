@@ -1650,19 +1650,77 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
 
 
 def serialize_invoice(invoice) -> dict:
+    # Next145 A fresh (next144 residual lead): the amount/
+    # plan lanes clean on read, but the stored text lanes
+    # served verbatim -- a control/bidi/overlong tenant
+    # slug/name, a respelled currency, a garbage status/
+    # payment_method, a control/overlong payment_note or
+    # a garbage recorded_by identity in the billing
+    # payload. Plain write shape only (model bounds);
+    # garbage reads unconfigured (None/blank, currency
+    # MAD), sound shapes and the trailing-slug pin kept.
+    def _plain(value, limit, multiline=False):
+        if not isinstance(value, str) \
+                or not 1 <= len(value) <= limit:
+            return None
+        if any((ord(_c) < 32
+                and not (multiline and _c in "\n\t"))
+               or 127 <= ord(_c) <= 159
+               or ord(_c) == 0x200b
+               or 0x2028 <= ord(_c) <= 0x202e
+               or 0x2060 <= ord(_c) <= 0x2069
+               or ord(_c) == 0xfeff for _c in value):
+            return None
+        return value
+
+    _slug = _plain(getattr(invoice.tenant, "slug", None), 50)
+    if _slug is not None and any(
+            not (_c.isascii()
+                 and (_c.isalnum() or _c in "-_"))
+            for _c in _slug):
+        _slug = None
+    _currency = _plain(getattr(invoice, "currency", None), 3)
+    if _currency is None or not (
+            _currency.isascii() and _currency.isalpha()
+            and _currency == _currency.upper()):
+        _currency = "MAD"
+    _status = _plain(getattr(invoice, "status", None), 16)
+    if _status not in (
+            SubscriptionInvoice.Status.DUE,
+            SubscriptionInvoice.Status.OVERDUE,
+            SubscriptionInvoice.Status.GRACE,
+            SubscriptionInvoice.Status.SUSPENDED,
+            SubscriptionInvoice.Status.PAID,
+            SubscriptionInvoice.Status.VOID):
+        _status = ""
+    _method = _plain(
+        getattr(invoice, "payment_method", None), 24)
+    if _method not in PAYMENT_METHODS:
+        _method = ""
+    _recorded_by = None
+    if invoice.recorded_by_id:
+        _recorded_by = (
+            _plain(getattr(invoice.recorded_by, "email",
+                           None), 254)
+            or _plain(getattr(invoice.recorded_by,
+                              "username", None), 150))
+        if _recorded_by is not None and any(
+                _c.isspace() for _c in _recorded_by):
+            _recorded_by = None
     return {
         "id": invoice.id,
         "tenant_id": invoice.tenant_id,
-        "tenant_slug": getattr(invoice.tenant, "slug", None),
-        "tenant_name": getattr(invoice.tenant, "name", None),
+        "tenant_slug": _slug,
+        "tenant_name": _plain(
+            getattr(invoice.tenant, "name", None), 200),
         "plan_code": external_plan_code(getattr(invoice.plan, "code", "")),
         "amount": str(invoice_amount_value(invoice.amount)),
-        "currency": invoice.currency,
+        "currency": _currency,
         "period_start": invoice.period_start.isoformat(),
         "period_end": invoice.period_end.isoformat(),
         "due_date": invoice.due_date.isoformat(),
-        "status": invoice.status,
-        "phase": "grace" if invoice.status == SubscriptionInvoice.Status.OVERDUE else invoice.status,
+        "status": _status,
+        "phase": "grace" if _status == SubscriptionInvoice.Status.OVERDUE else _status,
         # Next24 A fresh: an invalid-period row is unpayable drift --
         # flag it for the admin heal surface and never read overdue.
         "period_invalid": _invoice_period_invalid(invoice),
@@ -1680,15 +1738,12 @@ def serialize_invoice(invoice) -> dict:
         in (SubscriptionInvoice.Status.OVERDUE, SubscriptionInvoice.Status.SUSPENDED)
         and not _invoice_period_invalid(invoice)
         and not _invoice_amount_invalid(invoice),
-        "payment_method": invoice.payment_method,
+        "payment_method": _method,
         "paid_at": invoice.paid_at.isoformat() if invoice.paid_at else None,
-        "recorded_by": (
-            getattr(invoice.recorded_by, "email", None)
-            or getattr(invoice.recorded_by, "username", None)
-            if invoice.recorded_by_id
-            else None
-        ),
-        "payment_note": invoice.payment_note,
+        "recorded_by": _recorded_by,
+        "payment_note": _plain(
+            getattr(invoice, "payment_note", None), 500,
+            multiline=True) or "",
         "created_at": invoice.created_at.isoformat() if invoice.created_at else None,
     }
 
