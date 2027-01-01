@@ -81,6 +81,18 @@ import AdminFlashSales from "../AdminFlashSales.vue";
 
 const mountPage = () => shallowMount(AdminFlashSales);
 
+// Relative dates only (1 Jan 2027): the old fixed 2026-12-31 active_until
+// expired at midnight and turned this file permanently red (the FE
+// recount "1 known" failure). Every fixture date is now offset from
+// today so the suite cannot rot on a calendar boundary again.
+const DAY_MS = 86400000;
+const isoDays = (n) => new Date(Date.now() + n * DAY_MS).toISOString();
+const localInputDays = (n) => {
+  const d = new Date(Date.now() + n * DAY_MS);
+  const pad = (v) => String(v).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T10:00`;
+};
+
 // A realistic flash-sale row with the fields the page's own list template reads:
 // id, name, discount_value, is_live / is_active (drive the status pill), description,
 // active_from/active_until (fmtDate → Intl.DateTimeFormat), redemption_count/max_redemptions.
@@ -91,8 +103,8 @@ const flashSale = (overrides = {}) => ({
   is_live: true,
   is_active: true,
   description: "All restaurants, Fri-Sun.",
-  active_from: "2026-09-05T00:00:00Z",
-  active_until: "2026-09-08T00:00:00Z",
+  active_from: isoDays(-1),
+  active_until: isoDays(2),
   redemption_count: 42,
   max_redemptions: 500,
   ...overrides,
@@ -160,8 +172,8 @@ describe("AdminFlashSales — mount smoke", () => {
             is_live: false,
             is_active: false,
             description: "",
-            active_from: "2026-03-01T00:00:00Z",
-            active_until: "2026-03-30T00:00:00Z",
+            active_from: isoDays(-30),
+            active_until: isoDays(-1),
             redemption_count: 0,
             max_redemptions: null,
           }),
@@ -222,8 +234,8 @@ describe("AdminFlashSales — edit (A-01) + max_redemptions validation (A-02)", 
       "/admin/flash-sales/": {
         data: [
           flashSale({
-            active_from: "2026-12-01T00:00:00Z",
-            active_until: "2026-12-31T00:00:00Z",
+            active_from: isoDays(-7),
+            active_until: isoDays(7),
           }),
         ],
       },
@@ -274,8 +286,8 @@ describe("AdminFlashSales — edit (A-01) + max_redemptions validation (A-02)", 
       await flushPromises();
       wrapper.vm.form.name = "Sale";
       wrapper.vm.form.discount_value = "10";
-      wrapper.vm.form.active_from = "2026-06-01T10:00";
-      wrapper.vm.form.active_until = "2027-06-30T10:00";
+      wrapper.vm.form.active_from = localInputDays(1);
+      wrapper.vm.form.active_until = localInputDays(30);
       wrapper.vm.form.max_redemptions = bad;
       await findButton(wrapper, "adminFlashSales.create").trigger("click");
       await flushPromises();
@@ -291,8 +303,8 @@ describe("AdminFlashSales — edit (A-01) + max_redemptions validation (A-02)", 
     api.post.mockResolvedValue({ data: flashSale({ id: 8, name: "New Sale", max_redemptions: 5 }) });
     wrapper.vm.form.name = "New Sale";
     wrapper.vm.form.discount_value = "10";
-    wrapper.vm.form.active_from = "2026-06-01T10:00";
-    wrapper.vm.form.active_until = "2027-06-30T10:00";
+    wrapper.vm.form.active_from = localInputDays(1);
+    wrapper.vm.form.active_until = localInputDays(30);
     wrapper.vm.form.max_redemptions = "5";
     await findButton(wrapper, "adminFlashSales.create").trigger("click");
     await flushPromises();
@@ -321,8 +333,8 @@ describe("AdminFlashSales — active on create (A-03) + discount/unlimited i18n 
   const fillCreateForm = () => {
     wrapper.vm.form.name = "New Sale";
     wrapper.vm.form.discount_value = "10";
-    wrapper.vm.form.active_from = "2027-06-01T10:00";
-    wrapper.vm.form.active_until = "2027-06-30T10:00";
+    wrapper.vm.form.active_from = localInputDays(1);
+    wrapper.vm.form.active_until = localInputDays(30);
   };
 
   // A-03: the create form defaults to active — a future-dated sale can still be
@@ -380,8 +392,8 @@ describe("AdminFlashSales — active on create (A-03) + discount/unlimited i18n 
           flashSale({
             is_active: false,
             is_live: false,
-            active_from: "2027-06-01T00:00:00Z",
-            active_until: "2027-06-30T00:00:00Z",
+            active_from: isoDays(1),
+            active_until: isoDays(30),
           }),
         ],
       },
