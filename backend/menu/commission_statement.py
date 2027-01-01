@@ -118,6 +118,13 @@ def _clean_money(value, *, signed=False):
     commission/captured/tips -- the write shape is
     non-negative money, the rate rule next138).
     Negative reads zero; only net_payout is signed.
+
+    Next146 C fresh (stored-statement lane): the drift
+    reader belted sub-cent/negative-zero figures
+    (next145) but the served summary/per-currency/PDF
+    money still served them verbatim. Exact 2dp (the
+    column write shape), no negative zero; garbage
+    reads zero.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0.0
@@ -126,6 +133,11 @@ def _clean_money(value, *, signed=False):
     if not _math_money.isfinite(value) or abs(value) > 10 ** 15:
         return 0.0
     if value < 0 and not signed:
+        return 0.0
+    _amount = Decimal(str(value))
+    if _amount == 0 and _amount.is_signed():
+        return 0.0
+    if _amount != _amount.quantize(Decimal("0.01")):
         return 0.0
     return float(value)
 
@@ -143,6 +155,12 @@ def _clean_frozen_money(value, *, signed=False):
         if not value.is_finite() or abs(value) > 10 ** 15:
             return 0.0
         if value < 0 and not signed:
+            return 0.0
+        # Next146 C: sub-cent / negative-zero frozen
+        # money reads zero (the _clean_money rule).
+        if value == 0 and value.is_signed():
+            return 0.0
+        if value != value.quantize(Decimal("0.01")):
             return 0.0
         return float(value)
     return _clean_money(value, signed=signed)
@@ -174,6 +192,11 @@ def _clean_rate(value):
         return 0.0
     if not amount.is_finite() \
             or not Decimal("0") <= amount <= Decimal("1"):
+        return 0.0
+    # Next146 C: a negative-zero rate reads plain
+    # zero; the sub-precision rate pin (0.125,
+    # next138) is kept.
+    if amount == 0 and amount.is_signed():
         return 0.0
     return float(amount)
 
@@ -521,6 +544,14 @@ def _clean_live_money_decimal(value):
     if amount < 0:
         # Next140 C: negative live money reads zero,
         # the frozen-row rule.
+        return Decimal("0")
+    # Next146 C: sub-cent / negative-zero live money
+    # reads zero (the served-money rule); the
+    # _capture_status plain decimal text pin is
+    # untouched for sound figures.
+    if amount == 0 and amount.is_signed():
+        return Decimal("0")
+    if amount != amount.quantize(Decimal("0.01")):
         return Decimal("0")
     return amount
 
