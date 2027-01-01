@@ -228,6 +228,7 @@ def _order_payload(order, now, history):
     items = list(order.items.all())
     quote = any((i.selling_mode or "").lower() in ("quote", "service")
                 for i in items)
+    quote_price = getattr(order, "quote_price", None)
     prior, prior_cancelled, since = history.get(order.id, (None, None, None))
     return {
         "id": order.id,
@@ -247,9 +248,13 @@ def _order_payload(order, now, history):
              "selling_mode": i.selling_mode}
             for i in items if not i.is_voided
         ],
-        "total": None if quote else str(order.total),
+        # Unpriced devis: no numeric total (never 0.00). Priced
+        # devis: the real total, quote_price named beside it.
+        "total": None if (quote and quote_price is None)
+        else str(order.total),
         "currency": order.currency,
         "quote": quote,
+        "quote_price": str(quote_price) if quote_price is not None else None,
         "payment_status": order.payment_status,
         "attempt_count": order.attempt_count,
         "last_attempt_at": order.last_attempt_at.isoformat()
@@ -533,3 +538,142 @@ class ConfirmationMetricsView(APIView):
             "no_answer_n": no_answer_n,
             "avg_attempts_per_confirmed": avg_attempts,
         })
+
+
+# -- P0-5 Magic devis price door (31 Dec 2026) -------------------------
+QUOTE_MODES = ("quote", "service")
+
+
+def order_quote_items(order):
+    return [i for i in order.items.all()
+            if not i.is_voided
+            and (i.selling_mode or "").lower() in QUOTE_MODES]
+
+
+def order_needs_quote_price(order) -> bool:
+    """True when a devis order still has no owner-answered price:
+    confirming it would convert an unpriced request into an order
+    with a lying total. Single + bulk confirm both refuse/skip."""
+    if getattr(order, "quote_price", None) is not None:
+        return False
+    return bool(order_quote_items(order))
+
+
+def _parse_quote_price(raw):
+    """Strict plain money: cent-exact decimal text/number, > 0.
+    Respelled (1_000, Arabic digits, exponent), sub-cent, bool and
+    non-finite values are refused, never coerced."""
+    import re as _re
+    from decimal import Decimal, InvalidOperation
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not _re.fullmatch(r"[0-9]+(\.[0-9]{1,2})?", text):
+            return None
+        raw = text
+    elif isinstance(raw, (int, float)):
+        raw = str(raw)
+    else:
+        return None
+    try:
+        amount = Decimal(raw)
+    except InvalidOperation:
+        return None
+    if not amount.is_finite() or amount <= 0 \
+            or amount > Decimal("99999999.99") \
+            or amount != amount.quantize(Decimal("0.01")):
+        return None
+    return amount.quantize(Decimal("0.01"))
+
+
+class QuotePriceView(APIView):
+    """POST /api/owner/orders/<id>/quote-price/ {amount, idempotency_key}
+
+    Owner answers a devis with a price: order.quote_price is set,
+    order.total moves by the delta (priced lines + delivery already
+    in the total stay), and a quote_priced attempt is logged. The
+    order stays PENDING -- confirming afterwards is the existing
+    convert-to-order path (deferred stock decrements there). A
+    correction while still pending re-prices by delta."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, order_id):
+        if not _can_manage_orders(request):
+            return Response({"detail": "Access denied."},
+                            status=status.HTTP_403_FORBIDDEN)
+        data = request.data if isinstance(request.data, dict) else {}
+        amount = _parse_quote_price(data.get("amount"))
+        if amount is None:
+            return Response(
+                {"detail": "amount must be a plain price above 0 "
+                           "(max 2 decimals).",
+                 "code": "bad_quote_price"},
+                status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+        key = _parse_uuid(data.get("idempotency_key"))
+        if not key:
+            return Response({"detail": "idempotency_key (UUID) is required.",
+                             "code": "bad_idempotency_key"},
+                            status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+        from decimal import Decimal
+        now = timezone.now()
+        with transaction.atomic():
+            order = (Order.objects.select_for_update(of=("self",))
+                     .filter(id=order_id).first())
+            if order is None:
+                return Response({"detail": "Order not found.",
+                                 "code": "not_found"},
+                                status=status.HTTP_404_NOT_FOUND)
+            existing = ConfirmationAttempt.objects.filter(
+                order=order, idempotency_key=key).first()
+            if existing is not None:
+                if existing.outcome != "quote_priced" or \
+                        order.quote_price != amount:
+                    return Response(
+                        {"detail": "idempotency_key already used for a "
+                                   "different action.",
+                         "code": "idempotency_mismatch"},
+                        status=status.HTTP_409_CONFLICT)
+                return Response({
+                    "attempt": _attempt_payload(existing),
+                    "order": {"id": order.id, "status": order.status,
+                              "quote_price": str(order.quote_price),
+                              "total": str(order.total)},
+                    "replayed": True,
+                }, status=status.HTTP_200_OK)
+            if order.status != Order.Status.PENDING:
+                return Response(
+                    {"detail": "Order already decided.",
+                     "code": "already_decided", "status": order.status},
+                    status=status.HTTP_409_CONFLICT)
+            if (order.confirm_state == Order.ConfirmState.PENDING_CONFIRM
+                    or order.fulfillment_type == Order.FulfillmentType.TABLE):
+                return Response(
+                    {"detail": "Table/waiter orders are not in the "
+                               "confirmation queue.",
+                     "code": "not_eligible"},
+                    status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+            if not order_quote_items(order):
+                return Response(
+                    {"detail": "This order has no devis line to price.",
+                     "code": "not_a_quote_order"},
+                    status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+            old_price = order.quote_price or Decimal("0.00")
+            order.quote_price = amount
+            order.quote_priced_at = now
+            order.total = (order.total or Decimal("0.00")) \
+                - old_price + amount
+            order.save(update_fields=[
+                "quote_price", "quote_priced_at", "total", "updated_at"])
+            attempt = record_attempt(
+                order, outcome="quote_priced", channel="whatsapp",
+                note=f"quote_price={amount} {order.currency}",
+                user=request.user, idempotency_key=key, now=now)
+            return Response({
+                "attempt": _attempt_payload(attempt),
+                "order": {"id": order.id, "status": order.status,
+                          "quote_price": str(order.quote_price),
+                          "total": str(order.total),
+                          "attempt_count": order.attempt_count},
+                "header": _queue_header(now),
+            }, status=status.HTTP_201_CREATED)

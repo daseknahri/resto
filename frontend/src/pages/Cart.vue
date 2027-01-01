@@ -46,6 +46,17 @@
       >{{ t('cartPage.callBusiness') }}</a>
     </div>
 
+    <!-- P0-5: mixed priced + devis cart -- name the split instead
+         of silently hiding every in-app CTA for all lines. -->
+    <div
+      v-if="hasQuoteLines && hasPricedLines && cart.items.length"
+      data-testid="mixed-quote-banner"
+      role="status"
+      class="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100"
+    >
+      <p class="text-xs leading-relaxed">{{ t('cartPage.mixedQuoteBanner') }}</p>
+    </div>
+
     <CartBrowseOnlyBanner v-if="isBrowseOnlyPlan" />
     <CartEmptyState v-else-if="!cart.items.length" />
 

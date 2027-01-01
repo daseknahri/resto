@@ -241,6 +241,24 @@ class Subscription(models.Model):
     # every short month. Set at signup/trial restart/anchor shift;
     # null = legacy row, billing falls back to the anchor date.
     billing_anchor_day = models.PositiveSmallIntegerField(null=True, blank=True)
+    # P0-6 (31 Dec 2026): trial-from-first-publish. Signup arms the
+    # trial (trial_pending_publish=True, no trial_ends_at/end_date);
+    # the 14-day clock starts on the first menu publish, never at
+    # signup, and republish never restarts it. The explicit flag is
+    # what separates "waiting to publish" from a legacy founding
+    # open-ended subscription and from a crashed partial signup.
+    trial_pending_publish = models.BooleanField(default=False)
+    # Founding price lock (decided 29 Dec: signup price locked 12
+    # months): stored at signup, read by invoice minting for periods
+    # starting before founding_locked_until on the locked plan only.
+    # Null = no lock promised (legacy/admin-created rows).
+    founding_locked_price = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True)
+    founding_locked_until = models.DateField(null=True, blank=True)
+    founding_locked_plan = models.ForeignKey(
+        Plan, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="founding_locked_subscriptions",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):

@@ -169,11 +169,17 @@ class ProvisionSchemaDeferralTests(_ProvisionHarness):
         self.assertFalse(profile.delivery_enabled)
         self.assertTrue(profile.whatsapp_number)
         profile.save.assert_called()
-        # Subscription is a bounded trial, never open-ended.
+        # P0-6 (31 Dec) supersedes trial-at-provision: the trial is
+        # armed pending first publish (arm_signup_trial sets the
+        # pending flag + founding lock on the created row), so no
+        # trial end exists yet -- still never open-ended/free-forever
+        # because first publish starts the bounded clock.
         create_kwargs = m["Subscription"].objects.create.call_args.kwargs
         self.assertEqual(create_kwargs["status"], "trialing")
-        self.assertIsNotNone(create_kwargs["trial_ends_at"])
-        self.assertIsNotNone(create_kwargs["end_date"])
+        sub = m["Subscription"].objects.create.return_value
+        self.assertTrue(sub.trial_pending_publish)
+        self.assertIsNone(sub.trial_ends_at)
+        self.assertIsNone(sub.end_date)
         m["Subscription"].objects.get_or_create.assert_not_called()
 
     def test_schema_failure_rolls_back_tenant_and_marks_job_failed(self):

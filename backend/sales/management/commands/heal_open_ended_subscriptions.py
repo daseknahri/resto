@@ -42,7 +42,11 @@ def open_ended_provisioned_tenants():
 
     rows = []
     subs = (
-        Subscription.objects.filter(trial_ends_at__isnull=True, end_date__isnull=True)
+        # P0-6: trial armed pending first publish is a finished
+        # signup waiting on the owner, not an open-ended provision.
+        Subscription.objects.filter(
+            trial_ends_at__isnull=True, end_date__isnull=True,
+            trial_pending_publish=False)
         .select_related("tenant", "plan")
         .order_by("tenant_id", "-created_at", "-id")
     )

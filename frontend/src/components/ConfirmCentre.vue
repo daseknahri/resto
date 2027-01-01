@@ -77,7 +77,7 @@
           class="rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] font-bold text-red-200"
         >{{ t("confirmCentre.priorCancelled", { n: o.prior_cancelled_count }) }}</span>
         <span class="ms-auto font-semibold text-white">
-          <template v-if="o.quote">{{ t("confirmCentre.quote") }}</template>
+          <template v-if="o.quote && !o.quote_price">{{ t("confirmCentre.quote") }}</template>
           <template v-else>{{ formatPrice(Number(o.total || 0)) }}</template>
         </span>
       </div>
@@ -95,11 +95,40 @@
         {{ t("confirmCentre.scheduledBeforeCallback") }}
       </p>
 
+      <!-- P0-5 devis price door: unpriced quote cannot confirm;
+           owner answers with a price, then confirms (convert). -->
+      <div v-if="o.quote && !o.quote_price" class="flex flex-wrap items-end gap-2 pt-1">
+        <label class="flex flex-col gap-1 text-xs font-semibold text-slate-300">
+          {{ t("confirmCentre.quotePriceLabel") }}
+          <input
+            v-model="quotePriceInputs[o.id]"
+            data-testid="quote-price-input"
+            type="text"
+            inputmode="decimal"
+            autocomplete="off"
+            :placeholder="t('confirmCentre.quotePricePlaceholder')"
+            class="ui-touch-target w-36 rounded-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+          >
+        </label>
+        <button
+          type="button"
+          data-testid="quote-price-submit"
+          class="ui-touch-target ui-press rounded-full bg-amber-500 px-4 py-2 text-sm font-bold text-slate-950 disabled:opacity-50"
+          :disabled="busyId === o.id || !String(quotePriceInputs[o.id] || '').trim()"
+          @click="submitQuotePrice(o)"
+        >
+          {{ t("confirmCentre.quotePriceButton") }}
+        </button>
+      </div>
+      <p v-else-if="o.quote && o.quote_price" class="text-xs font-semibold text-amber-200">
+        {{ t("confirmCentre.quotePriced", { amount: formatPrice(Number(o.quote_price)) }) }}
+      </p>
+
       <div class="flex flex-wrap items-center gap-2 pt-1">
         <button
           type="button"
           class="ui-touch-target ui-press rounded-full bg-emerald-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-          :disabled="busyId === o.id"
+          :disabled="busyId === o.id || (o.quote && !o.quote_price)"
           @click="confirmOrder(o)"
         >
           {{ t("confirmCentre.confirm") }}
@@ -223,6 +252,7 @@ const menuFor = ref(null);
 const historyFor = ref(null);
 const history = ref([]);
 const orders = ref([]);
+const quotePriceInputs = ref({});
 const metrics = ref(null);
 const header = ref({ waiting_total: 0, waiting_due: 0, waiting_snoozed: 0 });
 
@@ -263,8 +293,12 @@ const durationLabel = (seconds) => {
 };
 
 const whatsappUrl = (o) => {
-  const text = encodeURIComponent(
-    t("confirmCentre.whatsappText", { name: o.customer_name || "", number: o.order_number }));
+  // Priced devis: the prefilled reply carries the answered amount.
+  const text = encodeURIComponent(o.quote && o.quote_price
+    ? t("confirmCentre.whatsappQuoteText", {
+        name: o.customer_name || "", number: o.order_number,
+        amount: formatPrice(Number(o.quote_price)) })
+    : t("confirmCentre.whatsappText", { name: o.customer_name || "", number: o.order_number }));
   return `https://wa.me/${toWaPhone(o.customer_phone)}?text=${text}`;
 };
 
@@ -344,6 +378,28 @@ async function postAttempt(o, outcome, snooze = null) {
     } else {
       toast.show(t("confirmCentre.actionFailed"), "error");
     }
+  } finally {
+    busyId.value = null;
+  }
+}
+
+async function submitQuotePrice(o) {
+  menuFor.value = null;
+  busyId.value = o.id;
+  try {
+    await api.post(`/owner/orders/${o.id}/quote-price/`, {
+      amount: String(quotePriceInputs.value[o.id] || "").trim(),
+      idempotency_key: newKey(),
+    });
+    toast.show(t("confirmCentre.toastQuotePriced", { number: o.order_number }), "success");
+    await refresh();
+  } catch (err) {
+    if (err?.response?.data?.code === "quote_price_required") {
+      toast.show(t("confirmCentre.quotePriceRequired"), "error");
+    } else {
+      toast.show(t("confirmCentre.actionFailed"), "error");
+    }
+    await refresh();
   } finally {
     busyId.value = null;
   }

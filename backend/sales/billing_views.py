@@ -49,6 +49,7 @@ from tenancy.tiering import (
 
 from .billing import (
     TRIAL_DAYS,
+    arm_signup_trial,
     heal_invoice_amount,
     heal_invoice_period,
     record_payment,
@@ -197,7 +198,8 @@ def _heal_partial_self_signup(tenant, owner, email: str, phone_e164: str) -> boo
     invoice ever issued. A legacy founding tenant (no self-signup lead)
     or a completed signup (trial/invoice present) is never touched, so
     healing can never start billing someone who was not self-signing up.
-    Only missing pieces are filled; trial starts at heal time.
+    Only missing pieces are filled; the trial is armed pending
+    first publish (P0-6), never started by the heal.
     Returns True when healing ran. Caller holds public schema.
     """
     lead = (
@@ -213,6 +215,11 @@ def _heal_partial_self_signup(tenant, owner, email: str, phone_e164: str) -> boo
         .first()
     )
     if sub is not None and (sub.trial_ends_at is not None or sub.end_date is not None):
+        return False
+    # P0-6: a completed signup whose trial is armed pending first
+    # publish also has no trial/end/invoice -- it is finished, not a
+    # crashed partial signup, and healing it would burn the trial.
+    if sub is not None and getattr(sub, "trial_pending_publish", False):
         return False
     if SubscriptionInvoice.objects.filter(tenant_id=tenant.id).exists():
         return False
@@ -238,20 +245,13 @@ def _heal_partial_self_signup(tenant, owner, email: str, phone_e164: str) -> boo
     if updates:
         profile.save(update_fields=updates)
 
-    trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
     if sub is None:
         sub = Subscription.objects.create(tenant_id=tenant.id, plan_id=tenant.plan_id)
     # Latest subscription is the billing truth (22 Dec next7 A):
     # align its plan to the tenant's, or sync invoices a tier the
-    # restaurant is not on.
-    sub.plan_id = tenant.plan_id
-    sub.status = "trialing"
-    sub.trial_ends_at = trial_ends
-    sub.end_date = timezone.localtime(trial_ends).date()
-    sub.billing_anchor_day = sub.end_date.day
-    sub.save(update_fields=[
-        "plan", "status", "trial_ends_at", "end_date", "billing_anchor_day",
-    ])
+    # restaurant is not on. P0-6: arm the trial pending first
+    # publish + founding lock; the clock starts at publish.
+    arm_signup_trial(sub, tenant.plan)
     if lead.tenant_id != tenant.id:
         lead.tenant_id = tenant.id
         lead.save(update_fields=["tenant", "updated_at"])
@@ -673,7 +673,6 @@ class PublicSignupView(APIView):
                             "delivery_enabled",
                         ]
                     )
-                    trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
                     # Update the LATEST subscription (22 Dec next7 A):
                     # get_or_create by chosen plan could resurrect an
                     # older row while a newer stranded subscription
@@ -688,17 +687,13 @@ class PublicSignupView(APIView):
                         sub = Subscription.objects.create(
                             tenant_id=tenant.id, plan_id=chosen_plan.id
                         )
-                    sub.plan_id = chosen_plan.id
-                    sub.status = "trialing"
-                    sub.trial_ends_at = trial_ends
-                    sub.end_date = timezone.localtime(trial_ends).date()
-                    sub.billing_anchor_day = sub.end_date.day
+                    # P0-6: reclaim re-arms the trial pending first
+                    # publish (owner never had access) + fresh lock.
+                    arm_signup_trial(sub, chosen_plan)
                     sub.pending_plan = None
                     sub.pending_plan_effective_date = None
                     sub.save(update_fields=[
-                        "plan", "status", "trial_ends_at", "end_date",
-                        "billing_anchor_day", "pending_plan",
-                        "pending_plan_effective_date",
+                        "pending_plan", "pending_plan_effective_date",
                     ])
                     # Write off the stranded period only now that the
                     # trial restarted: each void syncs billing, and
@@ -920,7 +915,6 @@ class PublicSignupView(APIView):
                                         "business_type",
                                         "account_required_pickup_delivery", "delivery_enabled"])
 
-            trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
             # Latest subscription wins (22 Dec next7 A, same rule as
             # reclaim): never finish signup on an older row while a
             # newer subscription defines billing state.
@@ -931,15 +925,8 @@ class PublicSignupView(APIView):
             )
             if sub is None:
                 sub = Subscription.objects.create(tenant_id=tenant.id, plan=plan)
-            sub.plan = plan
-            sub.status = "trialing"
-            sub.trial_ends_at = trial_ends
-            sub.end_date = timezone.localtime(trial_ends).date()
-            sub.billing_anchor_day = sub.end_date.day
-            sub.save(update_fields=[
-                "plan", "status", "trial_ends_at", "end_date",
-                "billing_anchor_day",
-            ])
+            # P0-6: arm trial pending first publish + founding lock.
+            arm_signup_trial(sub, plan)
             lead.tenant_id = tenant.id
             lead.save(update_fields=["tenant", "updated_at"])
             AdminAuditLog.objects.create(

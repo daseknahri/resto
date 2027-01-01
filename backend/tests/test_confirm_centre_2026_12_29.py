@@ -63,7 +63,8 @@ class ProductGateTests(SimpleTestCase):
         from tenancy.product_gating import classify_route, product_blocked
         for path in ("/api/owner/orders/confirmation-queue/",
                      "/api/owner/orders/confirmation-metrics/",
-                     "/api/owner/orders/12/confirmation-attempts/"):
+                     "/api/owner/orders/12/confirmation-attempts/",
+                     "/api/owner/orders/12/quote-price/"):
             self.assertEqual(classify_route(path), "p2", path)
             self.assertTrue(product_blocked(path, "menu_whatsapp"), path)
             self.assertFalse(product_blocked(path, "online_ordering"), path)

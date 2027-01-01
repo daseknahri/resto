@@ -458,7 +458,10 @@ class StrandedSignupTests(Next5ABase):
         inv.refresh_from_db()
         self.assertEqual(inv.status, "void")
         sub.refresh_from_db()
-        self.assertGreater(sub.trial_ends_at, timezone.now())
+        # P0-6 (31 Dec) supersedes trial-at-signup: reclaim re-arms
+        # the trial pending first publish, clock not started.
+        self.assertIsNone(sub.trial_ends_at)
+        self.assertTrue(sub.trial_pending_publish)
         tenant.refresh_from_db()
         self.assertEqual(tenant.lifecycle_status, Tenant.LifecycleStatus.ACTIVE)
         self.assertTrue(

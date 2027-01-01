@@ -708,10 +708,10 @@ def provision_lead(lead: Lead, domain_suffix: str = "localhost", requested_slug:
             # menu_only_mode flag (broken POS nav + dead WhatsApp channel
             # + wrong marketplace listing), and never set tenant.owner
             # (renewal reminders could never fire). Every provisioned
-            # tenant now starts the same trial self-signup gets; the
-            # self-signup view re-stamps the same values seconds later.
+            # tenant now arms the same trial self-signup gets; the
+            # self-signup view re-arms the same values seconds later.
             from accounts.phone import normalize_e164
-            from .billing import TRIAL_DAYS
+            from .billing import arm_signup_trial
             _phone = normalize_e164(lead.phone, default_dial_code="212") or (lead.phone or "")
             profile, _ = Profile.objects.get_or_create(tenant_id=tenant.id)
             profile.menu_only_mode = canonical_plan_code(plan.code) == "starter"
@@ -721,12 +721,12 @@ def provision_lead(lead: Lead, domain_suffix: str = "localhost", requested_slug:
             profile.delivery_enabled = False
             profile.save(update_fields=[
                 "menu_only_mode", "whatsapp", "phone", "delivery_enabled"])
-            _trial_ends = timezone.now() + timedelta(days=TRIAL_DAYS)
-            Subscription.objects.create(
-                tenant=tenant, plan=plan, status="trialing",
-                trial_ends_at=_trial_ends,
-                end_date=timezone.localtime(_trial_ends).date(),
-            )
+            # P0-6: arm the trial pending first publish + founding
+            # lock (assisted tenants waiting on catalogue/photos do
+            # not burn the trial either).
+            _sub = Subscription.objects.create(
+                tenant=tenant, plan=plan, status="trialing")
+            arm_signup_trial(_sub, plan)
 
             job = ProvisioningJob.objects.create(
                 lead=lead, tenant=tenant, status=ProvisioningJob.Status.RUNNING

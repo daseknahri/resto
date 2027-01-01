@@ -771,6 +771,13 @@ class Order(models.Model):
     # once at owner confirmation; the timestamp is the idempotency
     # marker, stock_shortage records the flagged over-stock lines.
     deferred_stock_decremented_at = models.DateTimeField(null=True, blank=True)
+    # P0-5 Magic devis (31 Dec 2026): owner-answered price for the
+    # quote/service lines of this order. Null = devis not priced yet
+    # (confirm is refused); once set, order.total includes it and a
+    # correction adjusts the total by the delta only.
+    quote_price = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True)
+    quote_priced_at = models.DateTimeField(null=True, blank=True)
     stock_shortage = models.JSONField(default=list, blank=True)
     owner_note = models.TextField(blank=True)
     estimated_ready_minutes = models.PositiveIntegerField(null=True, blank=True)
@@ -1015,6 +1022,7 @@ class ConfirmationAttempt(models.Model):
         CANCELLED = "cancelled", "Cancelled"
         UNREACHABLE = "unreachable", "Unreachable"
         SNOOZE_CLEARED = "snooze_cleared", "Snooze cleared"
+        QUOTE_PRICED = "quote_priced", "Quote priced"
 
     class Channel(models.TextChoices):
         CALL = "call", "Call"
