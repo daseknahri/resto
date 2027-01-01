@@ -126,6 +126,10 @@ def test_stamp_format_lane_style():
         chunk_passed=[3622, 1925, 1552, 4017],
         passed=11116,
         failed=0,
+        skipped=412,
+        xfailed=37,
+        xpassed=3,
+        deselected=5,
         known=0,
         new=0,
         files=1029,
@@ -138,6 +142,16 @@ def test_stamp_format_lane_style():
     assert "(3622/1925/1552/4017)" in stamp
     assert "wallet 4x False" in stamp
     assert "2e89342c" in stamp
+    # Stamp honesty (next147 integrator): skip/xfail counts are in the
+    # headline, never hidden inside per-chunk stamp.json detail.
+    assert "skipped 412 xfailed 37 xpassed 3 deselected 5" in stamp
+
+
+def test_parse_summary_skip_xfail_counts():
+    s = recount.parse_summary(
+        "10 passed, 4 skipped, 2 xfailed, 1 xpassed, 3 deselected in 1.0s\n"
+    )
+    assert (s["skipped"], s["xfailed"], s["xpassed"], s["deselected"]) == (4, 2, 1, 3)
 
 
 def test_create_chunk_dbs_retries_initdb_restart(monkeypatch):

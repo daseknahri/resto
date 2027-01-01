@@ -4,7 +4,8 @@
 Replaces the per-lane folklore (.ps1 chain + hand-tuned pg + env
 remembered from the last round) with a repo tool:
 
-    python scripts/recount/recount.py [--expect-passed 11116]
+    python scripts/recount/recount.py [--expect-passed 11140]
+    [--expect-skipped N]  # optional, once a stamp baseline exists
 
 What it does, in order:
   1. Refuses to run beside another recount (global lock file with a
@@ -231,6 +232,10 @@ def format_stamp(
     chunk_passed,
     passed,
     failed,
+    skipped=0,
+    xfailed=0,
+    xpassed=0,
+    deselected=0,
     known,
     new,
     files,
@@ -244,7 +249,8 @@ def format_stamp(
         [
             (
                 f"BE sequential recount **{passed:,} passed / {failed} failed** "
-                f"({per_chunk})"
+                f"({per_chunk}) skipped {skipped} xfailed {xfailed} "
+                f"xpassed {xpassed} deselected {deselected}"
             ),
             (
                 f"head {head} branch {branch} chunks {len(chunk_passed)} "
@@ -344,6 +350,8 @@ def main(argv=None):
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--known-failures", default=None)
     ap.add_argument("--expect-passed", type=int, default=None)
+    ap.add_argument("--expect-skipped", type=int, default=None,
+                    help="fail if total skipped != N (baseline drift)")
     ap.add_argument("--state-dir", default=None)
     ap.add_argument("--resume", action="store_true",
                     help="skip chunks already done in the state dir")
@@ -409,6 +417,8 @@ def main(argv=None):
         for i, chunk in enumerate(chunks, 1):
             if not chunk:
                 results.append({"passed": 0, "failed": 0, "errors": 0,
+                                "skipped": 0, "xfailed": 0, "xpassed": 0,
+                                "deselected": 0, "subtests_passed": 0,
                                 "failed_ids": [], "summary_line": "empty chunk"})
                 continue
             digest = hashlib.sha256(
@@ -457,12 +467,18 @@ def main(argv=None):
     passed = sum(r["passed"] for r in results)
     failed = sum(r["failed"] for r in results)
     errors = sum(r["errors"] for r in results)
+    skipped = sum(r.get("skipped", 0) for r in results)
+    xfailed = sum(r.get("xfailed", 0) for r in results)
+    xpassed = sum(r.get("xpassed", 0) for r in results)
+    deselected = sum(r.get("deselected", 0) for r in results)
     failed_ids = [n for r in results for n in r["failed_ids"]]
     known, new = classify(failed_ids, load_known_failures(known_path))
     stamp = format_stamp(
         head=head, branch=branch,
         chunk_passed=[r["passed"] for r in results],
-        passed=passed, failed=failed, known=len(known), new=len(new) + errors,
+        passed=passed, failed=failed, skipped=skipped, xfailed=xfailed,
+        xpassed=xpassed, deselected=deselected,
+        known=len(known), new=len(new) + errors,
         files=len(files), port=args.port,
         started=started_dt.isoformat(), finished=finished_dt.isoformat(),
         duration_s=int((finished_dt - started_dt).total_seconds()),
@@ -478,7 +494,9 @@ def main(argv=None):
     with open(os.path.join(state_dir, "stamp.json"), "w") as fh:
         json.dump(
             {"head": head, "branch": branch, "passed": passed,
-             "failed": failed, "errors": errors, "known": known, "new": new,
+             "failed": failed, "errors": errors, "skipped": skipped,
+             "xfailed": xfailed, "xpassed": xpassed,
+             "deselected": deselected, "known": known, "new": new,
              "chunks": results, "stamp": stamp},
             fh, indent=1,
         )
@@ -487,6 +505,10 @@ def main(argv=None):
         return 1
     if args.expect_passed is not None and passed != args.expect_passed:
         print(f"EXPECTATION MISMATCH: passed {passed} != {args.expect_passed}",
+              file=sys.stderr)
+        return 1
+    if args.expect_skipped is not None and skipped != args.expect_skipped:
+        print(f"EXPECTATION MISMATCH: skipped {skipped} != {args.expect_skipped}",
               file=sys.stderr)
         return 1
     return 0

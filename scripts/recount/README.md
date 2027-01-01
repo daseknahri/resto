@@ -60,7 +60,7 @@ Printed and written to the state dir
 logs beside them):
 
 ```
-BE sequential recount **11,116 passed / 0 failed** (3622/1925/1552/4017)
+BE sequential recount **11,140 passed / 0 failed** (per-chunk) skipped N xfailed N xpassed N deselected N
 head <full sha> branch <branch> chunks 4 files 1029 known-failures 0 new-failures 0
 wallet 4x False (SHARED_WALLET_ENABLED/WALLET_P2P_ENABLED/WALLET_PARTNER_P2P_ENABLED/WALLET_REAL_MONEY_ENABLED=false)
 env DJANGO_DEBUG=True PYTEST_REQUIRE_DB=1 pg throwaway tuned (...) port 5437
@@ -69,6 +69,10 @@ started ... finished ... duration ...s
 
 Paste the stamp into the lane record verbatim. `--expect-passed`
 makes a baseline drift fail loudly instead of being eyeballed.
+Skipped/xfailed/xpassed/deselected totals are in the headline and
+stamp.json top level (next147 integrator fix — they were previously
+hidden in per-chunk detail); `--expect-skipped N` / `-ExpectSkipped N`
+gates skipped drift once a baseline stamp exists.
 
 ## Proof tests
 
