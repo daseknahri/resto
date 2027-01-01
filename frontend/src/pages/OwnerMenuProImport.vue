@@ -1254,8 +1254,10 @@ const applyCardLayout = async (layout) => {
   cardBusy.value = true;
   cardError.value = "";
   try {
-    const current = await profileApi.get();
-    const saved = await profileApi.save({ ...(current || {}), menu_card_layout: layout });
+    // Partial save only: a full-profile PUT revalidates every stored
+    // field (a demo/legacy delivery_provider value 400s the layout
+    // change, proven live 1 Jan). profileApi.save keeps partial partial.
+    const saved = await profileApi.save({ menu_card_layout: layout });
     await tenant.fetchMeta({ force: true }).catch(() => {});
     cardPanel.value = (saved?.menu_card_layout || layout) === "card" ? "applied" : "";
   } catch {

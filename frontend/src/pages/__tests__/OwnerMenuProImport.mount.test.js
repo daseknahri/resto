@@ -286,11 +286,11 @@ describe("OwnerMenuProImport", () => {
     expect(panel.find("img").attributes("src")).toBe("/media/tajine.jpg");
     await wrapper.find('[data-testid="menu-pro-card-apply"]').trigger("click");
     await flushPromises();
-    expect(profileSave).toHaveBeenCalledWith(expect.objectContaining({ menu_card_layout: "card" }));
+    expect(profileSave).toHaveBeenCalledWith({ menu_card_layout: "card" });
     expect(wrapper.find('[data-testid="menu-pro-card-revert"]').exists()).toBe(true);
     await wrapper.find('[data-testid="menu-pro-card-revert"]').trigger("click");
     await flushPromises();
-    expect(profileSave).toHaveBeenLastCalledWith(expect.objectContaining({ menu_card_layout: "row" }));
+    expect(profileSave).toHaveBeenLastCalledWith({ menu_card_layout: "row" });
     expect(wrapper.find('[data-testid="menu-pro-card-preview"]').exists()).toBe(false);
   });
 
