@@ -2287,6 +2287,40 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         for _k in ("auth_time", "updated_at"):
             if _k in data and int(data[_k]) < _birth_epoch:
                 return None
+    # Reconciled onto combined lineage (next142 integrate): the
+    # exact-text picture/page distinctness (lane next141-b, absent
+    # here) plus respelled-URL normalization (next142-b). The
+    # identical URL as picture (image) and profile/website (page),
+    # exact or respelled (uppercase host, percent-encoded
+    # unreserved chars, percent hex case), is a collapsed
+    # fingerprint. profile == website stays sound (one homepage).
+    if "picture" in data and (
+            data.get("profile") == data["picture"]
+            or data.get("website") == data["picture"]):
+        return None
+
+    def _normalized_url(_url):
+        import re as _re_norm
+
+        _host, _sep, _rest = _url[
+            len("https://"):].partition("/")
+        _path = _sep + _rest
+
+        def _fold_escape(_m):
+            _ch = chr(int(_m.group(1), 16))
+            if _ch.isascii() and (
+                    _ch.isalnum() or _ch in "-._~"):
+                return _ch
+            return "%" + _m.group(1).upper()
+
+        return "https://" + _host.lower() + _re_norm.sub(
+            r"%([0-9A-Fa-f]{2})", _fold_escape, _path)
+
+    if "picture" in data and any(
+            _k in data and _normalized_url(data[_k])
+            == _normalized_url(data["picture"])
+            for _k in ("profile", "website")):
+        return None
     return data
 
 
