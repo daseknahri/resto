@@ -481,18 +481,25 @@ class Hardening18bTests(TransactionTestCase):
         self.assertEqual(profile.whatsapp, "+212612345678")
         sub = Subscription.objects.get(tenant=tenant)
         self.assertEqual(sub.status, "trialing")
-        self.assertIsNotNone(sub.trial_ends_at)
-        self.assertIsNotNone(sub.end_date)
-        invoice = SubscriptionInvoice.objects.get(tenant=tenant)
-        self.assertEqual(invoice.amount, Decimal("99.00"))
-        # Second retry is a no-op: trial/invoice already exist.
+        # P0-6 (31 Dec): heal-partial ARMS the trial, it does not start
+        # it -- the 14-day clock starts at first publish, so no
+        # trial_ends_at/end_date yet; the founding price is locked.
+        self.assertTrue(sub.trial_pending_publish)
+        self.assertIsNone(sub.trial_ends_at)
+        self.assertIsNone(sub.end_date)
+        self.assertEqual(sub.founding_locked_price, Decimal("99.00"))
+        # No invoice while the trial is only armed: billing sync mints
+        # nothing until first publish starts the clock (P0-6).
+        self.assertFalse(
+            SubscriptionInvoice.objects.filter(tenant=tenant).exists())
+        # Second retry is a no-op: trial already armed, still no invoice.
         resp2 = self._post_signup({
             "restaurant_name": "Heal Resto", "email": "heal@example.com",
             "phone": "0612345678", "password": "correct-horse-9",
             "plan_code": "basic",
         })
         self.assertEqual(resp2.status_code, 200)
-        self.assertEqual(SubscriptionInvoice.objects.filter(tenant=tenant).count(), 1)
+        self.assertEqual(SubscriptionInvoice.objects.filter(tenant=tenant).count(), 0)
 
     def test_legacy_tenant_retry_is_never_healed_into_billing(self):
         from sales.models import Subscription, SubscriptionInvoice
