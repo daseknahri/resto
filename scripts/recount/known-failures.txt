@@ -1,0 +1,6 @@
+# Known backend failures, one pytest node id per line.
+# The recount runner classifies failures matching a line here as
+# "known" and everything else as NEW (rerun alone before calling red).
+# Empty is the healthy state: baseline 2e89342c recounts 11,116/0.
+# Adding a line needs a dated reason in the lane record; remove the
+# line in the same commit that fixes the test.

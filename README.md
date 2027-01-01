@@ -163,3 +163,15 @@ Notes: Use LF endings; secrets stay out of VCS; tenant routing uses subdomains.
 - Install/update wildcard config on VPS:
   - `bash infra/coolify/install_tenant_wildcard_proxy.sh --resource-uuid <RESOURCE_UUID> --base-domain menu.ibnbatoutaweb.com`
 - Analytics retention cleanup (scheduled): `cd backend && .\.venv\Scripts\python.exe manage.py prune_analytics_events --days 90`
+
+## Backend recount (sequential stamp)
+
+One command on a clean worktree reproduces the backend test stamp Ã¢â‚¬â€
+sequential chunks, throwaway tuned Postgres, wallet 4x false, lock
+against parallel recounts, failures classified vs
+`scripts/recount/known-failures.txt`:
+
+- Windows: `powershell -ExecutionPolicy Bypass -File .\infra\recount.ps1 -ExpectPassed 11116`
+- Linux/macOS: `bash ./infra/recount.sh --expect-passed 11116`
+- Plan only: add `-DryRun` / `--dry-run`. Full doc:
+  `scripts/recount/README.md`.
