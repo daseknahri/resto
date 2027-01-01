@@ -674,7 +674,13 @@
       </a>
     </div>
 
-    <MenuPhotoImportDialog :open="showPhotoImport" @close="showPhotoImport = false" @imported="onPhotoImported" />
+    <MenuPhotoImportDialog
+      :open="showPhotoImport"
+      :has-items="counts.total > 0"
+      @close="showPhotoImport = false"
+      @imported="onPhotoImported"
+      @route="onPhotoRoute"
+    />
   </div>
 </template>
 
@@ -823,6 +829,28 @@ const showPhotoImport = ref(false);
 const onPhotoImported = () => {
   showPhotoImport.value = false;
   load();
+};
+
+// Photo reading unconfigured (503): the dialog's routed panel sends
+// the owner to a door that works today, in one tap, no dead end.
+const onPhotoRoute = async (target) => {
+  showPhotoImport.value = false;
+  if (target === "zip") {
+    chooseMode("batch");
+    await nextTick();
+    document
+      .querySelector('[data-testid="menu-pro-door-zip"]')
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  } else if (target === "one") {
+    chooseMode("one");
+    await nextTick();
+    manualNameRef.value?.focus();
+  } else if (target === "bulk") {
+    await nextTick();
+    document
+      .querySelector('[data-testid="menu-pro-photo-bulk"]')
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 };
 
 // ── Batch ZIP door ────────────────────────────────────────────────────
