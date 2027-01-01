@@ -70,7 +70,50 @@
             <p v-if="error" class="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2.5 text-xs text-red-300" role="alert">
               {{ error }}
             </p>
+            <!-- next145: vision unconfigured (503 not_configured) is not
+                 a dead end. Name it honestly and route to the working
+                 doors: ZIP batch, one item, bulk photo attach (only
+                 when items already exist). The parent page lands the
+                 owner in that mode; retry stays secondary. -->
+            <div
+              v-if="notConfigured"
+              class="space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-3"
+              role="alert"
+              data-testid="photo-import-not-configured"
+            >
+              <p class="text-sm font-semibold text-amber-100">{{ t("photoImport.routeTitle") }}</p>
+              <p class="text-xs leading-relaxed text-slate-300">{{ t("photoImport.routeBody") }}</p>
+              <p class="text-xs leading-relaxed text-slate-400">{{ t("photoImport.routePhotoKept") }}</p>
+              <div class="flex flex-col gap-2">
+                <button
+                  type="button"
+                  class="ui-btn-primary ui-touch-target w-full justify-center"
+                  data-testid="photo-import-route-zip"
+                  @click="routeTo('zip')"
+                >
+                  {{ t("photoImport.routeZip") }}
+                </button>
+                <button
+                  type="button"
+                  class="ui-btn-outline ui-touch-target w-full justify-center"
+                  data-testid="photo-import-route-one"
+                  @click="routeTo('one')"
+                >
+                  {{ t("photoImport.routeOne") }}
+                </button>
+                <button
+                  v-if="hasItems"
+                  type="button"
+                  class="ui-btn-outline ui-touch-target w-full justify-center"
+                  data-testid="photo-import-route-bulk"
+                  @click="routeTo('bulk')"
+                >
+                  {{ t("photoImport.routeBulk") }}
+                </button>
+              </div>
+            </div>
             <button
+              v-if="!notConfigured"
               class="ui-btn-primary w-full justify-center"
               :disabled="!selectedFile || extracting"
               :aria-busy="extracting"
@@ -78,6 +121,17 @@
             >
               <AppIcon v-if="extracting" name="refresh" class="me-1.5 h-4 w-4 animate-spin" aria-hidden="true" />
               {{ extracting ? t("photoImport.reading") : t("photoImport.readPhoto") }}
+            </button>
+            <button
+              v-else
+              type="button"
+              class="ui-touch-target w-full justify-center text-xs font-semibold text-slate-400 underline"
+              :disabled="!selectedFile || extracting"
+              :aria-busy="extracting"
+              data-testid="photo-import-retry"
+              @click="extract"
+            >
+              {{ extracting ? t("photoImport.reading") : t("photoImport.routeRetry") }}
             </button>
           </div>
 
@@ -191,8 +245,11 @@ import { useFocusTrap } from "../composables/useFocusTrap";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
+  // Bulk photo attach only makes sense once items exist; the parent
+  // page owns that count.
+  hasItems: { type: Boolean, default: false },
 });
-const emit = defineEmits(["close", "imported"]);
+const emit = defineEmits(["close", "imported", "route"]);
 
 const { t } = useI18n();
 const dialogRef = ref(null);
@@ -204,6 +261,7 @@ const previewUrl = ref("");
 const extracting = ref(false);
 const confirming = ref(false);
 const error = ref("");
+const notConfigured = ref(false);
 const categories = ref([]);
 const result = ref({ created_dishes: 0, created_categories: 0, skipped: 0 });
 const fileInputRef = ref(null);
@@ -226,6 +284,7 @@ const reset = () => {
   previewUrl.value = "";
   categories.value = [];
   error.value = "";
+  notConfigured.value = false;
 };
 
 // Heavy46-A: force-close/reopen session guard. The close path itself
@@ -262,6 +321,7 @@ const pickFile = (file) => {
   if (!file || extracting.value || confirming.value) return;
   selectedFile.value = file;
   error.value = "";
+  notConfigured.value = false;
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value);
   previewUrl.value = URL.createObjectURL(file);
 };
@@ -273,6 +333,7 @@ const extract = async () => {
   const session = _session;
   extracting.value = true;
   error.value = "";
+  notConfigured.value = false;
   try {
     const formData = new FormData();
     formData.append("image", selectedFile.value);
@@ -286,13 +347,22 @@ const extract = async () => {
   } catch (e) {
     if (session !== _session) return;
     const code = e?.response?.data?.code;
-    if (code === "not_configured") error.value = t("photoImport.notConfigured");
+    // next145: unconfigured vision gets the routed panel, not a
+    // generic error line. Match the machine code, not HTTP status.
+    if (code === "not_configured") notConfigured.value = true;
     else if (code === "no_dishes") error.value = t("photoImport.noDishes");
     else if (code === "throttled") error.value = t("photoImport.throttled");
     else error.value = e?.response?.data?.detail || t("photoImport.readFailed");
   } finally {
     if (session === _session) extracting.value = false;
   }
+};
+
+// Routed panel action: parent closes the dialog and lands the owner
+// in the chosen working door (zip / one / bulk).
+const routeTo = (target) => {
+  if (extracting.value || confirming.value) return;
+  emit("route", target);
 };
 
 const removeDish = (ci, di) => {
