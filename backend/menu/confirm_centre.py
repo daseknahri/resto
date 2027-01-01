@@ -545,9 +545,17 @@ QUOTE_MODES = ("quote", "service")
 
 
 def order_quote_items(order):
-    return [i for i in order.items.all()
-            if not i.is_voided
-            and (i.selling_mode or "").lower() in QUOTE_MODES]
+    # Defensive getattr: bulk-confirm callers may hand lightweight
+    # order doubles (and future prefetched lists) without the full
+    # related-manager shape; a missing items/selling_mode means
+    # "no quote lines", never a 500 on the confirm door.
+    items = getattr(order, "items", None)
+    if items is None:
+        return []
+    rows = items.all() if hasattr(items, "all") else items
+    return [i for i in rows
+            if not getattr(i, "is_voided", False)
+            and (getattr(i, "selling_mode", "") or "").lower() in QUOTE_MODES]
 
 
 def order_needs_quote_price(order) -> bool:
