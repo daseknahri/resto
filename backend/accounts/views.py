@@ -2164,15 +2164,42 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             # plus (%2B) stay literal, a real differing
             # query stays distinct and profile ==
             # website stays pinned sound.
-            _params = sorted({
-                _p if "=" in _p else _p + "="
-                for _p in (
-                    _re_norm.sub(
+            # Next148 B fresh (Google tokeninfo lane):
+            # the escape fold covered unreserved
+            # characters only, so a percent-encoded
+            # reserved character in the query value
+            # (?a=b%3Dc, ?a=x%3By, ?a=x%2Fy) decoded
+            # to the identical value as the literal
+            # spelling and still respelled the
+            # identical URL as two URLs. Value-side
+            # escapes for reserved characters with no
+            # query structure fold to the literal; the
+            # structural escapes (%26 &, %3D in a name,
+            # %2B +) stay encoded, a real differing
+            # query stays distinct and profile ==
+            # website stays pinned sound.
+            def _fold_value_escape(_m):
+                _ch = chr(int(_m.group(1), 16))
+                if _ch.isascii() and (
+                        _ch.isalnum()
+                        or _ch in "-._~!$'()*+,;=:/?@[]"
+                        or _ch in '"<>^`{|}'):
+                    return _ch
+                return "%" + _m.group(1).upper()
+
+            def _fold_param(_raw):
+                _name, _eq, _value = _raw.replace(
+                    "+", "%20").partition("=")
+                return _re_norm.sub(
+                    r"%([0-9A-Fa-f]{2})", _fold_escape,
+                    _name) + "=" + _re_norm.sub(
                         r"%([0-9A-Fa-f]{2})",
-                        _fold_escape,
-                        _raw.replace("+", "%20"))
-                    for _raw in _query.split("&"))
-                if _p})
+                        _fold_value_escape, _value)
+
+            _params = sorted({
+                _fold_param(_raw)
+                for _raw in _query.split("&")
+                if _raw})
             _path = (_base or "/") + (
                 "?" + "&".join(_params)
                 if _params else "")
