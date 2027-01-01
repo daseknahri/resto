@@ -3,7 +3,9 @@ import logging
 import re
 
 # Import shared CSV-injection sanitiser (see menu/views.py for the rationale).
-from menu.views import _csv_safe, get_or_create_default_super_category
+from menu.views import (
+    _csv_safe, _plain_download_tenant_slug,
+    get_or_create_default_super_category)
 from datetime import date, timedelta
 from math import ceil
 from urllib.parse import quote_plus
@@ -3849,7 +3851,7 @@ class OwnerReservationExportView(APIView):
             )
 
             response = HttpResponse(content_type="text/csv; charset=utf-8")
-            filename = f"{getattr(tenant, 'slug', 'tenant')}-reservations-{timezone.now():%Y%m%d}.csv"
+            filename = f"{_plain_download_tenant_slug(tenant, 'tenant')}-reservations-{timezone.now():%Y%m%d}.csv"
             response["Content-Disposition"] = f'attachment; filename="{filename}"'
             response.write("﻿")  # UTF-8 BOM for Excel on Windows
 
