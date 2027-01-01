@@ -215,8 +215,11 @@ def _clean_money_text(value):
         return "0.00"
     _body = value[1:] if value.startswith("-") else value
     _int, _dot, _frac = _body.partition(".")
-    if not _dot or len(_frac) != 2 \
-            or not _frac.isascii() or not _frac.isdigit() \
+    # Plain integer money text ("110") is the pinned
+    # legacy shape (next128 C), kept verbatim.
+    if (_dot and (len(_frac) != 2
+                  or not _frac.isascii()
+                  or not _frac.isdigit())) \
             or not _int.isascii() or not _int.isdigit() \
             or not 1 <= len(_int) <= 15 \
             or (len(_int) > 1 and _int.startswith("0")):

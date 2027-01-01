@@ -96,3 +96,12 @@ class Next143AFactureSnapshotMoneyTests(SimpleTestCase):
         self.assertEqual(
             payload["tva_breakdown"][0]["net_ht"],
             "81.82")
+        # Pinned legacy shape (next128 C): a plain
+        # integer money text keeps its shape.
+        payload = _payload({
+            "total_ttc": "110",
+            "payments": [{
+                "method": "cash", "amount": "110"}]})
+        self.assertEqual(payload["total_ttc"], "110")
+        self.assertEqual(
+            payload["payments"][0]["amount"], "110")
