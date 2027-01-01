@@ -158,16 +158,16 @@
         <a
           v-if="o.customer_phone"
           :href="`tel:${o.customer_phone}`"
-          @click="logContact(o, 'call_started', 'call')"
           class="ui-touch-target ui-btn-outline inline-flex items-center rounded-full px-3 py-2 text-sm font-semibold"
+          @click="logContact(o, 'call_started', 'call')"
         >{{ t("confirmCentre.call") }}</a>
         <a
           v-if="o.customer_phone"
           :href="whatsappUrl(o)"
           target="_blank"
           rel="noopener"
-          @click="logContact(o, 'whatsapp_opened', 'whatsapp')"
           class="ui-touch-target ui-btn-outline inline-flex items-center rounded-full px-3 py-2 text-sm font-semibold"
+          @click="logContact(o, 'whatsapp_opened', 'whatsapp')"
         >WhatsApp</a>
         <button
           v-if="isSnoozed(o)"
