@@ -19102,24 +19102,15 @@ class OwnerCommissionStatementView(APIView):
                 # verbatim -- garbage stored id/slug/name now
                 # reads unconfigured, sound identity kept.
                 from .commission_statement import (
-                    _clean_id, _clean_identity)
+                    _clean_branch_name,
+                    _clean_branch_slug, _clean_id)
 
-                _slug = _clean_identity(
-                    getattr(branch, "slug", ""))
-                if not _slug or any(
-                        not (_c.isascii()
-                             and (_c.islower() or _c.isdigit()
-                                  or _c == "-"))
-                        for _c in _slug) \
-                        or _slug.startswith("-") \
-                        or _slug.endswith("-") \
-                        or "--" in _slug:
-                    _slug = ""
                 payload["branch_filter"] = {
                     "branch_id": _clean_id(
                         getattr(branch, "id", None)),
-                    "branch_slug": _slug,
-                    "branch_name": _clean_identity(
+                    "branch_slug": _clean_branch_slug(
+                        getattr(branch, "slug", "")),
+                    "branch_name": _clean_branch_name(
                         getattr(branch, "name", "")),
                     "applied": stmt is None,
                 }

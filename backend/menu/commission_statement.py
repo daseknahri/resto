@@ -82,6 +82,37 @@ def _clean_order_number(value):
     return value
 
 
+def _clean_branch_name(value):
+    """Next141 C fresh (next140 residual lead): the
+    statement branch_filter name was cleaned for
+    control text only (next130), so a padded or
+    overlong (>120, the Branch.name write cap)
+    stored name served verbatim. Plain write shape
+    only; garbage reads unconfigured ("")."""
+    value = _clean_identity(value)
+    if len(value) > 120 or value != value.strip():
+        return ""
+    return value
+
+
+def _clean_branch_slug(value):
+    """Next141 C: the branch_filter slug belt judged
+    charset/edges only, so an overlong (>140, the
+    Branch.slug write cap) stored slug served
+    verbatim. Plain slug shape only."""
+    value = _clean_identity(value)
+    if not 1 <= len(value) <= 140 \
+            or value.startswith("-") \
+            or value.endswith("-") \
+            or "--" in value \
+            or any(not (_c.isascii()
+                        and (_c.islower() or _c.isdigit()
+                             or _c == "-"))
+                   for _c in value):
+        return ""
+    return value
+
+
 def _clean_customer_name(value):
     value = _clean_identity(value)
     if len(value) > 80 or value != value.strip():
