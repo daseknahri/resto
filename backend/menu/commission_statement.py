@@ -295,6 +295,22 @@ def clean_per_currency(value):
                 + Decimal(str(_clean_money(
                     entry.get(_key),
                     signed=_key == "net_payout"))))
+    # Next147 C fresh (stored-statement lane): duplicate
+    # buckets merge above, but the merged sums served
+    # verbatim -- two at-cap buckets merged past the
+    # money cap, a signed net_payout past the negative
+    # cap and order_count past its cap, so stored
+    # garbage read as sound money. Merged figures
+    # re-clean through the sibling caps; garbage reads
+    # zero, a sound merge and a single at-cap bucket
+    # kept.
+    for bucket in order:
+        bucket["order_count"] = _clean_count(
+            bucket["order_count"])
+        for _key in _PER_CURRENCY_MONEY:
+            bucket[_key] = _clean_money(
+                bucket[_key],
+                signed=_key == "net_payout")
     return order
 
 
