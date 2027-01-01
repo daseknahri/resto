@@ -303,15 +303,14 @@ class StrandedReclaimTests(Next6ABase):
         )
         inv.refresh_from_db()
         self.assertEqual(inv.status, "void")
-        # No catch-up arrears minted for the unusable period: the only
-        # unpaid invoice is the new trial-end one at the chosen price.
+        # No catch-up arrears minted for the unusable period. P0-6:
+        # reclaim ARMS the trial pending first publish, so no
+        # trial-end invoice exists yet either -- zero unpaid.
         unpaid = list(
             SubscriptionInvoice.objects.filter(tenant_id=tenant.id)
             .exclude(status__in=("paid", "void"))
         )
-        self.assertEqual(len(unpaid), 1)
-        self.assertEqual(unpaid[0].amount, Decimal("149.00"))
-        self.assertGreater(unpaid[0].due_date, self.today)
+        self.assertEqual(unpaid, [])
         self.assertEqual(resp.data["billing"]["arrears"]["arrears_count"], 0)
         self.assertFalse(resp.data["billing"]["is_suspended"])
 

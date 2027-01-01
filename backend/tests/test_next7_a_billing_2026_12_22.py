@@ -285,12 +285,16 @@ class StrandedReclaimLatestTests(Next7ABase):
         latest.refresh_from_db()
         self.assertEqual(latest.plan_id, self.plans["starter"].id)
         self.assertEqual(latest.status, "trialing")
-        self.assertGreater(latest.trial_ends_at, timezone.now())
+        # P0-6: reclaim arms the trial pending first publish -- no
+        # trial end, no invoice yet, founding price locked at 99.
+        self.assertTrue(latest.trial_pending_publish)
+        self.assertIsNone(latest.trial_ends_at)
+        self.assertEqual(latest.founding_locked_price, Decimal("99.00"))
         unpaid = list(
             SubscriptionInvoice.objects.filter(tenant_id=tenant.id)
             .exclude(status__in=("paid", "void"))
         )
-        self.assertEqual([i.amount for i in unpaid], [Decimal("99.00")])
+        self.assertEqual(unpaid, [])
 
 
 class AdminLedgerSearchSyncTests(Next7ABase):
