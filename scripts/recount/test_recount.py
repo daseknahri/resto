@@ -138,3 +138,22 @@ def test_stamp_format_lane_style():
     assert "(3622/1925/1552/4017)" in stamp
     assert "wallet 4x False" in stamp
     assert "2e89342c" in stamp
+
+
+def test_create_chunk_dbs_retries_initdb_restart(monkeypatch):
+    calls = {"n": 0}
+
+    class Out:
+        def __init__(self, rc):
+            self.returncode = rc
+            self.stdout = ""
+            self.stderr = "terminating connection" if rc else ""
+
+    def flaky(cmd, **kw):
+        calls["n"] += 1
+        return Out(1 if calls["n"] <= 2 else 0)
+
+    monkeypatch.setattr(recount, "_run", flaky)
+    monkeypatch.setattr(recount.time, "sleep", lambda *_: None)
+    recount.create_chunk_dbs("kepoli-recount-pg", 2)
+    assert calls["n"] == 4  # 2 dropped + chunk1 + chunk2
