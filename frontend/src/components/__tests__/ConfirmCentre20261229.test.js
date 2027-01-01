@@ -31,7 +31,7 @@ const quoteOrder = {
   id: 7, order_number: "CC-7", status: "pending", age_seconds: 600,
   customer_name: "Sara", customer_phone: "0612345678",
   items_summary: [{ name: "Nettoyage", qty: "1", selling_mode: "quote" }],
-  total: null, quote: true, attempt_count: 0, next_callback_at: null,
+  total: null, quote: true, quote_price: null, attempt_count: 0, next_callback_at: null,
   is_new_customer: true, prior_orders_count: 0, prior_cancelled_count: 0,
 };
 const metrics = {
@@ -96,11 +96,40 @@ describe("ConfirmCentre", () => {
     expect(apiPost.mock.calls[0][1].idempotency_key).toBeTruthy();
   });
 
-  it("confirm posts status confirmed with confirmation_call", async () => {
+  it("unpriced quote: confirm disabled, price door posts quote-price", async () => {
     const w = mount(ConfirmCentre);
     await flushPromises();
     const btn = w.findAll("button")
       .find((b) => b.text() === "confirmCentre.confirm");
+    expect(btn.attributes("disabled")).toBeDefined();
+    const input = w.find('[data-testid="quote-price-input"]');
+    expect(input.exists()).toBe(true);
+    await input.setValue("350.50");
+    const priceBtn = w.find('[data-testid="quote-price-submit"]');
+    expect(priceBtn.text()).toContain("confirmCentre.quotePriceButton");
+    await priceBtn.trigger("click");
+    await flushPromises();
+    expect(apiPost).toHaveBeenCalledWith(
+      "/owner/orders/7/quote-price/",
+      expect.objectContaining({ amount: "350.50" }));
+    expect(apiPost.mock.calls[0][1].idempotency_key).toBeTruthy();
+  });
+
+  it("priced quote: total shown, WhatsApp carries amount, confirm posts", async () => {
+    apiGet.mockImplementation((url) => Promise.resolve({
+      data: url.includes("metrics")
+        ? metrics
+        : { header, results: [{ ...quoteOrder, quote_price: "300.00", total: "300.00" }] },
+    }));
+    const w = mount(ConfirmCentre);
+    await flushPromises();
+    expect(w.text()).toContain("300.00 MAD");
+    const wa = w.findAll("a").find((a) => a.text() === "WhatsApp");
+    expect(decodeURIComponent(wa.attributes("href")))
+      .toContain("confirmCentre.whatsappQuoteText");
+    const btn = w.findAll("button")
+      .find((b) => b.text() === "confirmCentre.confirm");
+    expect(btn.attributes("disabled")).toBeUndefined();
     await btn.trigger("click");
     await flushPromises();
     expect(apiPatch).toHaveBeenCalledWith(

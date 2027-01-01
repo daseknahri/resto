@@ -1434,6 +1434,21 @@ class ProfileSerializer(LocalizedProfileContentMixin, StrictModelSerializer):
         if instance.is_menu_published and (not previous or instance.published_at is None):
             instance.published_at = timezone.now()
             instance.save(update_fields=["published_at"])
+        # P0-6: first publish starts the armed 14-day trial exactly
+        # once (conditional update inside; republish never restarts).
+        # Lazy import: sales.billing imports tenancy.models.
+        if instance.is_menu_published:
+            try:
+                from sales.billing import start_trial_on_first_publish
+                start_trial_on_first_publish(instance.tenant)
+            except Exception:
+                # A billing hiccup must never block publishing; the
+                # pending flag stays armed and the next published save
+                # retries (the hook runs on every published save).
+                import logging
+                logging.getLogger(__name__).exception(
+                    "trial start on first publish failed tenant_id=%s",
+                    getattr(instance, "tenant_id", None))
         if not instance.is_menu_published and instance.published_at is not None:
             instance.published_at = None
             instance.save(update_fields=["published_at"])

@@ -8894,6 +8894,9 @@ def _recompute_order_totals(order):
 
     non_voided = [i for i in order.items.all() if not i.is_voided and not i.is_comped]
     food_subtotal = sum((_money(i.subtotal) for i in non_voided), Decimal("0"))
+    # P0-5: the owner-answered devis price is part of the bill (and
+    # the commission base); a void/comp recompute must not drop it.
+    food_subtotal += _money(getattr(order, "quote_price", None))
     promo_discount = _money(order.promotion_discount)
     loyalty_discount = _money(order.loyalty_discount)
     delivery_fee = _money(order.delivery_fee)
@@ -16589,6 +16592,22 @@ class OwnerOrderStatusUpdateView(APIView):
                     if new_status == Order.Status.CANCELLED and not _cancel_reason:
                         _cancel_reason = Order.CancelReason.CONFIRMATION_FAILED
 
+                # P0-5 Magic devis: an unpriced quote order cannot be
+                # confirmed into a lying total -- the owner answers
+                # with a price first (quote-price door). Refused
+                # before any stock decrement.
+                if new_status == Order.Status.CONFIRMED \
+                        and _cc_old_status == Order.Status.PENDING:
+                    from menu.confirm_centre import (
+                        order_needs_quote_price as _needs_qp,
+                    )
+                    if _needs_qp(order):
+                        return Response(
+                            {"detail": "Answer this devis with a price "
+                                       "before confirming it.",
+                             "code": "quote_price_required"},
+                            status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+
                 # Heavy29 C R1: confirmation is when deferred stock
                 # decrements. Shortage without stock_override flags
                 # the order and refuses the confirm (never silent
@@ -17034,6 +17053,7 @@ class OwnerOrderBulkStatusView(APIView):
         # skips are named in the response so the UI can offer it.
         _bulk_stock_override = request.data.get("stock_override") is True
         stock_shortage_order_ids = []
+        quote_price_required_order_ids = []
         # Heavy42 C: dispatch-time medicine re-check (bulk lane) --
         # skipped orders are named like stock-shortage skips.
         medicine_blocked_order_ids = []
@@ -17068,6 +17088,14 @@ class OwnerOrderBulkStatusView(APIView):
                 # the waiter's at-table confirmation (21 Dec P1).
                 if getattr(order, "confirm_state", "none") == \
                         Order.ConfirmState.PENDING_CONFIRM:
+                    continue
+                # P0-5: bulk confirm never converts an unpriced
+                # devis; skipped and named like stock shortages.
+                from menu.confirm_centre import (
+                    order_needs_quote_price as _bulk_needs_qp,
+                )
+                if _bulk_needs_qp(order):
+                    quote_price_required_order_ids.append(order.id)
                     continue
                 # Heavy42 C: bulk confirm dispatches drivers --
                 # never confirm a medicine line renamed/flagged
@@ -17184,6 +17212,7 @@ class OwnerOrderBulkStatusView(APIView):
             "updated": updated_count, "skipped": skipped,
             "stock_shortage_order_ids": stock_shortage_order_ids,
             "medicine_blocked_order_ids": medicine_blocked_order_ids,
+            "quote_price_required_order_ids": quote_price_required_order_ids,
         })
 
 

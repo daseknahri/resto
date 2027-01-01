@@ -913,6 +913,7 @@ const billingBanner = computed(() => {
   const b = tenant.meta?.billing;
   if (b?.status === "suspended") return { kind: "suspended", text: t("cashBilling.bannerSuspended") };
   if (b?.status === "grace") return { kind: "grace", text: t("cashBilling.bannerGrace", { date: b.grace_ends_at || "" }) };
+  if (b?.trial_pending_publish) return { kind: "trial", text: t("cashBilling.trialPendingPublish", { days: b.trial_days_total ?? "" }) };
   if (b?.in_trial) return { kind: "trial", text: t("cashBilling.bannerTrial", { days: b.trial_days_left ?? "" }) };
   if (tenant.isInGracePeriod || tenant.graceExpired) {
     return {

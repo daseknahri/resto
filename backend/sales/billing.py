@@ -323,6 +323,102 @@ def latest_subscription(tenant):
     )
 
 
+# -- P0-6 trial-from-first-publish + founding lock (31 Dec 2026) -------
+# Decided defaults (29 Dec): 14-day trial starts at first publish, not
+# signup (an owner waiting on catalogue/photos must not burn it), and
+# the founding signup price is locked for 12 months. Signup only ARMS
+# the trial (trial_pending_publish) and stores the lock; the publish
+# transition starts the clock exactly once.
+FOUNDING_LOCK_MONTHS = 12
+
+
+def _founding_locked_amount(sub) -> Decimal:
+    """Valid stored founding price, else 0 (same strictness as
+    plan_amount: respelled/non-finite/non-positive is no lock)."""
+    price = getattr(sub, "founding_locked_price", None) if sub else None
+    if price is None or isinstance(price, bool) \
+            or _respelled_stored_money(price):
+        return Decimal("0.00")
+    try:
+        amount = Decimal(str(price))
+    except Exception:
+        return Decimal("0.00")
+    if not amount.is_finite():
+        return Decimal("0.00")
+    return amount if amount > 0 else Decimal("0.00")
+
+
+def subscription_period_amount(sub, plan, period_start) -> Decimal:
+    """Price billed for one period: the founding locked price while
+    the period starts inside the 12-month lock AND the subscription
+    is still on the locked plan (an upgrade bills the new tier, a
+    downgrade back inside the window bills the lock again); otherwise
+    the plan's current price."""
+    locked = _founding_locked_amount(sub)
+    until = getattr(sub, "founding_locked_until", None) if sub else None
+    if (locked > 0 and isinstance(until, date)
+            and isinstance(period_start, date) and period_start < until
+            and getattr(sub, "founding_locked_plan_id", None) is not None
+            and getattr(plan, "id", None)
+            == getattr(sub, "founding_locked_plan_id", None)):
+        return locked
+    return plan_amount(plan)
+
+
+def arm_signup_trial(sub, plan, today: date | None = None):
+    """Signup finishing step (all three doors: fresh, heal-partial,
+    stranded reclaim): arm the trial pending first publish and store
+    the founding lock at today's plan price. No trial end, no end
+    date, no anchor -- the clock does not exist until publish, so
+    billing sync mints nothing and enforcement cannot bite."""
+    today = today or timezone.localdate()
+    price = plan_amount(plan)
+    until = today
+    for _ in range(FOUNDING_LOCK_MONTHS):
+        until = add_one_month(until, today.day)
+    plan_id = getattr(plan, "id", None) or getattr(plan, "pk", None)
+    if plan_id is not None:
+        sub.plan_id = plan_id
+    sub.status = "trialing"
+    sub.trial_pending_publish = True
+    sub.trial_ends_at = None
+    sub.end_date = None
+    sub.billing_anchor_day = None
+    locked = price > 0 and plan_id is not None
+    sub.founding_locked_price = price if locked else None
+    sub.founding_locked_until = until if locked else None
+    sub.founding_locked_plan_id = plan_id if locked else None
+    sub.save(update_fields=[
+        "plan", "status", "trial_pending_publish", "trial_ends_at",
+        "end_date", "billing_anchor_day", "founding_locked_price",
+        "founding_locked_until", "founding_locked_plan",
+    ])
+    return sub
+
+
+def start_trial_on_first_publish(tenant, now=None) -> bool:
+    """First-publish hook: start the armed 14-day trial exactly once.
+    Idempotent by conditional update -- unpublish/republish, wizard
+    round-trips and concurrent publishes never restart the clock.
+    Caller may hold any schema; subscription rows are public."""
+    now = now or timezone.now()
+    trial_ends = now + timedelta(days=TRIAL_DAYS)
+    with schema_context(get_public_schema_name()):
+        sub = latest_subscription(tenant)
+        if sub is None:
+            return False
+        flipped = Subscription.objects.filter(
+            pk=sub.pk, trial_pending_publish=True,
+            trial_ends_at__isnull=True,
+        ).update(
+            status="trialing", trial_pending_publish=False,
+            trial_ends_at=trial_ends,
+            end_date=timezone.localtime(trial_ends).date(),
+            billing_anchor_day=timezone.localtime(trial_ends).date().day,
+        )
+    return bool(flipped)
+
+
 def ensure_invoice_for_period(
     tenant, plan, period_start: date, anchor_day: int | None = None
 ) -> SubscriptionInvoice:
@@ -337,7 +433,11 @@ def _get_or_create_invoice_for_period(
 ):
     """Idempotent: unique (tenant, period_start) — retries never double-bill.
     Returns (invoice, created) so catch-up can cap NEW rows only."""
-    amount = plan_amount(plan)
+    # P0-6: founding lock -- a period inside the 12-month window on
+    # the locked plan bills the signup price even after a plan raise
+    # (or a cleared plan price: the lock IS the promised price).
+    amount = subscription_period_amount(
+        latest_subscription(tenant), plan, period_start)
     if amount <= 0:
         raise ValueError(
             "Plan price is not configured; refusing to issue a zero-amount "
@@ -739,6 +839,9 @@ def _reprice_unpaid_invoices(tenant_id, plan, *, amount_from: date | None, today
     unpaid = SubscriptionInvoice.objects.filter(tenant_id=tenant_id).exclude(
         status__in=(SubscriptionInvoice.Status.PAID, SubscriptionInvoice.Status.VOID)
     )
+    _reprice_sub = (
+        Subscription.objects.filter(tenant_id=tenant_id)
+        .order_by("-created_at", "-id").first())
     for invoice in unpaid:
         if _invoice_period_invalid(invoice) \
                 or _invoice_amount_invalid(invoice):
@@ -757,7 +860,8 @@ def _reprice_unpaid_invoices(tenant_id, plan, *, amount_from: date | None, today
             amount_from is not None and invoice.period_start >= amount_from
         )
         if reprice:
-            amount = plan_amount(plan)
+            amount = subscription_period_amount(
+                _reprice_sub, plan, invoice.period_start)
             if amount > 0 and invoice.amount != amount:
                 invoice.amount = amount
                 fields.append("amount")
@@ -1231,7 +1335,7 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
                 "unsupported currency/billing period",
                 getattr(plan, "code", ""),
             )
-        elif plan_amount(plan) <= 0:
+        elif plan_amount(plan) <= 0 and _founding_locked_amount(sub) <= 0:
             # Operator cleared the price on a plan existing tenants sit
             # on: the tier is not sellable and must not be billed at a
             # founding fallback, but a billing read/cron must not crash
@@ -1580,6 +1684,9 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
         current = unpaid[-1] if unpaid else invoices[0]
 
     trial_ends_at = getattr(sub, "trial_ends_at", None) if sub else None
+    trial_pending = bool(
+        sub and getattr(sub, "trial_pending_publish", False)
+        and trial_ends_at is None)
     in_trial = bool(trial_ends_at and timezone.now() < trial_ends_at)
     trial_days_left = None
     if trial_ends_at:
@@ -1601,7 +1708,7 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
         for s in effective.values()
     ):
         status = "grace"
-    elif in_trial:
+    elif in_trial or trial_pending:
         status = "trialing"
     elif current_effective == SubscriptionInvoice.Status.DUE:
         status = "due"
@@ -1642,6 +1749,14 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
         "trial_ends_at": trial_ends_at.isoformat() if trial_ends_at else None,
         "trial_days_left": trial_days_left,
         "trial_days_total": TRIAL_DAYS,
+        "trial_pending_publish": trial_pending,
+        "founding_locked_price": (
+            str(_founding_locked_amount(sub))
+            if _founding_locked_amount(sub) > 0 else None),
+        "founding_locked_until": (
+            sub.founding_locked_until.isoformat()
+            if sub and getattr(sub, "founding_locked_until", None)
+            else None),
         "grace_days": grace_days(),
         "grace_ends_at": (
             (_invoice_effective_due_date(current)

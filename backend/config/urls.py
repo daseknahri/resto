@@ -24,6 +24,7 @@ from menu.confirm_centre import (
     ConfirmationAttemptsView,
     ConfirmationMetricsView,
     ConfirmationQueueView,
+    QuotePriceView,
 )
 from menu.waiter_views import (
     OwnerWaiterCallAcknowledgeView,
@@ -261,6 +262,7 @@ urlpatterns = [
     path("api/owner/orders/confirmation-queue/", ConfirmationQueueView.as_view(), name="owner-orders-confirmation-queue"),
     path("api/owner/orders/confirmation-metrics/", ConfirmationMetricsView.as_view(), name="owner-orders-confirmation-metrics"),
     path("api/owner/orders/<int:order_id>/confirmation-attempts/", ConfirmationAttemptsView.as_view(), name="owner-order-confirmation-attempts"),
+    path("api/owner/orders/<int:order_id>/quote-price/", QuotePriceView.as_view(), name="owner-order-quote-price"),
     path("api/owner/orders/export/", OwnerOrderExportView.as_view(), name="owner-orders-export"),
     path("api/owner/notifications/", OwnerNotificationsView.as_view(), name="owner-notifications"),
     path("api/owner/driver-cashout/", OwnerDriverCashoutLookupView.as_view(), name="owner-driver-cashout-lookup"),

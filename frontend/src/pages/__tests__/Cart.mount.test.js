@@ -1080,3 +1080,39 @@ describe("Cart -- P0 truth: wallet rail fails closed while OFF/unloaded", () => 
     expect(wrapper.vm.canPayWithCredits).toBe(true);
   });
 });
+
+describe("Cart -- P0-5 mixed priced+devis banner", () => {
+  let wrapper;
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+    _routes = {};
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    if (wrapper) wrapper.unmount();
+    wrapper = undefined;
+    _routes = {};
+  });
+
+  it("mixed cart names the split; priced-only and devis-only do not", async () => {
+    seedOrderableTenant();
+    useTenantStore().syncCartEntitlements();
+    useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
+    useCartStore().add({ slug: "devis", name: "Devis", price: 0, qty: 1, currency: "MAD", price_visibility: "on_request" });
+    wrapper = mountCart();
+    await flushPromises();
+    const banner = wrapper.find('[data-testid="mixed-quote-banner"]');
+    expect(banner.exists()).toBe(true);
+    expect(banner.text()).toContain("cartPage.mixedQuoteBanner");
+  });
+
+  it("priced-only cart: no mixed banner", async () => {
+    seedOrderableTenant();
+    useTenantStore().syncCartEntitlements();
+    useCartStore().add({ slug: "burger", name: "Burger", price: 50, qty: 1, currency: "MAD" });
+    wrapper = mountCart();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="mixed-quote-banner"]').exists()).toBe(false);
+  });
+});

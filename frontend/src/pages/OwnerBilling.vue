@@ -115,12 +115,15 @@
       <div class="space-y-0.5">
         <p class="ui-section-kicker">{{ t('cashBilling.title') }}</p>
         <h2 class="ui-display text-lg font-semibold text-white">
-          <span v-if="cashBilling.in_trial">{{ t('cashBilling.trialTitle') }}</span>
+          <span v-if="cashBilling.in_trial || cashBilling.trial_pending_publish">{{ t('cashBilling.trialTitle') }}</span>
           <span v-else-if="cashBilling.amount_due">{{ t('cashBilling.amountDue') }}: {{ cashBilling.amount_due }} {{ cashBilling.currency }}</span>
           <span v-else>{{ t('cashBilling.statusPaid') }}</span>
         </h2>
         <p v-if="cashBilling.in_trial" class="ui-subtle text-sm">
           {{ t('cashBilling.trialDaysLeft', { days: cashBilling.trial_days_left, date: cashBilling.trial_ends_at?.slice(0, 10) }) }}
+        </p>
+        <p v-else-if="cashBilling.trial_pending_publish" class="ui-subtle text-sm">
+          {{ t('cashBilling.trialPendingPublish', { days: cashBilling.trial_days_total }) }}
         </p>
         <p v-if="cashBilling.status === 'grace'" role="alert" class="text-sm font-semibold text-amber-300">
           {{ t('cashBilling.statusGrace', { date: cashBilling.grace_ends_at }) }}
