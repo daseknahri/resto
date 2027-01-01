@@ -154,6 +154,7 @@ class ConfirmCardPgTests(TransactionTestCase):
             from menu.models import OrderItem
             OrderItem.objects.create(
                 order=quote, dish_name="Devis", qty=1,
+                unit_price=Decimal("0.00"),
                 selling_mode="quote")
         row = self._queue_row(quote.id)
         self.assertIsNone(row["amount_to_collect"])
