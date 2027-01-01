@@ -44,7 +44,7 @@ class Next143AFactureSnapshotMoneyTests(SimpleTestCase):
             "lines": [{
                 "name": "Tajine", "qty": "2",
                 "unit_price": "1e2", "gross_ttc": None,
-                "paid_ttc": " 90.00", "tva_rate": "10",
+                "paid_ttc": " 90.00", "tva_rate": "10.0",
                 "comped": "yes"}],
             "payments": [{
                 "method": "cash", "amount": "NaN"}],
@@ -96,3 +96,17 @@ class Next143AFactureSnapshotMoneyTests(SimpleTestCase):
         self.assertEqual(
             payload["tva_breakdown"][0]["net_ht"],
             "81.82")
+        # Pinned legacy shape (next128 C): a plain
+        # integer money text keeps its shape.
+        payload = _payload({
+            "total_ttc": "110",
+            "payments": [{
+                "method": "cash", "amount": "110"}]})
+        self.assertEqual(payload["total_ttc"], "110")
+        self.assertEqual(
+            payload["payments"][0]["amount"], "110")
+        payload = _payload({"lines": [{
+            "name": "Tajine", "qty": 1,
+            "tva_rate": "10"}]})
+        self.assertEqual(
+            payload["lines"][0]["tva_rate"], "10")
