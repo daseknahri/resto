@@ -2082,6 +2082,19 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         for _k in ("auth_time", "updated_at"):
             if _k in data and int(data[_k]) < _birth_epoch:
                 return None
+    # Next141 B fresh (Google tokeninfo lane): every
+    # identity/hash claim was made pairwise distinct
+    # (next136-140), but the URL claims were never
+    # cross-checked -- the identical URL as the
+    # picture (an image) and the profile/website (a
+    # page), a collapsed fingerprint, verified.
+    # Picture distinct from profile/website only;
+    # profile == website stays pinned sound (one
+    # homepage).
+    if "picture" in data and (
+            data.get("profile") == data["picture"]
+            or data.get("website") == data["picture"]):
+        return None
     return data
 
 
