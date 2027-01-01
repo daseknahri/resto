@@ -2117,6 +2117,13 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         # profile/website verified as two URLs. Empty
         # path folds to "/", an empty query drops;
         # profile == website stays pinned sound.
+        def _fold_escape(_m):
+            _ch = chr(int(_m.group(1), 16))
+            if _ch.isascii() and (
+                    _ch.isalnum() or _ch in "-._~"):
+                return _ch
+            return "%" + _m.group(1).upper()
+
         _base, _qsep, _query = _path.partition("?")
         if _qsep:
             # Next144 B fresh (Google tokeninfo lane):
@@ -2137,22 +2144,29 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             # empty value; a real differing query stays
             # distinct and profile == website stays
             # pinned sound.
+            # Next146 B fresh (Google tokeninfo lane):
+            # the sort/dedupe above ran before the
+            # percent-escape fold below, so an encoded
+            # parameter name sorted elsewhere
+            # (?%62=2&a=1 vs ?a=1&b=2) and a duplicate
+            # only after folding (?a=1&%61=1) still
+            # respelled the identical URL as two URLs.
+            # Escapes fold per parameter first; a real
+            # differing query stays distinct and
+            # profile == website stays pinned sound.
             _params = sorted({
                 _p if "=" in _p else _p + "="
-                for _p in _query.split("&") if _p})
+                for _p in (
+                    _re_norm.sub(
+                        r"%([0-9A-Fa-f]{2})",
+                        _fold_escape, _raw)
+                    for _raw in _query.split("&"))
+                if _p})
             _path = (_base or "/") + (
                 "?" + "&".join(_params)
                 if _params else "")
         if not _path:
             _path = "/"
-
-        def _fold_escape(_m):
-            _ch = chr(int(_m.group(1), 16))
-            if _ch.isascii() and (
-                    _ch.isalnum() or _ch in "-._~"):
-                return _ch
-            return "%" + _m.group(1).upper()
-
         return "https://" + _host.lower() + _re_norm.sub(
             r"%([0-9A-Fa-f]{2})", _fold_escape, _path)
 
