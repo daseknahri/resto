@@ -2247,7 +2247,26 @@ class FiscalReceipt(models.Model):
 
     @property
     def display_number(self) -> str:
-        return f"{self.year}-{self.number:06d}"
+        # Next142 A fresh (next141 residual lead): the
+        # facture filename/PDF/payload served the stored
+        # year/number verbatim -- a garbage year
+        # (0/1999/2101/99999, non-int respelling) or
+        # number (0/negative/non-int/huge) printed as a
+        # facture identity. Plain write shape only
+        # (year 2000-2100, the commission period range;
+        # number a plain positive id, no six-digit cap
+        # on the sequential counter); garbage reads 0.
+        _year = self.year
+        if isinstance(_year, bool) \
+                or not isinstance(_year, int) \
+                or not 2000 <= _year <= 2100:
+            _year = 0
+        _number = self.number
+        if isinstance(_number, bool) \
+                or not isinstance(_number, int) \
+                or not 1 <= _number <= 10 ** 18:
+            _number = 0
+        return f"{_year}-{_number:06d}"
 
     def __str__(self) -> str:
         return f"Facture {self.display_number} (order {self.order_id})"
