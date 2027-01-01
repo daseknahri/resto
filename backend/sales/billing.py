@@ -1492,6 +1492,69 @@ def sync_tenant_billing(tenant, today: date | None = None) -> dict:
 REMINDER_DUE_SOON_DAYS = 3
 
 
+
+def _clean_stored_currency(value) -> str:
+    """Next146 A fresh (next145 residual lead): the invoice
+    currency cleans on read (next145) but the billing_state
+    envelope served it verbatim and arrears upper-coerced
+    it (a non-text currency crashed .upper()). Plain
+    3-letter uppercase shape only; garbage reads MAD."""
+    if isinstance(value, str) and len(value) == 3 \
+            and value.isascii() and value.isalpha() \
+            and value == value.upper():
+        return value
+    return "MAD"
+
+
+def _clean_stored_slug(value) -> str:
+    """Next146 A: the cash/bank payment reference and the
+    WhatsApp reminder served the stored tenant slug
+    verbatim (control/bidi/overlong). Plain slug shape
+    only (the serialize_invoice rule, trailing separator
+    pin kept); garbage reads blank."""
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 50 \
+            or any(not (_c.isascii()
+                        and (_c.isalnum() or _c in "-_"))
+                   for _c in value):
+        return ""
+    return value
+
+
+def _clean_stored_name(value) -> str:
+    """Next146 A: the WhatsApp reminder served the stored
+    tenant name verbatim (control/overlong). Plain text
+    only (the serialize_invoice bound); garbage blank."""
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 200 \
+            or any(ord(_c) < 32
+                   or 127 <= ord(_c) <= 159
+                   or ord(_c) == 0x200b
+                   or 0x2028 <= ord(_c) <= 0x202e
+                   or 0x2060 <= ord(_c) <= 0x2069
+                   or ord(_c) == 0xfeff for _c in value):
+        return ""
+    return value
+
+
+def _clean_subscription_status(value):
+    """Next146 A: billing_state served the stored
+    subscription status verbatim (respelled/control/
+    overlong/non-text). Plain status word only (the
+    write shape, <=20); an unknown plain word keeps
+    its shape (the plan_code pin), garbage reads None."""
+    if not isinstance(value, str) \
+            or not 1 <= len(value) <= 20 \
+            or not value[0].isascii() \
+            or not value[0].islower() \
+            or any(not (_c.isascii()
+                        and (_c.islower() or _c.isdigit()
+                             or _c == "_"))
+                   for _c in value):
+        return None
+    return value
+
+
 def arrears_state(invoices, today: date | None = None) -> dict:
     today = today or timezone.localdate()
     # Next22 A fresh: an invalid-period invoice cannot be paid or
@@ -1542,10 +1605,13 @@ def arrears_state(invoices, today: date | None = None) -> dict:
         reminder_key = (
             f"{stage}:{anchor.id}:"
             f"{_invoice_effective_due_date(anchor).isoformat()}{bucket}")
-    _currencies = sorted({(i.currency or "MAD").upper() for i in unpaid})
+    _currencies = sorted(
+        {_clean_stored_currency(i.currency) for i in unpaid})
     return {
         "stage": stage,
-        "currency": (anchor.currency if anchor is not None else "MAD"),
+        "currency": (
+            _clean_stored_currency(anchor.currency)
+            if anchor is not None else "MAD"),
         # Totals below sum face values; when legacy rows mix
         # currencies that sum is not a collectable amount -- flag it
         # instead of presenting it as one (22 Dec next6 A).
@@ -1765,7 +1831,9 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
             and current_effective == SubscriptionInvoice.Status.OVERDUE
             else None
         ),
-        "subscription_status": getattr(sub, "status", None) if sub else None,
+        "subscription_status": (
+            _clean_subscription_status(
+                getattr(sub, "status", None)) if sub else None),
         "subscription_end_date": sub.end_date.isoformat() if sub and sub.end_date else None,
         "pending_plan_code": (
             external_plan_code(sub.pending_plan.code)
@@ -1782,7 +1850,9 @@ def billing_state(tenant, sub=None, invoices=None, current=None, today=None) -> 
             if _current_is_payable
             else None
         ),
-        "currency": current.currency if current is not None else "MAD",
+        "currency": (
+            _clean_stored_currency(current.currency)
+            if current is not None else "MAD"),
         # Stacked-debt truth (21 Dec): total across ALL unpaid invoices
         # + the already-due arrears subset + reminder stage. amount_due
         # above stays the oldest invoice (exact-amount payment target).
@@ -1928,9 +1998,11 @@ def cash_instructions(tenant, invoice) -> dict:
         "whatsapp_number_configured": bool(number),
         "whatsapp_number": number or None,
         "reference": (
-            f"{getattr(tenant, 'slug', '')}-{invoice.period_start.isoformat()}"
+            f"{_clean_stored_slug(getattr(tenant, 'slug', ''))}"
+            f"-{invoice.period_start.isoformat()}"
             if invoice is not None
-            else getattr(tenant, "slug", "")
+            else _clean_stored_slug(
+                getattr(tenant, "slug", ""))
         ),
         "note": (
             "Pay in cash and quote the reference; activation is recorded "
@@ -1943,9 +2015,10 @@ def cash_instructions(tenant, invoice) -> dict:
 
 
 def _payment_reference(tenant, invoice) -> str:
+    _slug = _clean_stored_slug(getattr(tenant, "slug", ""))
     if invoice is not None:
-        return f"{getattr(tenant, 'slug', '')}-{invoice.period_start.isoformat()}"
-    return getattr(tenant, "slug", "")
+        return f"{_slug}-{invoice.period_start.isoformat()}"
+    return _slug
 
 
 def bank_instructions(tenant, invoice) -> dict:
@@ -2009,9 +2082,11 @@ def whatsapp_reminder(tenant, invoice, arrears: dict | None = None) -> dict | No
             f"{arrears['oldest_due_date']})"
         )
     message = (
-        f"Bonjour, je suis {getattr(tenant, 'name', '')} ({getattr(tenant, 'slug', '')}). "
+        f"Bonjour, je suis {_clean_stored_name(getattr(tenant, 'name', ''))} "
+        f"({_clean_stored_slug(getattr(tenant, 'slug', ''))}). "
         f"Je veux payer mon abonnement Kepoli en especes ou par virement: "
-        f"{invoice_amount_value(invoice.amount)} {invoice.currency}{arrears_note} "
+        f"{invoice_amount_value(invoice.amount)} "
+        f"{_clean_stored_currency(invoice.currency)}{arrears_note} "
         f"pour la periode {invoice.period_start.isoformat()} au {invoice.period_end.isoformat()} "
         f"(reference {info['reference']}). Merci de me confirmer comment payer "
         f"et de valider mon paiement."
