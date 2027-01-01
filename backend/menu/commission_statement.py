@@ -432,6 +432,17 @@ def _decimal_or_none(value):
         return None
     if not amount.is_finite() or abs(amount) > 10 ** 15:
         return None
+    # Next145 C fresh (stored-statement lane): respelled
+    # text belted above, but a sub-cent/over-precision
+    # amount ("100.001", a huge fraction) or a negative
+    # zero still read sound, compared equal to the live
+    # amount and served verbatim. Exact 2dp (the line
+    # column write shape), no negative zero; garbage
+    # reads unconfigured (None, flags as drift).
+    if amount == 0 and amount.is_signed():
+        return None
+    if amount != amount.quantize(Decimal("0.01")):
+        return None
     return Decimal(format(amount, "f"))
 
 
