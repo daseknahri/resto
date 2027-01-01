@@ -17,6 +17,8 @@
 
     <OwnerDashboardReadiness hub />
 
+    <OwnerWhatsappTester />
+
     <!-- Share surface, in place: the same QR card as the menu builder
          (copy link / download PNG / print sheet / open menu). The
          first-order row above anchors here. scroll-mt keeps the card
@@ -30,6 +32,7 @@
 <script setup>
 import MenuQrCard from "../components/MenuQrCard.vue";
 import OwnerDashboardReadiness from "../components/OwnerDashboardReadiness.vue";
+import OwnerWhatsappTester from "../components/OwnerWhatsappTester.vue";
 import { useI18n } from "../composables/useI18n";
 
 const { t } = useI18n();
