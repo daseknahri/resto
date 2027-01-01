@@ -1777,7 +1777,353 @@ def template_summaries():
             "business_type": tpl["business_type"],
             "theme": tpl["theme"],
             "categories": [c["name"] for c in tpl["categories"]],
+            # next147-B: picker shows category names in the owner's
+            # language (FR/AR), not raw English. EN stays "categories".
+            "categories_i18n": {
+                loc: [CATEGORY_I18N[c["name"]][loc] for c in tpl["categories"]]
+                for loc in ("fr", "ar")
+            },
             "dish_count": sum(len(c["dishes"]) for c in tpl["categories"]),
             "demo": bool(tpl.get("demo")),
+            # No invented photos: packs ship without sample photos and
+            # say so; photo slots await agency/client assets.
+            "sample_photos": False,
         })
     return out
+
+
+# ---------------------------------------------------------------------------
+# next147-B (1 Jan 2027): template-pack copy FR/AR, store packs first.
+#
+# Pack names already localize in the picker (ownerTemplates.kinds.*).
+# What was still English-only: the category line on every pack card and
+# the seeded sample rows themselves. This block closes that in order:
+#   1. CATEGORY_I18N — every category of every pack, FR + AR.
+#   2. STORE_DISH_I18N — full FR/AR name + description for every item of
+#      the store packs (grocery / retail / pharmacy / hygiene_b2b, the
+#      Magic Stic shape). Restaurant/cafe/bakery item copy is the next
+#      slice; dish_i18n() returns empty maps there, never a guess.
+# FR follows the house de-accented convention (accent batch is jyoti's
+# call, not this track's). AR is standard Arabic only — zero Darija
+# strings (native-checker gate). English stays the primary name, so
+# re-apply idempotence (match by name) is unchanged. No photos are
+# invented: packs report sample_photos=False and seed no image.
+# ---------------------------------------------------------------------------
+
+CATEGORY_I18N = {
+    "Accessories": {"fr": "Accessoires", "ar": "إكسسوارات"},
+    "Audio": {"fr": "Audio", "ar": "الصوتيات"},
+    "Baby & Mother": {"fr": "Bebe et maman", "ar": "الأم والطفل"},
+    "Bags": {"fr": "Sacs", "ar": "الحقائب"},
+    "Bento Boxes": {"fr": "Bentos", "ar": "علب البينتو"},
+    "Beverages": {"fr": "Boissons", "ar": "المشروبات"},
+    "Body & Sun": {"fr": "Corps et soleil", "ar": "الجسم والشمس"},
+    "Boissons": {"fr": "Boissons", "ar": "المشروبات"},
+    "Bowls": {"fr": "Bowls", "ar": "الأطباق الصحية"},
+    "Breads": {"fr": "Pains", "ar": "الخبز"},
+    "Breads & Rice": {"fr": "Pains et riz", "ar": "الخبز والأرز"},
+    "Breakfast": {"fr": "Petit-dejeuner", "ar": "الفطور"},
+    "Breakfast Breads": {"fr": "Pains du matin", "ar": "خبز الفطور"},
+    "Breakfasts": {"fr": "Petits-dejeuners", "ar": "وجبات الفطور"},
+    "Buckets": {"fr": "Buckets", "ar": "الدلاء"},
+    "Burgers": {"fr": "Burgers", "ar": "البرغر"},
+    "Burgers & Wraps": {"fr": "Burgers et wraps", "ar": "البرغر واللفائف"},
+    "Burritos": {"fr": "Burritos", "ar": "البوريتو"},
+    "Cakes & Sweets": {"fr": "Gateaux et douceurs", "ar": "الكعك والحلويات"},
+    "Cheese & Charcuterie": {"fr": "Fromages et charcuterie", "ar": "الأجبان واللحوم الباردة"},
+    "Cocktails": {"fr": "Cocktails", "ar": "الكوكتيلات"},
+    "Coffee": {"fr": "Cafes", "ar": "القهوة"},
+    "Coffee & Juice": {"fr": "Cafe et jus", "ar": "القهوة والعصير"},
+    "Cold Drinks": {"fr": "Boissons froides", "ar": "المشروبات الباردة"},
+    "Cold-Pressed Juice": {"fr": "Jus presses a froid", "ar": "العصائر المضغوطة على البارد"},
+    "Combos": {"fr": "Menus", "ar": "الوجبات الكاملة"},
+    "Cookies & Muffins": {"fr": "Cookies et muffins", "ar": "البسكويت والمافن"},
+    "Couscous": {"fr": "Couscous", "ar": "الكسكس"},
+    "Crepes & Msemen": {"fr": "Crepes et msemen", "ar": "الكريب والمسمن"},
+    "Curries": {"fr": "Currys", "ar": "أطباق الكاري"},
+    "DEMO Cleaning products": {"fr": "DEMO Produits de nettoyage", "ar": "تجريبي: منتجات التنظيف"},
+    "DEMO Paper & hygiene": {"fr": "DEMO Papier et hygiene", "ar": "تجريبي: الورق والنظافة"},
+    "DEMO Tools & gloves": {"fr": "DEMO Outils et gants", "ar": "تجريبي: الأدوات والقفازات"},
+    "Desserts": {"fr": "Desserts", "ar": "الحلويات"},
+    "Desserts & Drinks": {"fr": "Desserts et boissons", "ar": "الحلويات والمشروبات"},
+    "Dim Sum": {"fr": "Dim sum", "ar": "الديم سوم"},
+    "Dinner": {"fr": "Diner", "ar": "العشاء"},
+    "Drinks": {"fr": "Boissons", "ar": "المشروبات"},
+    "Egg Dishes": {"fr": "Plats aux oeufs", "ar": "أطباق البيض"},
+    "Essentials": {"fr": "Essentiels", "ar": "الأساسيات"},
+    "Extras": {"fr": "Extras", "ar": "الإضافات"},
+    "Face Care": {"fr": "Soins du visage", "ar": "العناية بالوجه"},
+    "First Aid": {"fr": "Premiers soins", "ar": "الإسعافات الأولية"},
+    "Fresh Juices": {"fr": "Jus frais", "ar": "العصائر الطازجة"},
+    "Frites & Sides": {"fr": "Frites et accompagnements", "ar": "البطاطس المقلية والأطباق الجانبية"},
+    "Fruit Teas": {"fr": "Thes aux fruits", "ar": "شاي الفواكه"},
+    "Fruits & Vegetables": {"fr": "Fruits et legumes", "ar": "الفواكه والخضروات"},
+    "Grains & Superfoods": {"fr": "Graines et super-aliments", "ar": "الحبوب والأغذية الصحية"},
+    "Grills & Mechoui": {"fr": "Grillades et mechoui", "ar": "المشويات والمشوي"},
+    "Grills & Platters": {"fr": "Grillades et plateaux", "ar": "المشويات والأطباق المشكلة"},
+    "Hair Care": {"fr": "Soins des cheveux", "ar": "العناية بالشعر"},
+    "Herbs & Teas": {"fr": "Herbes et thes", "ar": "الأعشاب والشاي"},
+    "Hot Dishes": {"fr": "Plats chauds", "ar": "الأطباق الساخنة"},
+    "Household": {"fr": "Maison et entretien", "ar": "المنزل والتنظيف"},
+    "Hygiene & Care": {"fr": "Hygiene et soins", "ar": "النظافة والعناية"},
+    "Kitchen & Dining": {"fr": "Cuisine et table", "ar": "المطبخ والمائدة"},
+    "Living Room": {"fr": "Salon", "ar": "غرفة الجلوس"},
+    "Main Courses": {"fr": "Plats principaux", "ar": "الأطباق الرئيسية"},
+    "Mains": {"fr": "Plats principaux", "ar": "الأطباق الرئيسية"},
+    "Men": {"fr": "Hommes", "ar": "الرجال"},
+    "Mezze & Starters": {"fr": "Mezze et entrees", "ar": "المقبلات"},
+    "Milk Teas": {"fr": "Thes au lait", "ar": "الشاي بالحليب"},
+    "Milkshakes": {"fr": "Milkshakes", "ar": "الميلك شيك"},
+    "Moroccan Breads": {"fr": "Pains marocains", "ar": "الخبز المغربي"},
+    "Moroccan Pastries": {"fr": "Patisseries marocaines", "ar": "الحلويات المغربية"},
+    "Natural Oils": {"fr": "Huiles naturelles", "ar": "الزيوت الطبيعية"},
+    "New Arrivals": {"fr": "Nouveautes", "ar": "وصل حديثا"},
+    "Noodles & Rice": {"fr": "Nouilles et riz", "ar": "النودلز والأرز"},
+    "Oils & Condiments": {"fr": "Huiles et condiments", "ar": "الزيوت والتوابل"},
+    "Organic Produce": {"fr": "Produits bio", "ar": "المنتجات العضوية"},
+    "Pancakes & Sweets": {"fr": "Pancakes et douceurs", "ar": "البان كيك والحلويات"},
+    "Paninis & Burgers": {"fr": "Paninis et burgers", "ar": "البانيني والبرغر"},
+    "Pantry": {"fr": "Epicerie", "ar": "المواد الغذائية"},
+    "Pantry Delicacies": {"fr": "Delices d'epicerie", "ar": "منتجات فاخرة"},
+    "Pasta": {"fr": "Pates", "ar": "المعكرونة"},
+    "Pastilla": {"fr": "Pastilla", "ar": "البسطيلة"},
+    "Pastries": {"fr": "Viennoiseries", "ar": "المعجنات"},
+    "Petits Fours": {"fr": "Petits fours", "ar": "الحلويات الصغيرة"},
+    "Pizzas": {"fr": "Pizzas", "ar": "البيتزا"},
+    "Plant-Based": {"fr": "100% vegetal", "ar": "نباتي"},
+    "Power Bowls": {"fr": "Bowls energie", "ar": "الأطباق الصحية"},
+    "Room Service": {"fr": "Service en chambre", "ar": "خدمة الغرف"},
+    "Salads": {"fr": "Salades", "ar": "السلطات"},
+    "Sashimi": {"fr": "Sashimi", "ar": "الساشيمي"},
+    "Savoury": {"fr": "Sales", "ar": "المملحات"},
+    "Scoops": {"fr": "Glaces", "ar": "الآيس كريم"},
+    "Shawarma & Tacos": {"fr": "Shawarma et tacos", "ar": "الشاورما والتاكوس"},
+    "Shots & Boosters": {"fr": "Shots et boosters", "ar": "المشروبات المركزة"},
+    "Sides": {"fr": "Accompagnements", "ar": "الأطباق الجانبية"},
+    "Sides & Drinks": {"fr": "Accompagnements et boissons", "ar": "الأطباق الجانبية والمشروبات"},
+    "Signature Cakes": {"fr": "Gateaux signature", "ar": "الكعك المميز"},
+    "Signature Rolls": {"fr": "Rolls signature", "ar": "اللفائف المميزة"},
+    "Small Plates": {"fr": "Petites assiettes", "ar": "الأطباق الصغيرة"},
+    "Smart Devices": {"fr": "Appareils connectes", "ar": "الأجهزة الذكية"},
+    "Smoothies": {"fr": "Smoothies", "ar": "السموذي"},
+    "Snacks": {"fr": "Snacks", "ar": "الوجبات الخفيفة"},
+    "Spices & Remedies": {"fr": "Epices et remedes", "ar": "التوابل والعلاجات الطبيعية"},
+    "Starters": {"fr": "Entrees", "ar": "المقبلات"},
+    "Steaks": {"fr": "Viandes grillees", "ar": "شرائح اللحم"},
+    "Sundaes": {"fr": "Coupes glacees", "ar": "الآيس كريم بالصوص"},
+    "Sweet Treats": {"fr": "Douceurs", "ar": "الحلويات"},
+    "Tacos": {"fr": "Tacos", "ar": "التاكوس"},
+    "Tagines": {"fr": "Tajines", "ar": "الطواجن"},
+    "Tarts": {"fr": "Tartes", "ar": "الفطائر الحلوة"},
+    "Tea & Chocolate": {"fr": "The et chocolat", "ar": "الشاي والشوكولاتة"},
+    "Teas": {"fr": "Thes", "ar": "الشاي"},
+    "Tenders & Wings": {"fr": "Tenders et ailes", "ar": "قطع الدجاج والأجنحة"},
+    "Textiles & Rugs": {"fr": "Textiles et tapis", "ar": "المنسوجات والسجاد"},
+    "Viennoiseries": {"fr": "Viennoiseries", "ar": "المعجنات"},
+    "Vitamins & Supplements": {"fr": "Vitamines et complements", "ar": "الفيتامينات والمكملات"},
+    "Wine & Beer": {"fr": "Vins et bieres", "ar": "النبيذ والبيرة"},
+    "Wine & Pairings": {"fr": "Vins et accords", "ar": "النبيذ"},
+    "Women": {"fr": "Femmes", "ar": "النساء"},
+    "Wraps & Bites": {"fr": "Wraps et bouchees", "ar": "اللفائف والوجبات الخفيفة"},
+    "Wraps & Salads": {"fr": "Wraps et salades", "ar": "اللفائف والسلطات"},
+}
+
+STORE_PACK_KEYS = frozenset(
+    key for key, tpl in TEMPLATES.items()
+    if tpl["business_type"] in ("grocery", "retail", "pharmacy", "other")
+)
+
+
+def _d(fr_name, fr_desc, ar_name, ar_desc):
+    return {
+        "fr": {"name": fr_name, "description": fr_desc},
+        "ar": {"name": ar_name, "description": ar_desc},
+    }
+
+
+STORE_DISH_I18N = {
+    "grocery": {
+        "Bananas (per kg)": _d("Bananes (au kg)", "Fraiches et mures.", "موز (للكيلوغرام)", "طازج وناضج."),
+        "Tomatoes (per kg)": _d("Tomates (au kg)", "Muries sur pied.", "طماطم (للكيلوغرام)", "ناضجة على الغصن."),
+        "Apples (per kg)": _d("Pommes (au kg)", "Croquantes et sucrees.", "تفاح (للكيلوغرام)", "مقرمش وحلو."),
+        "Rice 1kg": _d("Riz 1kg", "Grain long.", "أرز 1 كيلوغرام", "حبة طويلة."),
+        "Pasta 500g": _d("Pates 500g", "Ble dur.", "معكرونة 500 غرام", "قمح صلب."),
+        "Olive Oil 1L": _d("Huile d'olive 1L", "Extra vierge.", "زيت زيتون 1 لتر", "بكر ممتاز."),
+        "Still Water 1.5L": _d("Eau minerale 1,5L", "Bouteille unique.", "ماء معدني 1.5 لتر", "قارورة واحدة."),
+        "Orange Juice 1L": _d("Jus d'orange 1L", "100% jus.", "عصير برتقال 1 لتر", "عصير طبيعي 100%."),
+        "Cola 33cl": _d("Cola 33cl", "Canette fraiche.", "كولا 33 سل", "علبة باردة."),
+        "Dish Soap": _d("Liquide vaisselle", "Parfum citron, 750ml.", "سائل غسل الأطباق", "برائحة الليمون، 750 مل."),
+        "Paper Towels (2)": _d("Essuie-tout (2 rouleaux)", "Paquet de deux rouleaux.", "مناديل ورقية (لفافتان)", "عبوة من لفافتين."),
+        "Trash Bags (30)": _d("Sacs poubelle (30)", "30 sacs, 30L.", "أكياس قمامة (30)", "30 كيسا، 30 لترا."),
+    },
+    "epicerie_fine": {
+        "Aged Gouda (200g)": _d("Gouda affine (200g)", "Affine, ferme, gout de noisette.", "جبن غودا معتق (200 غرام)", "معتق ومتماسك بنكهة البندق."),
+        "Brie de Meaux (250g)": _d("Brie de Meaux (250g)", "Pate molle et cremeuse.", "جبن بري (250 غرام)", "طري وكريمي."),
+        "Sliced Prosciutto (100g)": _d("Jambon cru en tranches (100g)", "Seche a l'air, tranches fines.", "لحم مقدد مقطع (100 غرام)", "مجفف ومقطع شرائح رقيقة."),
+        "Green Olive Tapenade": _d("Tapenade d'olives vertes", "Olives, capres, huile d'olive.", "معجون الزيتون الأخضر", "زيتون وكبر وزيت زيتون."),
+        "Extra Virgin Olive Oil 500ml": _d("Huile d'olive extra vierge 500ml", "Premiere pression a froid.", "زيت زيتون بكر ممتاز 500 مل", "عصرة أولى على البارد."),
+        "Argan Oil 250ml": _d("Huile d'argan 250ml", "Huile d'argan alimentaire marocaine.", "زيت أركان 250 مل", "زيت أركان مغربي للطبخ."),
+        "Balsamic Vinegar 250ml": _d("Vinaigre balsamique 250ml", "Affine, riche et sirupeux.", "خل بلسمي 250 مل", "معتق وغني وكثيف."),
+        "Wildflower Honey 500g": _d("Miel de fleurs 500g", "Brut, non filtre, local.", "عسل الأزهار 500 غرام", "خام غير مصفى، محلي."),
+        "Sun-Dried Tomatoes (200g)": _d("Tomates sechees (200g)", "A l'huile d'olive et aux herbes.", "طماطم مجففة (200 غرام)", "في زيت الزيتون مع الأعشاب."),
+        "Dark Chocolate 70% (100g)": _d("Chocolat noir 70% (100g)", "Tablette de cacao d'origine unique.", "شوكولاتة داكنة 70% (100 غرام)", "لوح كاكاو من مصدر واحد."),
+        "Assorted Nuts (300g)": _d("Fruits secs melanges (300g)", "Amandes, noix de cajou et pistaches grillees.", "مكسرات مشكلة (300 غرام)", "لوز وكاجو وفستق محمص."),
+    },
+    "organic_market": {
+        "Organic Carrots (per kg)": _d("Carottes bio (au kg)", "Sans pesticides, recoltees fraiches.", "جزر عضوي (للكيلوغرام)", "بدون مبيدات، طازج."),
+        "Organic Spinach (250g)": _d("Epinards bio (250g)", "Feuilles tendres, lavees trois fois.", "سبانخ عضوية (250 غرام)", "أوراق طرية مغسولة جيدا."),
+        "Organic Avocado (each)": _d("Avocat bio (piece)", "Mur, pret a manger.", "أفوكادو عضوي (حبة)", "ناضج وجاهز للأكل."),
+        "Organic Lemons (per kg)": _d("Citrons bio (au kg)", "Non cires, peau fine.", "ليمون عضوي (للكيلوغرام)", "غير مشمع، قشرة رقيقة."),
+        "Organic Quinoa 500g": _d("Quinoa bio 500g", "Graine entiere riche en proteines.", "كينوا عضوية 500 غرام", "حبة كاملة غنية بالبروتين."),
+        "Chia Seeds 250g": _d("Graines de chia 250g", "Riches en omega-3 et en fibres.", "بذور الشيا 250 غرام", "غنية بالأوميغا 3 والألياف."),
+        "Rolled Oats 1kg": _d("Flocons d'avoine 1kg", "Grain entier, sans additifs.", "شوفان 1 كيلوغرام", "حبة كاملة بدون إضافات."),
+        "Raw Almonds 500g": _d("Amandes crues 500g", "Non grillees, sans sel.", "لوز خام 500 غرام", "غير محمص وبدون ملح."),
+        "Almond Milk 1L": _d("Lait d'amande 1L", "Sans sucre ajoute, sans additifs.", "حليب اللوز 1 لتر", "بدون سكر مضاف وبدون إضافات."),
+        "Tofu Nature 400g": _d("Tofu nature 400g", "Tofu ferme bio.", "توفو طبيعي 400 غرام", "توفو عضوي متماسك."),
+        "Coconut Yogurt 400g": _d("Yaourt de coco 400g", "Sans lait, ferments vivants.", "زبادي جوز الهند 400 غرام", "بدون حليب، ببكتيريا حية."),
+    },
+    "convenience_store": {
+        "Potato Chips 45g": _d("Chips 45g", "Salees et croustillantes.", "رقائق بطاطس 45 غرام", "مالحة ومقرمشة."),
+        "Chocolate Bar": _d("Tablette de chocolat", "Chocolat au lait, barre unique.", "لوح شوكولاتة", "شوكولاتة بالحليب."),
+        "Biscuits Pack": _d("Paquet de biscuits", "Biscuits sucres assortis.", "عبوة بسكويت", "بسكويت حلو مشكل."),
+        "Salted Peanuts 100g": _d("Cacahuetes salees 100g", "Grillees et salees.", "فول سوداني مملح 100 غرام", "محمص ومملح."),
+        "Cola 1.5L": _d("Cola 1,5L", "Fraiche, format familial.", "كولا 1.5 لتر", "بارد، حجم عائلي."),
+        "Still Water 1.5L": _d("Eau minerale 1,5L", "Bouteille unique.", "ماء معدني 1.5 لتر", "قارورة واحدة."),
+        "Energy Drink 25cl": _d("Boisson energisante 25cl", "Canette fraiche.", "مشروب طاقة 25 سل", "علبة باردة."),
+        "Fruit Juice 25cl": _d("Jus de fruits 25cl", "Orange ou pomme.", "عصير فواكه 25 سل", "برتقال أو تفاح."),
+        "Fresh Milk 1L": _d("Lait frais 1L", "Pasteurise, au frais.", "حليب طازج 1 لتر", "مبستر ومبرد."),
+        "Sliced Bread": _d("Pain de mie", "Pain moelleux pour sandwichs.", "خبز شرائح", "خبز طري للسندويشات."),
+        "Eggs (6)": _d("Oeufs (6)", "Demi-douzaine, frais.", "بيض (6)", "نصف دزينة، طازج."),
+        "Table Salt 1kg": _d("Sel de table 1kg", "Sel fin iode.", "ملح الطعام 1 كيلوغرام", "ملح ناعم باليود."),
+    },
+    "retail": {
+        "Classic T-Shirt": _d("T-shirt classique", "Coton doux, unisexe.", "قميص كلاسيكي", "قطن ناعم، للجنسين."),
+        "Denim Jacket": _d("Veste en jean", "Delavage moyen, coupe intemporelle.", "سترة جينز", "غسيل متوسط وقصة كلاسيكية."),
+        "Canvas Sneakers": _d("Baskets en toile", "Confort au quotidien.", "حذاء قماشي", "راحة يومية."),
+        "Leather Belt": _d("Ceinture en cuir", "Pleine fleur, boucle laiton.", "حزام جلدي", "جلد طبيعي وإبزيم نحاسي."),
+        "Sunglasses": _d("Lunettes de soleil", "Protection UV400.", "نظارات شمسية", "حماية من الأشعة فوق البنفسجية UV400."),
+        "Cotton Cap": _d("Casquette en coton", "Reglable, brodee.", "قبعة قطنية", "قابلة للتعديل ومطرزة."),
+        "Canvas Tote": _d("Sac cabas en toile", "Grand sac du quotidien.", "حقيبة قماشية", "حقيبة واسعة للاستعمال اليومي."),
+        "Backpack": _d("Sac a dos", "Poche ordinateur, resistant a l'eau.", "حقيبة ظهر", "جيب للحاسوب ومقاومة للماء."),
+    },
+    "fashion_boutique": {
+        "Silk Blouse": _d("Blouse en soie", "Soie fluide, boutons nacre.", "بلوزة حريرية", "حرير انسيابي وأزرار صدفية."),
+        "Tailored Blazer": _d("Blazer ajuste", "Epaules structurees, double.", "سترة أنيقة", "أكتاف منظمة ومبطنة."),
+        "Midi Dress": _d("Robe midi", "Coupe elegante, tissu respirant.", "فستان متوسط الطول", "قصة أنيقة وقماش مريح."),
+        "High-Waist Trousers": _d("Pantalon taille haute", "Jambe fuselee, pli marque.", "بنطلون بخصر عال", "ساق ضيقة وخط مكوي."),
+        "Oxford Shirt": _d("Chemise oxford", "Coton net, col boutonne.", "قميص أكسفورد", "قطن أنيق وياقة بأزرار."),
+        "Chino Trousers": _d("Pantalon chino", "Coupe slim, coton stretch.", "بنطلون تشينو", "قصة ضيقة وقطن مرن."),
+        "Wool Sweater": _d("Pull en laine", "Laine merinos, bords cotes.", "كنزة صوفية", "صوف ميرينو وحواف مضلعة."),
+        "Slim Blazer": _d("Blazer slim", "Semi-double, revers cran aigu.", "سترة ضيقة", "نصف مبطنة بياقة مدببة."),
+        "Silk Scarf": _d("Foulard en soie", "Bords roules main, imprime.", "وشاح حريري", "حواف ملفوفة يدويا ومطبوع."),
+        "Leather Wallet": _d("Portefeuille en cuir", "Pleine fleur, emplacements cartes.", "محفظة جلدية", "جلد طبيعي وجيوب للبطاقات."),
+        "Statement Necklace": _d("Collier fantaisie", "Dore, reglable.", "قلادة مميزة", "لون ذهبي وقابلة للتعديل."),
+    },
+    "electronics_store": {
+        "Wireless Earbuds": _d("Ecouteurs sans fil", "Reduction de bruit active, 24h d'autonomie.", "سماعات لاسلكية", "إلغاء ضوضاء نشط وبطارية 24 ساعة."),
+        "Bluetooth Speaker": _d("Enceinte bluetooth", "Etanche, basses profondes.", "مكبر صوت بلوتوث", "مقاوم للماء وباس عميق."),
+        "Over-Ear Headphones": _d("Casque audio", "Son studio, pliable.", "سماعات رأس", "صوت استوديو وقابلة للطي."),
+        "Fast Charger 20W": _d("Chargeur rapide 20W", "USB-C, charge rapide.", "شاحن سريع 20 واط", "USB-C وشحن سريع."),
+        "Power Bank 10000mAh": _d("Batterie externe 10000mAh", "Fine, double port.", "بطارية خارجية 10000 مللي أمبير", "نحيفة بمنفذين."),
+        "Phone Case": _d("Coque de telephone", "Antichoc, profil fin.", "غطاء هاتف", "مقاوم للصدمات ونحيف."),
+        "Braided USB-C Cable 2m": _d("Cable USB-C tresse 2m", "Resistant, transfert rapide.", "كابل USB-C مضفر 2 متر", "متين ونقل سريع."),
+        "Smartwatch": _d("Montre connectee", "Rythme cardiaque, GPS, notifications.", "ساعة ذكية", "نبض القلب وGPS وإشعارات."),
+        "Wireless Mouse": _d("Souris sans fil", "Ergonomique, clic silencieux.", "فأرة لاسلكية", "مريحة ونقر صامت."),
+        "Mechanical Keyboard": _d("Clavier mecanique", "Retroeclaire, touches tactiles.", "لوحة مفاتيح ميكانيكية", "إضاءة خلفية ومفاتيح لمسية."),
+    },
+    "home_decor": {
+        "Woven Throw Blanket": _d("Plaid tisse", "Melange de coton doux, franges.", "بطانية منسوجة", "خليط قطني ناعم بشراشيب."),
+        "Decorative Cushion": _d("Coussin decoratif", "Housse amovible, garnissage moelleux.", "وسادة زخرفية", "غطاء قابل للإزالة وحشوة ناعمة."),
+        "Ceramic Vase": _d("Vase en ceramique", "Emaille main, fini mat.", "مزهرية خزفية", "مزججة يدويا بلمسة مطفية."),
+        "Scented Candle": _d("Bougie parfumee", "Cire de soja, 40h de combustion.", "شمعة معطرة", "شمع الصويا، 40 ساعة احتراق."),
+        "Stoneware Dinner Set (4)": _d("Service de table en gres (4)", "Email reactif, passe au lave-vaisselle.", "طقم مائدة خزفي (4)", "تزجيج مميز وآمن لغسالة الأطباق."),
+        "Wooden Serving Board": _d("Planche de service en bois", "Bois d'acacia, fini huile.", "لوح تقديم خشبي", "خشب الأكاسيا بلمسة زيتية."),
+        "Glass Storage Jars (3)": _d("Bocaux en verre (3)", "Couvercles bambou hermetiques.", "برطمانات زجاجية (3)", "أغطية خيزران محكمة."),
+        "Handwoven Berber Rug": _d("Tapis berbere tisse main", "Laine, motif traditionnel.", "سجادة أمازيغية منسوجة يدويا", "صوف بنقش تقليدي."),
+        "Cotton Bath Towel Set": _d("Parure de serviettes en coton", "Absorbante, sechage rapide.", "طقم مناشف قطنية", "ماصة وسريعة الجفاف."),
+        "Linen Table Runner": _d("Chemin de table en lin", "Tissage naturel, bords a franges.", "مفرش طاولة من الكتان", "نسيج طبيعي بحواف شراشيب."),
+    },
+    "pharmacy": {
+        "Vitamin C 1000mg (30 tabs)": _d("Vitamine C 1000mg (30 comprimes)", "Complement alimentaire vitamine C, 30 comprimes.", "فيتامين C 1000 ملغ (30 قرصا)", "مكمل غذائي فيتامين C، 30 قرصا."),
+        "Vitamin D3 2000 IU (60 caps)": _d("Vitamine D3 2000 UI (60 capsules)", "Complement alimentaire vitamine D3, 60 capsules.", "فيتامين D3 2000 وحدة (60 كبسولة)", "مكمل غذائي فيتامين D3، 60 كبسولة."),
+        "Omega-3 Fish Oil (90 caps)": _d("Omega-3 huile de poisson (90 capsules)", "Complement alimentaire omega-3, 90 capsules.", "أوميغا 3 زيت السمك (90 كبسولة)", "مكمل غذائي أوميغا 3، 90 كبسولة."),
+        "Magnesium 300mg (60 tabs)": _d("Magnesium 300mg (60 comprimes)", "Complement alimentaire magnesium, 60 comprimes.", "مغنيسيوم 300 ملغ (60 قرصا)", "مكمل غذائي مغنيسيوم، 60 قرصا."),
+        "Micellar Water 400ml": _d("Eau micellaire 400ml", "Nettoyant visage doux, tous types de peau.", "ماء ميسيلار 400 مل", "منظف وجه لطيف لجميع أنواع البشرة."),
+        "SPF 50+ Sunscreen 50ml": _d("Creme solaire SPF 50+ 50ml", "Protection UVA/UVB large spectre, non grasse.", "واقي شمس SPF 50+ 50 مل", "حماية واسعة من الأشعة، غير دهني."),
+        "Moisturising Hand Cream 75ml": _d("Creme mains hydratante 75ml", "Absorption rapide, sans parfum.", "كريم يدين مرطب 75 مل", "سريع الامتصاص وبدون عطر."),
+        "Antiseptic Gel 100ml": _d("Gel antiseptique 100ml", "Gel hydroalcoolique 70%.", "جل مطهر 100 مل", "جل كحولي 70%."),
+        "Baby Physiological Saline (18 units)": _d("Serum physiologique bebe (18 unites)", "Unidoses steriles de serum physiologique.", "محلول ملحي للأطفال (18 وحدة)", "جرعات معقمة من المحلول الملحي."),
+        "Baby Moisturising Lotion 200ml": _d("Lait hydratant bebe 200ml", "Teste dermatologiquement, hypoallergenique.", "لوشن مرطب للأطفال 200 مل", "مختبر جلديا ومضاد للحساسية."),
+        "Folic Acid 400mcg (90 tabs)": _d("Acide folique 400mcg (90 comprimes)", "Complement alimentaire acide folique, 90 comprimes.", "حمض الفوليك 400 ميكروغرام (90 قرصا)", "مكمل غذائي حمض الفوليك، 90 قرصا."),
+        "Nipple Cream 30ml": _d("Creme pour mamelons 30ml", "Creme a base de lanoline.", "كريم الحلمة 30 مل", "كريم أساسه اللانولين."),
+        "Sterile Gauze Pads (10 pcs)": _d("Compresses steriles (10 pieces)", "Non tissees, emballees individuellement.", "شاش معقم (10 قطع)", "غير منسوج ومغلف بشكل فردي."),
+        "Adhesive Bandages Assorted (30 pcs)": _d("Pansements adhesifs assortis (30 pieces)", "Resistants a l'eau, hypoallergeniques.", "ضمادات لاصقة مشكلة (30 قطعة)", "مقاومة للماء ومضادة للحساسية."),
+        "Elastic Bandage 7.5cm×4.5m": _d("Bande elastique 7,5cm x 4,5m", "Bande de compression cohesive et reutilisable.", "ضمادة مرنة 7.5 سم × 4.5 متر", "ضمادة ضغط متماسكة وقابلة لإعادة الاستعمال."),
+        "Digital Thermometer": _d("Thermometre digital", "Mesure rapide en 10 secondes, buccale ou axillaire.", "ميزان حرارة رقمي", "قياس سريع في 10 ثوان، فموي أو إبطي."),
+    },
+    "parapharmacie": {
+        "Hyaluronic Serum 30ml": _d("Serum hyaluronique 30ml", "Serum visage hydratant.", "سيروم الهيالورونيك 30 مل", "سيروم مرطب للوجه."),
+        "Vitamin C Cream 50ml": _d("Creme vitamine C 50ml", "Creme de jour eclat et antioxydante.", "كريم فيتامين C 50 مل", "كريم نهاري للإشراق ومضاد للأكسدة."),
+        "Cleansing Foam 150ml": _d("Mousse nettoyante 150ml", "Nettoyant visage quotidien doux, non dessechant.", "رغوة منظفة 150 مل", "منظف وجه يومي لطيف لا يجفف."),
+        "Eye Contour Gel 15ml": _d("Gel contour des yeux 15ml", "Gel pour le contour des yeux.", "جل محيط العينين 15 مل", "جل لمنطقة محيط العينين."),
+        "Nourishing Body Milk 400ml": _d("Lait corps nourrissant 400ml", "Hydratation 24h, absorption rapide.", "لوشن جسم مغذ 400 مل", "ترطيب 24 ساعة وامتصاص سريع."),
+        "SPF 50+ Face Fluid 40ml": _d("Fluide visage SPF 50+ 40ml", "Protection solaire anti-age, non grasse.", "سائل وجه SPF 50+ 40 مل", "حماية من الشمس ضد الشيخوخة، غير دهني."),
+        "Repair Cica Balm 40ml": _d("Baume reparateur cica 40ml", "Baume pour peaux seches et sensibles.", "بلسم إصلاح سيكا 40 مل", "بلسم للبشرة الجافة والحساسة."),
+        "Anti-Hair-Loss Shampoo 200ml": _d("Shampooing anti-chute 200ml", "Shampooing pour cheveux affaiblis.", "شامبو ضد تساقط الشعر 200 مل", "شامبو للشعر الضعيف."),
+        "Argan Hair Oil 100ml": _d("Huile d'argan cheveux 100ml", "Nourrissante, apporte brillance et douceur.", "زيت أركان للشعر 100 مل", "مغذ ويمنح اللمعان والنعومة."),
+        "Anti-Dandruff Treatment 125ml": _d("Soin anti-pelliculaire 125ml", "Shampooing pour cuirs chevelus a pellicules.", "علاج ضد القشرة 125 مل", "شامبو لفروة الرأس ذات القشرة."),
+    },
+    "herbalist": {
+        "Verbena Loose Leaf 100g": _d("Verveine en feuilles 100g", "Feuilles pour infusion.", "أوراق اللويزة 100 غرام", "أوراق للمنقوع."),
+        "Chamomile Flowers 100g": _d("Fleurs de camomille 100g", "Fleurs de camomille sechees pour infusions.", "أزهار البابونج 100 غرام", "أزهار بابونج مجففة للمنقوع."),
+        "Green Tea Gunpowder 200g": _d("The vert gunpowder 200g", "Base classique du the a la menthe marocain.", "شاي أخضر 200 غرام", "أساس الشاي بالنعناع المغربي."),
+        "Sage Leaves 100g": _d("Feuilles de sauge 100g", "Feuilles pour infusion.", "أوراق المريمية 100 غرام", "أوراق للمنقوع."),
+        "Pure Argan Oil 100ml": _d("Huile d'argan pure 100ml", "Qualite cosmetique, pression a froid.", "زيت أركان نقي 100 مل", "جودة تجميلية، معصور على البارد."),
+        "Black Seed Oil 100ml": _d("Huile de nigelle 100ml", "Huile de graines de nigelle pressee a froid.", "زيت حبة البركة 100 مل", "زيت بذور الحبة السوداء معصور على البارد."),
+        "Eucalyptus Essential Oil 30ml": _d("Huile essentielle d'eucalyptus 30ml", "Huile essentielle pour aromatherapie.", "زيت الأوكالبتوس الأساسي 30 مل", "زيت أساسي للعلاج بالروائح."),
+        "Prickly Pear Seed Oil 30ml": _d("Huile de pepins de figue de barbarie 30ml", "Riche en vitamine E, anti-age.", "زيت بذور التين الشوكي 30 مل", "غني بفيتامين E وضد الشيخوخة."),
+        "Ras el Hanout 100g": _d("Ras el hanout 100g", "Melange de plus de 20 epices traditionnelles.", "رأس الحانوت 100 غرام", "خليط من أكثر من 20 نوعا من التوابل التقليدية."),
+        "Ground Turmeric 100g": _d("Curcuma moulu 100g", "Epice doree pour cuisine et infusions.", "كركم مطحون 100 غرام", "توابل ذهبية للطبخ والمنقوع."),
+        "Raw Honey with Nigella 250g": _d("Miel brut a la nigelle 250g", "Miel brut melange aux graines de nigelle.", "عسل خام بحبة البركة 250 غرام", "عسل خام مخلوط ببذور حبة البركة."),
+        "Ginger Root Powder 100g": _d("Gingembre en poudre 100g", "Gingembre moulu pour infusions et cuisine.", "زنجبيل مطحون 100 غرام", "زنجبيل مطحون للمنقوع والطبخ."),
+    },
+    "hygiene_b2b": {
+        "DEMO All-purpose cleaner 1L": _d("DEMO Nettoyant multi-usage 1L", "Ligne de demonstration - remplacez par le vrai produit, la marque et le prix.", "تجريبي: منظف متعدد الاستعمالات 1 لتر", "سطر تجريبي - استبدله بالمنتج الحقيقي والعلامة والسعر."),
+        "DEMO Dish soap 750ml": _d("DEMO Liquide vaisselle 750ml", "Ligne de demonstration - remplacez par le vrai produit, la marque et le prix.", "تجريبي: سائل غسل الأطباق 750 مل", "سطر تجريبي - استبدله بالمنتج الحقيقي والعلامة والسعر."),
+        "DEMO Bleach 1L": _d("DEMO Eau de javel 1L", "Ligne de demonstration - remplacez par le vrai produit, la marque et le prix.", "تجريبي: ماء جافيل 1 لتر", "سطر تجريبي - استبدله بالمنتج الحقيقي والعلامة والسعر."),
+        "DEMO Paper towels (2 rolls)": _d("DEMO Essuie-tout (2 rouleaux)", "Ligne de demonstration - remplacez par le vrai produit, la marque et le prix.", "تجريبي: مناديل ورقية (لفافتان)", "سطر تجريبي - استبدله بالمنتج الحقيقي والعلامة والسعر."),
+        "DEMO Toilet paper (8 rolls)": _d("DEMO Papier toilette (8 rouleaux)", "Ligne de demonstration - remplacez par le vrai produit, la marque et le prix.", "تجريبي: ورق مرحاض (8 لفافات)", "سطر تجريبي - استبدله بالمنتج الحقيقي والعلامة والسعر."),
+        "DEMO Trash bags 50L (20 pcs)": _d("DEMO Sacs poubelle 50L (20 pieces)", "Ligne de demonstration - remplacez par le vrai produit, la marque et le prix.", "تجريبي: أكياس قمامة 50 لترا (20 قطعة)", "سطر تجريبي - استبدله بالمنتج الحقيقي والعلامة والسعر."),
+        "DEMO Disposable gloves (100 pcs)": _d("DEMO Gants jetables (100 pieces)", "Ligne de demonstration - remplacez par le vrai produit, la marque et le prix.", "تجريبي: قفازات للاستعمال الواحد (100 قطعة)", "سطر تجريبي - استبدله بالمنتج الحقيقي والعلامة والسعر."),
+        "DEMO Microfiber cloths (5 pcs)": _d("DEMO Chiffons microfibre (5 pieces)", "Ligne de demonstration - remplacez par le vrai produit, la marque et le prix.", "تجريبي: مناشف مايكروفايبر (5 قطع)", "سطر تجريبي - استبدله بالمنتج الحقيقي والعلامة والسعر."),
+    },
+}
+
+
+def category_name_i18n(name):
+    """Seeded category name in EN/FR/AR (EN primary, idempotence key)."""
+    entry = CATEGORY_I18N.get(name) or {}
+    return {"en": name, "fr": entry.get("fr", ""), "ar": entry.get("ar", "")}
+
+
+def dish_i18n(pack_key, dish):
+    """(name_i18n, description_i18n) for a seeded sample dish.
+
+    Store packs carry full FR/AR copy; other packs return empty maps
+    until their slice lands — never a machine-guessed translation.
+    """
+    entry = STORE_DISH_I18N.get(pack_key, {}).get(dish.get("name"))
+    if not entry:
+        return {}, {}
+    return (
+        {
+            "en": dish["name"],
+            "fr": entry["fr"]["name"],
+            "ar": entry["ar"]["name"],
+        },
+        {
+            "en": dish.get("description", ""),
+            "fr": entry["fr"]["description"],
+            "ar": entry["ar"]["description"],
+        },
+    )

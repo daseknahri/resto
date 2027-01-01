@@ -1,5 +1,45 @@
 <template>
   <div class="space-y-4">
+    <!-- Fitting-lite (next147-B): three skippable questions preselect a
+         pack + doors; blank answers leave the full gallery untouched. -->
+    <div class="space-y-2 rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2.5">
+      <p class="text-xs font-semibold text-slate-200">{{ t("ownerTemplates.fittingTitle") }}</p>
+      <div class="grid gap-2 sm:grid-cols-3">
+        <label class="space-y-1">
+          <span class="block text-[11px] text-slate-400">{{ t("ownerTemplates.fittingWhat") }}</span>
+          <select v-model="fitWhat" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-100" @change="onFitWhat">
+            <option value="">{{ t("ownerTemplates.fittingSkip") }}</option>
+            <option value="store">{{ t("ownerTemplates.fittingWhatStore") }}</option>
+            <option value="cafe">{{ t("ownerTemplates.fittingWhatCafe") }}</option>
+            <option value="restaurant">{{ t("ownerTemplates.fittingWhatRestaurant") }}</option>
+            <option value="bakery">{{ t("ownerTemplates.fittingWhatBakery") }}</option>
+            <option value="pharmacy">{{ t("ownerTemplates.fittingWhatPharmacy") }}</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-[11px] text-slate-400">{{ t("ownerTemplates.fittingWhere") }}</span>
+          <select v-model="fitWhere" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-100">
+            <option value="">{{ t("ownerTemplates.fittingSkip") }}</option>
+            <option value="whatsapp">{{ t("ownerTemplates.fittingWhereWhatsapp") }}</option>
+            <option value="in_store">{{ t("ownerTemplates.fittingWhereInStore") }}</option>
+            <option value="delivery">{{ t("ownerTemplates.fittingWhereDelivery") }}</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-[11px] text-slate-400">{{ t("ownerTemplates.fittingHow") }}</span>
+          <select v-model="fitHow" class="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-100">
+            <option value="">{{ t("ownerTemplates.fittingSkip") }}</option>
+            <option value="cash">{{ t("ownerTemplates.fittingHowCash") }}</option>
+            <option value="transfer">{{ t("ownerTemplates.fittingHowTransfer") }}</option>
+            <option value="card">{{ t("ownerTemplates.fittingHowCard") }}</option>
+          </select>
+        </label>
+      </div>
+      <p v-if="fit.packKey" class="text-[11px] text-slate-400">
+        {{ t("ownerTemplates.fittingDoors", { doors: fit.doors.map((d) => t("ownerTemplates.door." + d)).join(" · ") }) }}
+      </p>
+    </div>
+
     <!-- Business-type filter chips — only shown when >= 2 distinct types exist -->
     <div v-if="visibleChipTypes.length >= 2" class="flex flex-wrap gap-2">
       <button
@@ -65,9 +105,13 @@
           <span class="h-full w-1/2" :style="{ background: tpl.theme.secondary_color }" />
         </span>
         <div class="min-w-0 flex-1">
-          <p class="text-sm font-semibold text-slate-100">{{ t("ownerTemplates.kinds." + tpl.key) }}</p>
-          <p class="truncate text-[11px] text-slate-500">{{ tpl.categories.join(" · ") }}</p>
+          <p class="text-sm font-semibold text-slate-100">
+            {{ t("ownerTemplates.kinds." + tpl.key) }}
+            <span v-if="fit.packKey === tpl.key" class="ms-1 rounded-full bg-brand-secondary/15 px-1.5 py-0.5 text-[10px] font-bold text-brand-secondary">{{ t("ownerTemplates.fittingRecommended") }}</span>
+          </p>
+          <p class="truncate text-[11px] text-slate-500">{{ localizedCategories(tpl).join(" · ") }}</p>
           <p class="text-[11px] text-slate-500">{{ t("ownerTemplates.itemCount", { n: tpl.dish_count }) }}</p>
+          <p v-if="tpl.sample_photos === false" class="text-[11px] text-slate-500">{{ t("ownerTemplates.noSamplePhotos") }}</p>
         </div>
         <span v-if="applyingKey === tpl.key" class="shrink-0 text-xs text-slate-400" aria-hidden="true">…</span>
         <AppIcon
@@ -96,6 +140,7 @@ import { useToastStore } from "../stores/toast";
 import { useTenantStore } from "../stores/tenant";
 import api from "../lib/api";
 import { fetchTemplateSummaries } from "../lib/templateCatalog";
+import { fittingLite } from "../lib/menuProImport";
 
 const props = defineProps({
   showSampleToggle: { type: Boolean, default: true },
@@ -104,7 +149,7 @@ const props = defineProps({
 
 const emit = defineEmits(["applied", "update:applying"]);
 
-const { t } = useI18n();
+const { t, currentLocale } = useI18n();
 const { confirm } = useConfirmModal();
 const toast = useToastStore();
 const tenant = useTenantStore();
@@ -119,6 +164,27 @@ const confirming = ref(false);
 const withSampleContent = ref(props.initialWithSample);
 const activeFilter = ref(null);
 
+// Fitting-lite answers (all optional/skippable).
+const fitWhat = ref("");
+const fitWhere = ref("");
+const fitHow = ref("");
+const fit = computed(() =>
+  fittingLite({ what: fitWhat.value, where: fitWhere.value, how: fitHow.value }),
+);
+const onFitWhat = () => {
+  // Preselect the matching type filter; clearing the answer restores all.
+  activeFilter.value = fit.value.businessType;
+};
+
+// Pack-card category line in the owner's language (FR/AR from the
+// backend summaries; EN and unknown locales keep the English names,
+// Darija falls back to Arabic copy — no Darija strings are invented).
+const localizedCategories = (tpl) => {
+  const loc = currentLocale?.value || "fr";
+  const key = loc === "ary" ? "ar" : loc;
+  return tpl.categories_i18n?.[key] || tpl.categories || [];
+};
+
 // Canonical order for business-type chips
 const CHIP_ORDER = ["restaurant", "cafe", "bakery", "grocery", "retail", "pharmacy", "other"];
 
@@ -130,8 +196,15 @@ const visibleChipTypes = computed(() => {
 
 /** Templates filtered by the active chip (null = All). */
 const filteredTemplates = computed(() => {
-  if (activeFilter.value === null) return templates.value;
-  return templates.value.filter((tpl) => tpl.business_type === activeFilter.value);
+  const list =
+    activeFilter.value === null
+      ? templates.value
+      : templates.value.filter((tpl) => tpl.business_type === activeFilter.value);
+  const recommended = fit.value.packKey;
+  if (!recommended) return list;
+  return [...list].sort((a, b) =>
+    a.key === recommended ? -1 : b.key === recommended ? 1 : 0,
+  );
 });
 
 const loadTemplates = async () => {

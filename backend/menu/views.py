@@ -23803,7 +23803,7 @@ class ApplyTemplateView(APIView):
 
         from decimal import Decimal as _Dec
         from django.db import transaction as _txn
-        from .menu_templates import TEMPLATES
+        from .menu_templates import TEMPLATES, category_name_i18n, dish_i18n
 
         key = str(request.data.get("template") or "").strip().lower()
         tpl = TEMPLATES.get(key)
@@ -23898,6 +23898,9 @@ class ApplyTemplateView(APIView):
                         category = Category.objects.create(
                             super_category=default_super_cat,
                             name=cat["name"],
+                            # next147-B: FR/AR category copy seeded with
+                            # the row; EN name stays primary/idempotence.
+                            name_i18n=category_name_i18n(cat["name"]),
                             slug=_make_unique_slug(cat["name"], Category),
                             position=Category.objects.count(),
                             # Sample content is DRAFT: the English starter
@@ -23915,11 +23918,17 @@ class ApplyTemplateView(APIView):
                             price = _Dec(str(d["price"])).quantize(_Dec("0.01"))
                         except Exception:
                             continue
+                        _name_i18n, _desc_i18n = dish_i18n(key, d)
                         Dish.objects.create(
                             category=category,
                             name=d["name"],
+                            # next147-B: store-pack items seed FR/AR
+                            # name+description; other packs seed empty
+                            # maps until their copy slice lands.
+                            name_i18n=_name_i18n,
                             slug=_make_unique_slug(d["name"], Dish),
                             description=d.get("description", ""),
+                            description_i18n=_desc_i18n,
                             price=price,
                             position=Dish.objects.filter(category=category).count(),
                             is_published=False,  # sample dish: draft, see category note

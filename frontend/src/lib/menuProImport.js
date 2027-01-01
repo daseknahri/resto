@@ -256,9 +256,45 @@ export const cardPreviewDishes = (dishes = [], limit = 2) =>
 export const shouldSuggestCardLayout = ({ attached = 0, layout = "", dishes = [] } = {}) =>
   Number(attached) > 0 && layout !== "card" && cardPreviewDishes(dishes).length > 0;
 
+
+/**
+ * Fitting-lite (next147-B, 1 Jan 2027): three skippable questions —
+ * what do you sell / where do orders arrive / how do clients pay today —
+ * preselect a starter pack and name the doors that fit. Pure derivation,
+ * no I/O, never a wall: blank or unknown answers preselect nothing and
+ * the full gallery stays one tap away. "How" never invents a wallet
+ * door (wallet stays OFF until licence + owner go); cash / transfer /
+ * card-on-delivery all ride the WhatsApp/QR doors that exist today.
+ * Store first: a Tangier shop gets the convenience-store pack shape.
+ */
+const FITTING_PACKS = {
+  store: { packKey: "convenience_store", businessType: "grocery" },
+  cafe: { packKey: "cafe", businessType: "cafe" },
+  restaurant: { packKey: "moroccan", businessType: "restaurant" },
+  bakery: { packKey: "bakery_traditional", businessType: "bakery" },
+  pharmacy: { packKey: "parapharmacie", businessType: "pharmacy" },
+};
+
+export const fittingLite = ({ what, where, how } = {}) => {
+  const pack = FITTING_PACKS[what] || null;
+  const doors = ["qr"];
+  if (where === "whatsapp" || where === "delivery") doors.push("whatsapp");
+  if (where === "delivery") doors.push("delivery");
+  if (where === "in_store") doors.push("caisse");
+  // how: cash / transfer / card — recorded by the caller if wanted,
+  // but no door changes today and no wallet door is ever suggested.
+  void how;
+  return {
+    packKey: pack ? pack.packKey : null,
+    businessType: pack ? pack.businessType : null,
+    doors,
+    skippable: true,
+  };
+};
+
 export default {
   isReadyDish, groupReview, reviewCounts, mapCsvError, validateManual,
   buildCsvExample, photoKey, dishesMissingPhoto, planBulkPhotos, photoAssignCandidates,
   mapZipErrorDetail, buildManualPayload, filterReviewDishes,
-  cardPreviewDishes, shouldSuggestCardLayout,
+  cardPreviewDishes, shouldSuggestCardLayout, fittingLite,
 };
