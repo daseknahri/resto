@@ -563,7 +563,7 @@ router.beforeEach(async (to) => {
     // else in the owner app. Plain login lands here via the waiter
     // redirect above (P2 blocks waiter -> owner-orders). Money doors
     // stay hidden in the page and refused by the BE for staff.
-    if (session.isTenantStaff && to.name === "owner-orders" && session.canManageOrders) {
+    if (session.isTenantStaff && session.canManageOrders && to.name === "owner-orders") {
       return true;
     }
     // Kitchen-only staff may open the KDS (owner-kitchen) and nothing else
