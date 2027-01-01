@@ -245,10 +245,26 @@ def _clean_snapshot(snapshot):
     (next127 C); sound snapshots keep their shapes."""
     if not isinstance(snapshot, dict):
         return {}
+    # Next144 A fresh (next143 residual lead): the known
+    # identity/money lanes clean above, but unknown
+    # snapshot keys and row extra keys still passed
+    # through verbatim -- a forged/control/bidi/nested/
+    # huge extra key served next to the cleaned lanes.
+    # Known build_snapshot keys only, top level and
+    # rows; sound snapshots keep their shapes.
     cleaned = {
         _k: _v for _k, _v in snapshot.items()
-        if _k not in ("id", "number", "year",
-                      "display_number", "issued_at", "created")
+        if _k in ("legal_name", "tenant_name", "address",
+                  "phone", "ice", "rc_number",
+                  "if_number", "patente_number",
+                  "vat_label", "receipt_message",
+                  "order_number", "fulfillment_type",
+                  "table_label", "customer_name",
+                  "currency", "lines", "discount",
+                  "delivery_fee", "tip_amount",
+                  "total_ttc", "total_ht", "total_tva",
+                  "tva_breakdown", "payments",
+                  "payment_status")
     }
     for _field in ("tenant_name", "address", "phone",
                    "rc_number", "if_number", "patente_number",
@@ -276,20 +292,33 @@ def _clean_snapshot(snapshot):
             len(_currency) == 3 and _currency.isascii()
             and _currency.isalpha()
             and _currency == _currency.upper()) else "MAD"
+    _row_keys = {
+        "lines": ("name", "qty", "unit_price",
+                  "gross_ttc", "paid_ttc", "tva_rate",
+                  "comped"),
+        "payments": ("method", "amount"),
+        "tva_breakdown": ("rate", "gross_ttc",
+                          "net_ht", "tva_amount"),
+    }
     for _field, _text_key in (("lines", "name"),
                               ("payments", "method")):
         if _field in cleaned:
             _rows = cleaned[_field]
             cleaned[_field] = [
-                {**_row,
+                {**{_k: _v for _k, _v in _row.items()
+                    if _k in _row_keys[_field]},
                  _text_key: _clean_identity(_row.get(_text_key))}
-                if _text_key in _row else dict(_row)
+                if _text_key in _row else {
+                    _k: _v for _k, _v in _row.items()
+                    if _k in _row_keys[_field]}
                 for _row in _rows if isinstance(_row, dict)
             ] if isinstance(_rows, list) else []
     if "tva_breakdown" in cleaned:
         _rows = cleaned["tva_breakdown"]
         cleaned["tva_breakdown"] = [
-            dict(_row) for _row in _rows
+            {_k: _v for _k, _v in _row.items()
+             if _k in _row_keys["tva_breakdown"]}
+            for _row in _rows
             if isinstance(_row, dict)
         ] if isinstance(_rows, list) else []
     # Next143 A: stored money/qty/comped/rate lanes
