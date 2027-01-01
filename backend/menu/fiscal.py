@@ -202,6 +202,34 @@ def issue_receipt(order, profile, tenant_name="", user_id=None):
     return receipt, True
 
 
+def _clean_money_text(value):
+    """Next143 A fresh (next142 residual lead): the
+    stored snapshot money lanes were never cleaned on
+    read, so a garbage total/discount/line/payment/
+    breakdown amount (respelled, non-text, NaN/Infinity
+    text, padded, huge) served verbatim in the payload
+    and printed on the PDF. Plain write shape only
+    (the _money 2dp text build_snapshot freezes);
+    garbage reads zero."""
+    if not isinstance(value, str):
+        return "0.00"
+    _body = value[1:] if value.startswith("-") else value
+    _int, _dot, _frac = _body.partition(".")
+    if not _dot or len(_frac) != 2 \
+            or not _frac.isascii() or not _frac.isdigit() \
+            or not _int.isascii() or not _int.isdigit() \
+            or not 1 <= len(_int) <= 15 \
+            or (len(_int) > 1 and _int.startswith("0")):
+        return "0.00"
+    return value
+
+
+def _clean_rate_text(value):
+    _rate = _clean_money_text(value)
+    return _rate if not _rate.startswith("-") \
+        and Decimal(_rate) <= 100 else "0.00"
+
+
 def _clean_snapshot(snapshot):
     """Next128 C fresh (next127 residual lead): the READ
     lane (thermal/browser payload + PDF) spread the
@@ -261,6 +289,43 @@ def _clean_snapshot(snapshot):
             dict(_row) for _row in _rows
             if isinstance(_row, dict)
         ] if isinstance(_rows, list) else []
+    # Next143 A: stored money/qty/comped/rate lanes
+    # clean like the identity lanes above.
+    for _field in ("discount", "delivery_fee",
+                   "tip_amount", "total_ttc",
+                   "total_ht", "total_tva"):
+        if _field in cleaned:
+            cleaned[_field] = _clean_money_text(
+                cleaned[_field])
+    for _row in cleaned.get("lines", []):
+        for _field in ("unit_price", "gross_ttc",
+                       "paid_ttc"):
+            if _field in _row:
+                _row[_field] = _clean_money_text(
+                    _row[_field])
+        if "tva_rate" in _row:
+            _row["tva_rate"] = _clean_rate_text(
+                _row["tva_rate"])
+        if "qty" in _row:
+            _qty = _row["qty"]
+            _row["qty"] = _qty if (
+                isinstance(_qty, int)
+                and not isinstance(_qty, bool)
+                and 0 <= _qty <= 10 ** 9) else 0
+        if "comped" in _row:
+            _row["comped"] = _row["comped"] is True
+    for _row in cleaned.get("payments", []):
+        if "amount" in _row:
+            _row["amount"] = _clean_money_text(
+                _row["amount"])
+    for _row in cleaned.get("tva_breakdown", []):
+        if "rate" in _row:
+            _row["rate"] = _clean_rate_text(_row["rate"])
+        for _field in ("gross_ttc", "net_ht",
+                       "tva_amount"):
+            if _field in _row:
+                _row[_field] = _clean_money_text(
+                    _row[_field])
     return cleaned
 
 
