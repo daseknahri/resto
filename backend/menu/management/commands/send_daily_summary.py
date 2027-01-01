@@ -83,7 +83,17 @@ def _tenant_yesterday(tenant) -> tuple[datetime, datetime, date]:
     try:
         from zoneinfo import ZoneInfo
         profile = getattr(tenant, "profile", None)
-        tz_name = (getattr(profile, "timezone", "") or "").strip() or getattr(settings, "TIME_ZONE", "") or "UTC"
+        # Next143 C: padded stored tz reads
+        # unconfigured (see _profile_now).
+        _stored_tz = getattr(
+            profile, "timezone", "")
+        tz_name = _stored_tz if (
+            isinstance(_stored_tz, str)
+            and 1 <= len(_stored_tz) <= 64
+            and _stored_tz
+            == _stored_tz.strip()) else (
+            getattr(settings, "TIME_ZONE", "")
+            or "UTC")
         tz = ZoneInfo(tz_name)
     except Exception:
         from datetime import timezone as _stdlib_tz

@@ -7668,7 +7668,19 @@ def _row_local_now(row):
     from datetime import datetime as _dt, timezone as _tz
     try:
         from zoneinfo import ZoneInfo
-        tz_name = (row.get("_raw_timezone") or "").strip() or getattr(settings, "TIME_ZONE", "") or "UTC"
+        # Next143 C fresh (next142 residual lead):
+        # the padded stored profile timezone reads
+        # unconfigured in openstate/statement, but
+        # here it was still strip()-coerced into the
+        # live zone. Plain write shape only
+        # (unpadded, <=64); garbage/padded reads the
+        # platform fallback, like blank/invalid.
+        _stored_tz = row.get("_raw_timezone")
+        tz_name = _stored_tz if (
+            isinstance(_stored_tz, str)
+            and 1 <= len(_stored_tz) <= 64
+            and _stored_tz == _stored_tz.strip()) else (
+            getattr(settings, "TIME_ZONE", "") or "UTC")
         return _dt.now(ZoneInfo(tz_name))
     except Exception:
         return _dt.now(_tz.utc)

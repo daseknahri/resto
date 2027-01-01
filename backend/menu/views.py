@@ -239,7 +239,19 @@ def _profile_now(profile):
     from datetime import datetime as _dt, timezone as _tz
     try:
         from zoneinfo import ZoneInfo
-        tz_name = (getattr(profile, "timezone", "") or "").strip() or getattr(settings, "TIME_ZONE", "") or "UTC"
+        # Next143 C fresh (next142 residual lead):
+        # the padded stored profile timezone reads
+        # unconfigured in openstate/statement, but
+        # here it was still strip()-coerced into the
+        # live zone. Plain write shape only
+        # (unpadded, <=64); garbage/padded reads the
+        # platform fallback, like blank/invalid.
+        _stored_tz = getattr(profile, "timezone", "")
+        tz_name = _stored_tz if (
+            isinstance(_stored_tz, str)
+            and 1 <= len(_stored_tz) <= 64
+            and _stored_tz == _stored_tz.strip()) else (
+            getattr(settings, "TIME_ZONE", "") or "UTC")
         return _dt.now(ZoneInfo(tz_name))
     except Exception:
         return _dt.now(_tz.utc)  # invalid/unknown tz → safe UTC fallback
@@ -272,7 +284,19 @@ def service_day_window(profile, now_local=None, date=None):
     from datetime import date as _date, timedelta as _td, datetime as _dt
     try:
         from zoneinfo import ZoneInfo
-        tz_name = (getattr(profile, "timezone", "") or "").strip() or getattr(settings, "TIME_ZONE", "") or "UTC"
+        # Next143 C fresh (next142 residual lead):
+        # the padded stored profile timezone reads
+        # unconfigured in openstate/statement, but
+        # here it was still strip()-coerced into the
+        # live zone. Plain write shape only
+        # (unpadded, <=64); garbage/padded reads the
+        # platform fallback, like blank/invalid.
+        _stored_tz = getattr(profile, "timezone", "")
+        tz_name = _stored_tz if (
+            isinstance(_stored_tz, str)
+            and 1 <= len(_stored_tz) <= 64
+            and _stored_tz == _stored_tz.strip()) else (
+            getattr(settings, "TIME_ZONE", "") or "UTC")
         tz = ZoneInfo(tz_name)
     except Exception:
         from datetime import timezone as _stdlib_tz
@@ -23606,7 +23630,19 @@ def _campaign_day_window(tenant, now_local=None):
     try:
         from zoneinfo import ZoneInfo
         profile = getattr(tenant, "profile", None)
-        tz_name = (getattr(profile, "timezone", "") or "").strip() or getattr(settings, "TIME_ZONE", "") or "UTC"
+        # Next143 C fresh (next142 residual lead):
+        # the padded stored profile timezone reads
+        # unconfigured in openstate/statement, but
+        # here it was still strip()-coerced into the
+        # live zone. Plain write shape only
+        # (unpadded, <=64); garbage/padded reads the
+        # platform fallback, like blank/invalid.
+        _stored_tz = getattr(profile, "timezone", "")
+        tz_name = _stored_tz if (
+            isinstance(_stored_tz, str)
+            and 1 <= len(_stored_tz) <= 64
+            and _stored_tz == _stored_tz.strip()) else (
+            getattr(settings, "TIME_ZONE", "") or "UTC")
         tz = ZoneInfo(tz_name)
     except Exception:
         tz = _tz.utc
