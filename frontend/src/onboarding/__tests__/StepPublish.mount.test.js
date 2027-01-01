@@ -344,6 +344,45 @@ describe("StepPublish — G4b-K1 (A3-12, A3-31, A3-32, A3-33, A3-45, A3-46)", ()
     expect(publishButton().attributes("disabled")).toBeDefined();
   });
 
+  // Partial-save discipline (1 Jan, A8 live find): saveTheme/saveCardLayout
+  // must send ONLY their own field. The old get+spread full-profile PUT
+  // revalidated every stored field, so a legacy/demo delivery_provider
+  // value 400ed a pure theme/layout change (same bug fixed in
+  // OwnerMenuProImport card apply at 470870c2).
+  it("saveTheme sends only { menu_theme } and does not re-GET the profile", async () => {
+    await mountPublish();
+    expect(profileGetMock).toHaveBeenCalledTimes(1);
+    const warmBtn = wrapper
+      .findAll("button")
+      .find((b) => b.attributes("aria-label") === "stepPublish.menuThemeWarm");
+    await warmBtn.trigger("click");
+    const saveBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("stepPublish.saveTheme"));
+    await saveBtn.trigger("click");
+    await flushPromises();
+    expect(profileSaveMock).toHaveBeenCalledTimes(1);
+    expect(profileSaveMock).toHaveBeenCalledWith({ menu_theme: "warm" });
+    expect(profileGetMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("saveCardLayout sends only { menu_card_layout } and does not re-GET the profile", async () => {
+    await mountPublish();
+    expect(profileGetMock).toHaveBeenCalledTimes(1);
+    const cardBtn = wrapper
+      .findAll("button")
+      .find((b) => b.attributes("aria-label") === "stepPublish.cardLayoutCard");
+    await cardBtn.trigger("click");
+    const saveBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("stepPublish.saveCardLayout"));
+    await saveBtn.trigger("click");
+    await flushPromises();
+    expect(profileSaveMock).toHaveBeenCalledTimes(1);
+    expect(profileSaveMock).toHaveBeenCalledWith({ menu_card_layout: "card" });
+    expect(profileGetMock).toHaveBeenCalledTimes(1);
+  });
+
   it("A3-45: the Refresh checks button still fetches a fresh profile", async () => {
     await mountPublish();
     expect(profileGetMock).toHaveBeenCalledTimes(1);

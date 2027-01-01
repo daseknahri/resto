@@ -1210,8 +1210,12 @@ const useMyLocation = () => {
 const saveTheme = async () => {
   savingTheme.value = true;
   try {
-    const current = await profileApi.get();
-    const saved = await profileApi.save({ ...(current || {}), menu_theme: form.menu_theme });
+    // Partial save only (1 Jan): a get+spread full-profile PUT
+    // revalidates every stored field, so a legacy/demo
+    // delivery_provider value 400s a pure theme change. Same fix as
+    // OwnerMenuProImport card apply (470870c2); profileApi.save keeps
+    // a partial payload partial.
+    const saved = await profileApi.save({ menu_theme: form.menu_theme });
     form.menu_theme = saved?.menu_theme || "dark";
     await tenant.fetchMeta();
     toast.show(t("stepPublish.themeSaved"), "success");
@@ -1225,8 +1229,8 @@ const saveTheme = async () => {
 const saveCardLayout = async () => {
   savingTheme.value = true;  // reuse the loading flag
   try {
-    const current = await profileApi.get();
-    const saved = await profileApi.save({ ...(current || {}), menu_card_layout: form.menu_card_layout });
+    // Partial save only -- see saveTheme above.
+    const saved = await profileApi.save({ menu_card_layout: form.menu_card_layout });
     form.menu_card_layout = saved?.menu_card_layout || "row";
     await tenant.fetchMeta();
     toast.show(t("stepPublish.cardLayoutSaved"), "success");
