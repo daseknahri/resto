@@ -85,6 +85,28 @@
         {{ o.customer_name }}<span v-if="o.customer_phone"> · <span dir="ltr">{{ o.customer_phone }}</span></span>
       </p>
       <p class="text-xs text-slate-400">{{ itemsLabel(o) }}</p>
+      <p v-if="addressLabel(o)" class="text-xs text-slate-300">
+        {{ addressLabel(o) }}
+      </p>
+      <p v-if="o.customer_note" class="text-xs italic text-slate-400">
+        &laquo; {{ o.customer_note }} &raquo;
+      </p>
+      <p
+        v-if="o.amount_to_collect !== null && o.amount_to_collect !== undefined"
+        class="text-xs font-semibold text-slate-200"
+        data-testid="collect-line"
+      >
+        <template v-if="Number(o.amount_to_collect) > 0">
+          {{ t("confirmCentre.collect", { amount: formatPrice(Number(o.amount_to_collect)) }) }}
+          <span v-if="Number(o.delivery_fee) > 0" class="font-normal text-slate-400">
+            {{ t("confirmCentre.inclDeliveryFee", { amount: formatPrice(Number(o.delivery_fee)) }) }}
+          </span>
+          <span v-if="Number(o.wallet_amount_paid) > 0" class="font-normal text-slate-400">
+            {{ t("confirmCentre.alreadyPaidPart", { amount: formatPrice(Number(o.wallet_amount_paid)) }) }}
+          </span>
+        </template>
+        <template v-else>{{ t("confirmCentre.alreadyPaid") }}</template>
+      </p>
       <p v-if="o.attempt_count" class="text-xs text-slate-400">
         {{ t("confirmCentre.attempts", { n: o.attempt_count }) }}
         <span v-if="o.next_callback_at">
@@ -136,6 +158,7 @@
         <a
           v-if="o.customer_phone"
           :href="`tel:${o.customer_phone}`"
+          @click="logContact(o, 'call_started', 'call')"
           class="ui-touch-target ui-btn-outline inline-flex items-center rounded-full px-3 py-2 text-sm font-semibold"
         >{{ t("confirmCentre.call") }}</a>
         <a
@@ -143,6 +166,7 @@
           :href="whatsappUrl(o)"
           target="_blank"
           rel="noopener"
+          @click="logContact(o, 'whatsapp_opened', 'whatsapp')"
           class="ui-touch-target ui-btn-outline inline-flex items-center rounded-full px-3 py-2 text-sm font-semibold"
         >WhatsApp</a>
         <button
@@ -168,6 +192,15 @@
             v-if="menuFor === o.id"
             class="absolute bottom-full start-0 z-20 mb-1 flex w-56 flex-col rounded-xl border border-slate-700 bg-slate-900 p-1 shadow-xl"
           >
+            <input
+              v-model="noteInputs[o.id]"
+              data-testid="attempt-note-input"
+              type="text"
+              maxlength="500"
+              autocomplete="off"
+              :placeholder="t('confirmCentre.notePlaceholder')"
+              class="ui-touch-target mb-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+            >
             <button
               v-for="s in snoozes"
               :key="`na-${s}`"
@@ -253,6 +286,7 @@ const historyFor = ref(null);
 const history = ref([]);
 const orders = ref([]);
 const quotePriceInputs = ref({});
+const noteInputs = ref({});
 const metrics = ref(null);
 const header = ref({ waiting_total: 0, waiting_due: 0, waiting_snoozed: 0 });
 
@@ -279,6 +313,11 @@ const scheduledBeforeCallback = (o) =>
 
 const itemsLabel = (o) =>
   (o.items_summary || []).map((i) => `${i.qty}× ${i.name}`).join(" · ");
+
+const addressLabel = (o) =>
+  [o.delivery_quarter, o.delivery_address, o.delivery_landmark,
+   o.delivery_instructions]
+    .map((v) => String(v || "").trim()).filter(Boolean).join(" \u00b7 ");
 
 const ageLabel = (o) => {
   const mins = Math.max(0, Math.round((o.age_seconds || 0) / 60));
@@ -356,9 +395,12 @@ async function postAttempt(o, outcome, snooze = null) {
   menuFor.value = null;
   busyId.value = o.id;
   try {
+    const note = String(noteInputs.value[o.id] || "").trim();
     const { data } = await api.post(
       `/owner/orders/${o.id}/confirmation-attempts/`,
-      { outcome, snooze, channel: "call", idempotency_key: newKey() });
+      { outcome, snooze, channel: "call", idempotency_key: newKey(),
+        ...(note ? { note } : {}) });
+    if (note) noteInputs.value[o.id] = "";
     if (data.header) {
       header.value = data.header;
       emit("due-count", header.value.waiting_due);
@@ -381,6 +423,14 @@ async function postAttempt(o, outcome, snooze = null) {
   } finally {
     busyId.value = null;
   }
+}
+
+function logContact(o, outcome, channel) {
+  // Fire-and-forget history tap: never block the tel:/wa.me
+  // navigation, never toast on failure (the call matters more).
+  api.post(`/owner/orders/${o.id}/confirmation-attempts/`, {
+    outcome, channel, idempotency_key: newKey(),
+  }).catch(() => {});
 }
 
 async function submitQuotePrice(o) {

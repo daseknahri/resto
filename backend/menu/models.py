@@ -1023,6 +1023,8 @@ class ConfirmationAttempt(models.Model):
         UNREACHABLE = "unreachable", "Unreachable"
         SNOOZE_CLEARED = "snooze_cleared", "Snooze cleared"
         QUOTE_PRICED = "quote_priced", "Quote priced"
+        CALL_STARTED = "call_started", "Call started"
+        WHATSAPP_OPENED = "whatsapp_opened", "WhatsApp opened"
 
     class Channel(models.TextChoices):
         CALL = "call", "Call"

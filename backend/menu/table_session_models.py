@@ -85,7 +85,7 @@ class TableSession(models.Model):
         ]
         indexes = [
             models.Index(fields=["status", "created_at"],
-                         name="tablesession_status_created_idx"),
+                         name="tblsess_status_created_idx"),
         ]
 
     def __str__(self) -> str:

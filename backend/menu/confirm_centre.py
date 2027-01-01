@@ -30,7 +30,12 @@ from menu.models import ConfirmationAttempt, Order
 
 SNOOZE_CHOICES = ("1h", "3h", "tomorrow")
 CHANNELS = ("call", "whatsapp", "manual")
-ATTEMPT_OUTCOMES = ("no_answer", "callback_later", "snooze_cleared")
+ATTEMPT_OUTCOMES = ("no_answer", "callback_later", "snooze_cleared",
+                    "call_started", "whatsapp_opened")
+# Contact taps: logged for history, but a tap alone proves no
+# outcome -- it never increments attempt_count, never moves
+# the callback, and stays out of attempts metrics.
+CONTACT_OUTCOMES = ("call_started", "whatsapp_opened")
 DECISION_OUTCOMES = ("confirmed", "cancelled", "unreachable")
 DEFAULT_TZ = "Africa/Casablanca"
 
@@ -99,8 +104,10 @@ def record_attempt(order, *, outcome, channel="manual", note="",
         note=(note or "")[:500],
         idempotency_key=idempotency_key,
     )
-    order.attempt_count = (order.attempt_count
-                           if isinstance(order.attempt_count, int) else 0) + 1
+    if outcome not in CONTACT_OUTCOMES:
+        order.attempt_count = (order.attempt_count
+                               if isinstance(order.attempt_count, int)
+                               else 0) + 1
     order.last_attempt_at = now
     fields = ["attempt_count", "last_attempt_at", "updated_at"]
     if outcome in ("no_answer", "callback_later"):
@@ -256,6 +263,23 @@ def _order_payload(order, now, history):
         "quote": quote,
         "quote_price": str(quote_price) if quote_price is not None else None,
         "payment_status": order.payment_status,
+        # Call facts (next142): what the owner must verify on the
+        # call -- where, how much cash to collect, customer note.
+        # amount_to_collect is null for an unpriced devis (never a
+        # lying 0), 0.00 when already paid, else total minus any
+        # amount already paid online (delivery fee is inside total,
+        # named separately so the owner can explain it).
+        "delivery_address": order.delivery_address or "",
+        "delivery_quarter": order.delivery_quarter or "",
+        "delivery_landmark": order.delivery_landmark or "",
+        "delivery_instructions": order.delivery_instructions or "",
+        "delivery_fee": str(order.delivery_fee or 0),
+        "wallet_amount_paid": str(order.wallet_amount_paid or 0),
+        "amount_to_collect": (
+            None if (quote and quote_price is None)
+            else "0.00" if order.payment_status == "paid"
+            else str(max(order.total - (order.wallet_amount_paid or 0), 0))),
+        "customer_note": order.customer_note or "",
         "attempt_count": order.attempt_count,
         "last_attempt_at": order.last_attempt_at.isoformat()
         if order.last_attempt_at else None,
@@ -352,8 +376,9 @@ class ConfirmationAttemptsView(APIView):
         outcome = str(data.get("outcome") or "").strip().lower()
         if outcome not in ATTEMPT_OUTCOMES:
             return Response(
-                {"detail": "outcome must be no_answer, callback_later "
-                           "or snooze_cleared.", "code": "bad_outcome"},
+                {"detail": "outcome must be no_answer, callback_later, "
+                           "snooze_cleared, call_started or "
+                           "whatsapp_opened.", "code": "bad_outcome"},
                 status=status.HTTP_422_UNPROCESSABLE_ENTITY)
         channel = str(data.get("channel") or "manual").strip().lower()
         if channel not in CHANNELS:
@@ -503,7 +528,8 @@ class ConfirmationMetricsView(APIView):
         ).count()
 
         attempts_qs = ConfirmationAttempt.objects.filter(
-            created_at__gte=start, created_at__lte=now)
+            created_at__gte=start, created_at__lte=now).exclude(
+            outcome__in=CONTACT_OUTCOMES)
         attempts_total = attempts_qs.count()
         no_answer_n = attempts_qs.filter(outcome="no_answer").count()
         confirmed_ids = [oid for oid, v in first_by_order.items()
@@ -512,6 +538,7 @@ class ConfirmationMetricsView(APIView):
         if confirmed_ids:
             counts = (ConfirmationAttempt.objects
                       .filter(order_id__in=confirmed_ids)
+                      .exclude(outcome__in=CONTACT_OUTCOMES)
                       .values("order_id").annotate(n=Count("id")))
             per_order = {row["order_id"]: row["n"] for row in counts}
             avg_attempts = round(
