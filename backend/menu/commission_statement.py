@@ -745,9 +745,16 @@ def compute_statement(profile, year, month, *, branch_id=None):
             # getattr: the mock-based suites feed SimpleNamespace rows that
             # carry no tip_amount (they read 0).
             "tip_amount": float(_tip),
-            "net_payout": float((
+            # Next148 C fresh (stored-statement lane):
+            # the computed row net_payout served
+            # verbatim, so garbage components summed
+            # past the negative money cap live (and
+            # froze that way, only to read zero on
+            # the frozen read). Re-clean through the
+            # signed money cap; garbage reads zero.
+            "net_payout": _clean_money(float((
                 _total - _delivery - _commission - _tip
-            ).quantize(Decimal("0.01"))),
+            ).quantize(Decimal("0.01"))), signed=True),
             "currency": _clean_currency(o.currency),
             "status": _clean_choice(o.status, _ORDER_STATUSES),
             # D-01 (Run 8): payment state. Under G1 placement billing an
@@ -809,20 +816,36 @@ def compute_statement(profile, year, month, *, branch_id=None):
         com = bucket["_commission"]
         cap = bucket["_captured"]
         tips = bucket["_tips"]
+        # Next148 C fresh (stored-statement lane):
+        # clean_per_currency re-cleans merged duplicate
+        # buckets through the caps (next147), but the
+        # live bucket sums served verbatim -- two
+        # at-cap rows summed past the money cap in the
+        # served per_currency/summary and froze that
+        # way at issue, only to read zero on the
+        # frozen read. Computed figures re-clean
+        # through the sibling money/count caps;
+        # garbage reads zero, a sound sum and a single
+        # at-cap row kept.
         per_currency.append({
             "currency": bucket["currency"],
-            "order_count": bucket["order_count"],
-            "total_revenue": float(rev),
-            "total_delivery_fees": float(del_fees),
-            "total_commission": float(com),
+            "order_count": _clean_count(
+                bucket["order_count"]),
+            "total_revenue": _clean_money(float(rev)),
+            "total_delivery_fees": _clean_money(
+                float(del_fees)),
+            "total_commission": _clean_money(float(com)),
             # Money rail: actually accrued into the platform balance.
-            "total_commission_captured": float(cap),
+            "total_commission_captured": _clean_money(
+                float(cap)),
             # R7-25: tips as their own line — staff money, not restaurant revenue.
-            "total_tips": float(tips),
+            "total_tips": _clean_money(float(tips)),
             # net_payout is what the restaurant actually earns: gross revenue minus
             # delivery pass-through (driver's), the platform food commission, and
             # the customer tips (staff money).
-            "net_payout": float((rev - del_fees - com - tips).quantize(Decimal("0.01"))),
+            "net_payout": _clean_money(float((
+                rev - del_fees - com - tips).quantize(
+                    Decimal("0.01"))), signed=True),
         })
 
     order_count = len(orders_data)
