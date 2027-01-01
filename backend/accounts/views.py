@@ -2118,10 +2118,20 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
         # path folds to "/", an empty query drops;
         # profile == website stays pinned sound.
         _base, _qsep, _query = _path.partition("?")
-        if _qsep and not _query:
-            _path = _base
-        elif _qsep and not _base:
-            _path = "/?" + _query
+        if _qsep:
+            # Next144 B fresh (Google tokeninfo lane):
+            # empty path/query folded above, but empty
+            # query parameters ("?a=1&", "?&a=1",
+            # "?a=1&&b=2", "?&") still respelled the
+            # identical picture and profile/website
+            # URL as two URLs. Empty parameters drop;
+            # a real query stays distinct and
+            # profile == website stays pinned sound.
+            _params = [_p for _p in _query.split("&")
+                       if _p]
+            _path = (_base or "/") + (
+                "?" + "&".join(_params)
+                if _params else "")
         if not _path:
             _path = "/"
 
