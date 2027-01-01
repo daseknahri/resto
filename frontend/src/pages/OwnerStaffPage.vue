@@ -381,14 +381,16 @@ import { useVocabulary } from "../composables/useVocabulary";
 import api, { extractApiErrorMessage } from "../lib/api";
 import { formatCurrencyString } from "../lib/intlFormatters";
 import { useToastStore } from "../stores/toast";
+import { useTenantStore } from "../stores/tenant";
 import { isFresh, readCache, writeCache } from "../lib/staleCache";
 
 const { t, currentLocale } = useI18n();
 const { catalog, groupPlural, itemPlural } = useVocabulary();
 const toast = useToastStore();
+const tenant = useTenantStore();
 
 // ── Permission definitions ─────────────────────────────────────────────────────
-const permDefs = computed(() => [
+const allPermDefs = computed(() => [
   {
     key: "manage_orders",
     labelKey: "ownerStaff.permManageOrders",
@@ -420,6 +422,16 @@ const permDefs = computed(() => [
     params: {},
   },
 ]);
+
+// P2 staff confirmer (jyoti YES 1 Jan 2027): orders only. On online
+// ordering the only toggle shown is manage_orders -- revenue, menu,
+// kitchen and void doors do not exist for a confirmer (void preset
+// OFF, plain login, no clock-in). P3 keeps the full set.
+const permDefs = computed(() =>
+  tenant.isOnlineOrdering
+    ? allPermDefs.value.filter((p) => p.key === "manage_orders")
+    : allPermDefs.value,
+);
 
 const STAFF_CACHE_KEY = "owner.staff";
 const STAFF_TTL_MS = 5 * 60 * 1000; // 5 min
@@ -489,7 +501,7 @@ const fmtRelative = (iso) => {
 // ── Staff list ─────────────────────────────────────────────────────────────────
 const mapStaff = (s) => ({
   ...s,
-  permissions: { kitchen: false, ...(s.permissions ?? { manage_orders: true, view_revenue: false, edit_menu: false, void_orders: true }) },
+  permissions: { kitchen: false, ...(s.permissions ?? { manage_orders: true, view_revenue: false, edit_menu: false, void_orders: false }) },
 });
 
 // Heavy49-A: fetch sequence + period identity guard — period /
@@ -646,7 +658,7 @@ const createStaff = async () => {
       name: data.name,
       email: data.email,
       username: data.username,
-      permissions: { manage_orders: true, view_revenue: false, edit_menu: false, void_orders: true },
+      permissions: { manage_orders: true, view_revenue: false, edit_menu: false, void_orders: false },
     };
     _invalidateFetch();
     staffList.value = [...staffList.value, newMember];

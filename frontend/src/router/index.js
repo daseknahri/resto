@@ -477,8 +477,10 @@ router.beforeEach(async (to) => {
   }
 
   // P2 online ordering: no POS/table/waiter/kitchen/cashier routes.
+  // owner-staff is OPEN on P2 (jyoti YES 1 Jan 2027): the owner invites
+  // a staff confirmer (orders only, void OFF, plain login).
   const ONLINE_ORDERING_BLOCKED_ROUTES = new Set([
-    "owner-tables", "owner-kitchen", "owner-z-report", "waiter", "waiter-join", "owner-staff",
+    "owner-tables", "owner-kitchen", "owner-z-report", "waiter", "waiter-join",
   ]);
   if (ONLINE_ORDERING_BLOCKED_ROUTES.has(to.name)) {
     const tenant = useTenantStore();
@@ -556,6 +558,14 @@ router.beforeEach(async (to) => {
     session.isPlatformAdmin || session.user?.is_superuser === true || session.user?.is_staff === true;
 
   if (ownerRoute && !session.isTenantOwner && !isAdminLevel) {
+    // P2 staff confirmer (jyoti YES 1 Jan 2027): tenant staff with
+    // manage_orders may open owner-orders (confirm centre) and nothing
+    // else in the owner app. Plain login lands here via the waiter
+    // redirect above (P2 blocks waiter -> owner-orders). Money doors
+    // stay hidden in the page and refused by the BE for staff.
+    if (session.isTenantStaff && to.name === "owner-orders" && session.canManageOrders) {
+      return true;
+    }
     // Kitchen-only staff may open the KDS (owner-kitchen) and nothing else
     // in the owner app (BE contract 4: permissions.kitchen).
     if (session.isTenantStaff && to.name === "owner-kitchen" && session.canKitchen) {

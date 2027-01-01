@@ -6,11 +6,9 @@
  * backend/tests/test_next147_a1_tier_matrix.py (all cells green there,
  * incl. P2 staff-manage API bucket and P2 staff confirm permission).
  *
- * Exactly 2 cells are RED on current truth and marked it.fails
- * (expected-fail: recount stays green; when A2 fixes a cell the
- * assertion starts passing and it.fails turns the suite red, forcing
- * the marker to be flipped to a normal it). Opening the doors is
- * next147-A2, gated on jyoti YES -- not built here.
+ * The 2 formerly RED cells were opened by next147-A2 on jyoti YES
+ * (1 Jan 2027: P2 staff confirmer, orders only, void OFF, plain
+ * login) and are now plain it() assertions.
  *
  * RED cell 1: P2 staff-manage FE door (router blocks owner-staff on
  *   P2, OwnerLayout hides the staff link on P2) vs BE p2 bucket.
@@ -93,7 +91,7 @@ describe("next147-A1 tier matrix (FE doors)", () => {
   // RED cell 1 (expected-fail until A2 on jyoti YES): P2 owner must
   // reach staff invite/manage in the FE, matching the BE p2 bucket
   // for /api/owner/staff/. Today both the router and the layout hide it.
-  it.fails("RED cell 1: P2 staff-manage FE door open (router + layout)", () => {
+  it("RED cell 1: P2 staff-manage FE door open (router + layout)", () => {
     expect(p2Blocked.has("owner-staff")).toBe(false);
     expect(layoutLineFor("owner-staff")).not.toContain("isOnlineOrdering");
   });
@@ -102,7 +100,7 @@ describe("next147-A1 tier matrix (FE doors)", () => {
   // with manage_orders must land on the owner-orders confirm surface
   // (BE _can_manage_orders already accepts them). Today staff are
   // confined to the waiter app, which P2 blocks -- a dead end.
-  it.fails("RED cell 2: P2 staff confirm surface (canManageOrders exception)", () => {
+  it("RED cell 2: P2 staff confirm surface (canManageOrders exception)", () => {
     expect(routerSrc).toMatch(
       /isTenantStaff[\s\S]{0,240}canManageOrders[\s\S]{0,240}owner-orders/,
     );

@@ -322,7 +322,7 @@
             <span v-if="plan.price" class="text-xs font-semibold text-slate-400">{{ plan.currency }}</span>
             <span v-if="plan.price" class="text-2xl font-bold tabular-nums text-white">{{ plan.price }}</span>
             <span v-else class="rounded-full border border-amber-500/40 bg-amber-500/8 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">{{ t("pricing.priceTodo") }}</span>
-            <span v-if="plan.price" class="text-xs text-slate-500">/ {{ t("pricing.period." + plan.period) }}</span>
+            <span v-if="plan.price" class="text-xs text-slate-500">TTC / {{ t("pricing.period." + plan.period) }}</span>
           </div>
           <p class="mt-2 text-sm leading-relaxed text-slate-300">{{ plan.description }}</p>
           <ul class="mt-5 space-y-2.5 text-sm text-slate-300">
