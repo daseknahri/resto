@@ -2323,8 +2323,19 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             # URL as two URLs. Empty parameters drop;
             # a real query stays distinct and
             # profile == website stays pinned sound.
-            _params = [_p for _p in _query.split("&")
-                       if _p]
+            # Next145 B fresh (Google tokeninfo lane):
+            # empty parameters folded above, but query
+            # parameter order, exact duplicates and
+            # bare-vs-empty-value ("?a" vs "?a=") still
+            # respelled the identical picture and
+            # profile/website URL as two URLs. Query
+            # parameters sort, dedupe and fold bare to
+            # empty value; a real differing query stays
+            # distinct and profile == website stays
+            # pinned sound.
+            _params = sorted({
+                _p if "=" in _p else _p + "="
+                for _p in _query.split("&") if _p})
             _path = (_base or "/") + (
                 "?" + "&".join(_params)
                 if _params else "")
