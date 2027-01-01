@@ -17,6 +17,46 @@ import zipfile
 _CSV_FORMULA_TRIGGERS = frozenset({"=", "+", "-", "@", "\t", "\r"})
 
 
+def _plain_download_tenant_slug(tenant, fallback):
+    """Plain tenant slug for a download filename.
+
+    Next141 A fresh (next140 residual lead): the QR
+    download filename tenant slug was belted
+    (next140), but the orders / Z-report /
+    reservations download filenames still served the
+    stored tenant slug verbatim -- a padded/
+    uppercase/quote/CRLF/overlong/non-text slug was
+    respelled into the Content-Disposition filename
+    instead of reading unconfigured. Plain write
+    shape only (the QR rule): plain stored slug,
+    else a slugified plain tenant name, else the
+    lane fallback.
+    """
+    slug = getattr(tenant, "slug", None)
+    if isinstance(slug, str) \
+            and 1 <= len(slug) <= 50 \
+            and re.fullmatch(
+                r"[a-z0-9]+(?:[-_][a-z0-9]+)*", slug):
+        return slug
+    name = getattr(tenant, "name", None)
+    if isinstance(name, str) \
+            and 1 <= len(name) <= 200 \
+            and name == name.strip() \
+            and not any(
+                ord(_c) < 32
+                or 127 <= ord(_c) <= 159
+                or ord(_c) == 0x200b
+                or 0x2028 <= ord(_c) <= 0x202e
+                or 0x2060 <= ord(_c) <= 0x2069
+                or ord(_c) == 0xfeff
+                for _c in name):
+        token = re.sub(
+            r"[^a-z0-9_-]+", "-", name.lower())
+        token = re.sub(r"-+", "-", token).strip("-")
+        return token[:60].strip("-") or fallback
+    return fallback
+
+
 def _csv_safe(value) -> str:
     """Return *value* as a string safe for use in a CSV cell.
 
@@ -16158,7 +16198,8 @@ class OwnerOrderExportView(APIView):
         if to_date:
             qs = qs.filter(created_at__date__lte=to_date)
 
-        tenant_slug = getattr(getattr(request, "tenant", None), "slug", "export")
+        tenant_slug = _plain_download_tenant_slug(
+            getattr(request, "tenant", None), "export")
         # R9-20 (Contract E): render timestamps in the TENANT-local tz, not
         # server UTC — the CSV must agree with the on-screen report it exports.
         _tenant_tz = tenant_timezone(getattr(getattr(request, "tenant", None), "profile", None))
@@ -17024,7 +17065,8 @@ class OwnerZReportView(APIView):
 
     def _csv_response(self, data, request):
         """Flat CSV representation of the Z-report."""
-        tenant_slug = getattr(getattr(request, "tenant", None), "slug", "report")
+        tenant_slug = _plain_download_tenant_slug(
+            getattr(request, "tenant", None), "report")
         service_day = data["window"]["service_day"]
         filename = f"{tenant_slug}-z-report-{service_day}.csv"
 
