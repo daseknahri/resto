@@ -264,12 +264,24 @@ def _clean_snapshot(snapshot):
     return cleaned
 
 
+def _clean_receipt_part(value, low, high):
+    # Next142 A: payload year/number clean like
+    # display_number; garbage reads unconfigured (0).
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not low <= value <= high:
+        return 0
+    return value
+
+
 def receipt_payload(receipt, created=False):
     payload = _clean_snapshot(receipt.snapshot)
     payload.update({
         "id": receipt.id,
-        "number": receipt.number,
-        "year": receipt.year,
+        "number": _clean_receipt_part(
+            receipt.number, 1, 10 ** 18),
+        "year": _clean_receipt_part(
+            receipt.year, 2000, 2100),
         "display_number": receipt.display_number,
         "issued_at": receipt.issued_at.isoformat() if receipt.issued_at else None,
         "created": created,
