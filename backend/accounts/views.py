@@ -2154,12 +2154,23 @@ def _verify_google_token(credential: str, client_id: str) -> dict | None:
             # Escapes fold per parameter first; a real
             # differing query stays distinct and
             # profile == website stays pinned sound.
+            # Next147 B fresh (Google tokeninfo lane):
+            # the query plus-space spelling was never
+            # folded, so ?q=a+b vs ?q=a%20b (the
+            # identical decoded value) still respelled
+            # the identical URL as two URLs. A literal
+            # query plus folds to %20 before the
+            # sort/dedupe; a path plus and an encoded
+            # plus (%2B) stay literal, a real differing
+            # query stays distinct and profile ==
+            # website stays pinned sound.
             _params = sorted({
                 _p if "=" in _p else _p + "="
                 for _p in (
                     _re_norm.sub(
                         r"%([0-9A-Fa-f]{2})",
-                        _fold_escape, _raw)
+                        _fold_escape,
+                        _raw.replace("+", "%20"))
                     for _raw in _query.split("&"))
                 if _p})
             _path = (_base or "/") + (
