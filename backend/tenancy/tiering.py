@@ -125,48 +125,85 @@ def canonical_plan_code(code: str | None) -> str:
     return PLAN_CODE_CANONICAL.get(raw, raw)
 
 
-def external_plan_code(code: str | None) -> str:
-    # Next148 A fresh (next147 residual lead): the
-    # billing lanes clean the stored plan code on read
-    # (next147), but every other served lane
-    # (serializers/views) served it through here
-    # directly, and canonical_plan_code strip/lower-
-    # coerces -- a respelled, control/bidi, inner-space
-    # or overlong stored code served as a sound plan
-    # identity and a non-text code crashed .strip().
+def _plain_plan_code(code) -> bool:
     # Plain slug write shape only (Plan.code SlugField,
-    # <=50); garbage reads unconfigured (""), the
-    # canonical/external mapping, alias codes and the
-    # unknown/empty plain plan_code pins kept.
-    # canonical_plan_code (input/internal identity)
-    # keeps its coercion.
-    if not isinstance(code, str) \
-            or not 1 <= len(code) <= 50 \
-            or not code[0].isascii() \
-            or not (code[0].islower()
-                    or code[0].isdigit()) \
-            or any(not (_c.isascii()
-                        and (_c.islower() or _c.isdigit()
-                             or _c in "-_"))
-                   for _c in code):
+    # <=50), the next148 external_plan_code rule.
+    return isinstance(code, str) \
+        and 1 <= len(code) <= 50 \
+        and code[0].isascii() \
+        and (code[0].islower() or code[0].isdigit()) \
+        and all(_c.isascii()
+                and (_c.islower() or _c.isdigit()
+                     or _c in "-_")
+                for _c in code)
+
+
+def _stored_canonical_plan_code(code) -> str:
+    # Next149 A fresh (next148 residual lead): the
+    # stored plan code reads unconfigured through
+    # external_plan_code (next148), but the composition
+    # lanes still strip/lower-coerced it through
+    # canonical_plan_code -- a respelled, control/bidi
+    # or overlong stored code served the known tier
+    # name, tier order and product (full POS/wallet
+    # capabilities from a garbage code), and a non-text
+    # code crashed .strip(). Stored composition judges
+    # the plain slug write shape only; garbage reads
+    # unconfigured/fail-closed, the mapping, aliases,
+    # unknown/empty plain pins and canonical_plan_code
+    # input coercion kept.
+    if not _plain_plan_code(code):
         return ""
-    canonical = canonical_plan_code(code)
+    return canonical_plan_code(code)
+
+
+def external_plan_code(code: str | None) -> str:
+    # Next148 A: plain slug write shape only; garbage
+    # reads unconfigured (""), the canonical/external
+    # mapping, alias codes and the unknown/empty plain
+    # plan_code pins kept. canonical_plan_code (input/
+    # internal identity) keeps its coercion.
+    canonical = _stored_canonical_plan_code(code)
     return PLAN_CODE_EXTERNAL.get(canonical, canonical)
 
 
 def plan_display_name(code: str | None, fallback: str | None = None) -> str:
-    canonical = canonical_plan_code(code)
+    canonical = _stored_canonical_plan_code(code)
     if canonical in PLAN_DISPLAY_NAME:
         return PLAN_DISPLAY_NAME[canonical]
-    return fallback or canonical or "Plan"
+    # Next149 A: a garbage stored fallback name
+    # (control/bidi, padded, overlong, non-text) never
+    # serves as the tier name; the unknown plain code
+    # pin (canonical) or "Plan" reads instead. Sound
+    # fallback text and ZWNJ/ZWJ + LRM/RLM/ALM marks
+    # keep their shapes.
+    if isinstance(fallback, str) \
+            and 1 <= len(fallback) <= 100 \
+            and fallback == fallback.strip() \
+            and not any(ord(_c) < 32
+                        or 127 <= ord(_c) <= 159
+                        or ord(_c) == 0x200b
+                        or 0x2028 <= ord(_c) <= 0x202e
+                        or 0x2060 <= ord(_c) <= 0x2069
+                        or ord(_c) == 0xfeff
+                        for _c in fallback):
+        return fallback
+    return canonical or "Plan"
 
 
 def plan_tier_order(code: str | None) -> int:
-    canonical = canonical_plan_code(code)
+    canonical = _stored_canonical_plan_code(code)
     return int(PLAN_TIER_ORDER.get(canonical, 0))
 
 
 def is_plan_upgrade(current_code: str | None, target_code: str | None) -> bool:
+    # Next149 A: a garbage current/target code is not
+    # an upgrade relation at all (its order reads 0,
+    # which would list every tier as an upgrade from
+    # a garbage current plan).
+    if not _plain_plan_code(current_code) \
+            or not _plain_plan_code(target_code):
+        return False
     return plan_tier_order(target_code) > plan_tier_order(current_code)
 
 
@@ -275,7 +312,11 @@ def product_code_for_plan(code, menu_only_mode=False):
     """
     if menu_only_mode:
         return "menu_whatsapp"
-    product = PRODUCT_BY_PLAN.get(canonical_plan_code(code))
+    # Next149 A: a respelled stored code never grants
+    # the product it respells; garbage fails closed
+    # like an unknown plain code.
+    product = PRODUCT_BY_PLAN.get(
+        _stored_canonical_plan_code(code))
     if product is None:
         import logging
         logging.getLogger(__name__).warning(
@@ -358,8 +399,13 @@ def plan_entitlements(plan, menu_only_mode: bool = False) -> dict:
     else:
         ordering_mode = "menu_only"
 
-    canonical = canonical_plan_code(getattr(plan, "code", ""))
-    product = product_definition(canonical, menu_only_mode)
+    # Next149 A: entitlements compose from the stored
+    # code itself, never the coerced canonical -- a
+    # garbage stored code reads unconfigured tier_code/
+    # tier_name and the fail-closed product, matching
+    # external_plan_code (next148).
+    _code = getattr(plan, "code", "")
+    product = product_definition(_code, menu_only_mode)
     caps = product["capabilities"]
     if caps["in_system_checkout"]:
         # P2/P3 checkout is a product right, not a stale Plan flag.
@@ -383,8 +429,8 @@ def plan_entitlements(plan, menu_only_mode: bool = False) -> dict:
         "product_price_status": product["price_status"],
         "product_capabilities": caps,
         "shared_wallet_enabled": bool(shared_wallet and caps["wallet"]),
-        "tier_code": external_plan_code(canonical),
-        "tier_name": plan_display_name(canonical, fallback=getattr(plan, "name", "")),
+        "tier_code": external_plan_code(_code),
+        "tier_name": plan_display_name(_code, fallback=getattr(plan, "name", "")),
         "ordering_mode": ordering_mode,
         "can_order": can_order,
         "can_checkout": can_checkout,
